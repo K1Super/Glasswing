@@ -1,0 +1,736 @@
+#include "ui/core/composited_window.h"
+
+#include "platform/log.h"
+#include "app/messages.h"
+#include "platform/win_util.h"
+#include "ui/core/frame_clock.h"
+#include "ui/core/graphics_device_rules.h"
+#include "ui/core/motion.h"
+#include "ui/core/painter.h"
+
+#include <d2d1helper.h>
+#include <dwmapi.h>
+#include <dxgi.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace gw {
+
+CompositedWindow::CompositedWindow(Graphics& graphics, std::wstring class_name)
+    : graphics_(graphics), class_name_(std::move(class_name)) {
+    RegisterCompositedWindow(this);
+}
+
+CompositedWindow::~CompositedWindow() {
+    UnregisterCompositedWindow(this);
+    Destroy();
+}
+
+bool CompositedWindow::Create(int x, int y, int width, int height, DWORD ex_style) {
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW window_class{};
+    window_class.cbSize = sizeof(window_class);
+    window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    window_class.lpfnWndProc = &CompositedWindow::WndProc;
+    window_class.hInstance = instance;
+    window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    window_class.lpszClassName = class_name_.c_str();
+    if (RegisterClassExW(&window_class) == 0 &&
+        GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        Log::Error("窗口类注册失败: " + WideToUtf8(class_name_));
+        return false;
+    }
+
+    hwnd_ = CreateWindowExW(ex_style,
+                            class_name_.c_str(),
+                            L"",
+                            WS_POPUP,
+                            x,
+                            y,
+                            width,
+                            height,
+                            nullptr,
+                            nullptr,
+                            instance,
+                            this);
+    if (hwnd_ == nullptr) {
+        Log::Error("窗口创建失败: " + WideToUtf8(class_name_) +
+                   " err=" + std::to_string(GetLastError()));
+        return false;
+    }
+    // 保留重定向表面：窗口区域与 DWM 区域模糊都依赖它裁剪形状。
+    // 去掉重定向表面会让圆角区域失效，模糊铺满窗口矩形形成第二层背景。
+    // 滑入/原点呈现都以 final_rect_ 为基准；创建时未显式 SetBounds 的窗口
+    // 必须在此记录完整尺寸，否则首帧会按 0×0 定位。
+    final_rect_ = {x, y, x + width, y + height};
+    dpi_ = GetDpiForWindow(hwnd_);
+    if (dpi_ == 0) {
+        dpi_ = GetSystemDpi();
+    }
+    effective_dpi_ = dpi_;
+    if (!EnsureTarget()) {
+        Destroy();
+        return false;
+    }
+    return true;
+}
+
+void CompositedWindow::Show(int command) {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    const bool was_sliding = slide_ != Slide::Rest;
+    const bool was_presenting =
+        presence_ == Presence::Appearing || presence_ == Presence::Leaving;
+    // 直接展示：立即收敛到完整形态，并让 presence 与真实可见性同源。
+    // 仅改可见性而不更新 presence 会让命中测试与输入守卫永久判定为不可交互。
+    if (was_presenting) {
+        StopFrames();
+    }
+    slide_ = Slide::Rest;
+    slide_offset_ = 0.0f;
+    reveal_progress_ = 1.0f;
+    reveal_alpha_ = 1.0f;
+    reveal_from_ = 1.0f;
+    reveal_alpha_from_ = 1.0f;
+    render_alpha_ = 1.0f;
+    effective_dpi_ = dpi_;
+    presence_ = Presence::Shown;
+    if (was_sliding || was_presenting) {
+        SetWindowPos(hwnd_, nullptr, final_rect_.left, final_rect_.top,
+                     final_rect_.right - final_rect_.left,
+                     final_rect_.bottom - final_rect_.top,
+                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSENDCHANGING);
+    }
+    ShowWindow(hwnd_, command);
+    RefreshGlassRegion();
+    Render();
+}
+
+void CompositedWindow::Hide() {
+    StopFrames();
+    presence_ = Presence::Hidden;
+    slide_ = Slide::Rest;
+    slide_offset_ = 0.0f;
+    reveal_progress_ = 1.0f;
+    reveal_alpha_ = 1.0f;
+    reveal_from_ = 1.0f;
+    reveal_alpha_from_ = 1.0f;
+    render_alpha_ = 1.0f;
+    effective_dpi_ = dpi_;
+    // 隐藏会取消系统的鼠标离开通知，必须同步复位跟踪状态；
+    // 否则再次显示后不会重新注册 TrackMouseEvent，悬停永远无法退出。
+    tracking_mouse_ = false;
+    if (hwnd_ != nullptr) {
+        ShowWindow(hwnd_, SW_HIDE);
+    }
+}
+
+bool CompositedWindow::presented() const {
+    return presence_ == Presence::Appearing || presence_ == Presence::Shown;
+}
+
+void CompositedWindow::Destroy() {
+    StopFrames();
+    if (hwnd_ != nullptr) {
+        KillTimer(hwnd_, kDeviceRetryTimerId);
+        DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+    }
+    // 只释放设备相关资源；呈现/滑动/区域/背板状态由下方显式复位
+    ReleaseDeviceResources();
+    presence_ = Presence::Hidden;
+    slide_ = Slide::Rest;
+    slide_offset_ = 0.0f;
+    reveal_progress_ = 1.0f;
+    reveal_alpha_ = 1.0f;
+    reveal_from_ = 1.0f;
+    reveal_alpha_from_ = 1.0f;
+    render_alpha_ = 1.0f;
+    tracking_mouse_ = false;
+    region_applied_ = false;
+    backdrop_applied_ = false;
+    region_blur_applied_ = false;
+    region_blur_logged_ = false;
+    region_blur_warned_ = false;
+}
+
+void CompositedWindow::SetBounds(int x, int y, int width, int height) {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    final_rect_ = {x, y, x + width, y + height};
+    if (presence_ == Presence::Appearing || presence_ == Presence::Leaving) {
+        // 呈现过程中只更新完整尺寸，窗口实际矩形由呈现帧围绕锚点计算
+        ApplyRevealBounds();
+        return;
+    }
+    if (slide_ != Slide::Rest) {
+        // 滑动过程中只更新完整尺寸，窗口实际位置由滑动帧计算
+        ApplySlide();
+        return;
+    }
+    // 只调整位置尺寸，不改变窗口层级：置顶窗口保持置顶，普通窗口保持普通。
+    SetWindowPos(hwnd_, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+    RefreshGlassRegion();
+}
+
+void CompositedWindow::SetGlassFrameInset(float inset_dip, float radius_dip) {
+    glass_frame_.valid = true;
+    glass_frame_.inset = true;
+    glass_frame_.inset_dip = inset_dip;
+    glass_frame_.radius_dip = radius_dip;
+    RefreshGlassRegion();
+}
+
+void CompositedWindow::SetGlassFrameRect(const RectF& rect_dip, float radius_dip) {
+    glass_frame_.valid = true;
+    glass_frame_.inset = false;
+    glass_frame_.rect = rect_dip;
+    glass_frame_.radius_dip = radius_dip;
+    RefreshGlassRegion();
+}
+
+bool CompositedWindow::EnableGlassBackdrop() {
+    if (hwnd_ == nullptr) {
+        return false;
+    }
+    backdrop_applied_ = true;
+    // 创建阶段圆形区域尚未建立；首次区域提交时由 RefreshGlassRegion 挂载模糊。
+    if (!region_applied_) {
+        return false;
+    }
+    return ApplyRegionBlur();
+}
+
+bool CompositedWindow::ApplyRegionBlur() {
+    if (hwnd_ == nullptr || !region_applied_) {
+        return false;
+    }
+    // 每次使用独立的 HRGN：DWM 调用返回后由本端释放，窗口区域仍由系统持有。
+    HRGN region = CreateRoundRectRgn(region_left_,
+                                     region_top_,
+                                     region_right_ + 1,
+                                     region_bottom_ + 1,
+                                     region_diameter_,
+                                     region_diameter_);
+    if (region == nullptr) {
+        return false;
+    }
+    DWM_BLURBEHIND blur{};
+    blur.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+    blur.fEnable = TRUE;
+    blur.hRgnBlur = region;
+    const HRESULT hr = DwmEnableBlurBehindWindow(hwnd_, &blur);
+    DeleteObject(region);
+    if (FAILED(hr)) {
+        region_blur_applied_ = false;
+        return false;
+    }
+    region_blur_applied_ = true;
+    if (!region_blur_logged_) {
+        region_blur_logged_ = true;
+        Log::Info("背板模糊已启用: 圆角区域");
+    }
+    return true;
+}
+
+void CompositedWindow::RefreshGlassRegion() {
+    if (hwnd_ == nullptr || !glass_frame_.valid) {
+        return;
+    }
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+    const float dpi_value = static_cast<float>(dpi());
+    const float scale = dpi_value > 0.0f ? dpi_value / 96.0f : 1.0f;
+    RectF rect = glass_frame_.rect;
+    if (glass_frame_.inset) {
+        rect.left = glass_frame_.inset_dip;
+        rect.top = glass_frame_.inset_dip;
+        rect.right = static_cast<float>(client.right) / scale -
+                     glass_frame_.inset_dip;
+        rect.bottom = static_cast<float>(client.bottom) / scale -
+                      glass_frame_.inset_dip;
+    }
+    // 外扩 1px：让内容边缘的抗锯齿落在模糊背板内部，避免被窗口区域硬裁切。
+    rect.left -= 1.0f;
+    rect.top -= 1.0f;
+    rect.right += 1.0f;
+    rect.bottom += 1.0f;
+
+    const float max_x = static_cast<float>(client.right) / scale;
+    const float max_y = static_cast<float>(client.bottom) / scale;
+    rect.left = std::clamp(rect.left, 0.0f, max_x);
+    rect.top = std::clamp(rect.top, 0.0f, max_y);
+    rect.right = std::clamp(rect.right, 0.0f, max_x);
+    rect.bottom = std::clamp(rect.bottom, 0.0f, max_y);
+
+    const int left = static_cast<int>(std::lround(rect.left * scale));
+    const int top = static_cast<int>(std::lround(rect.top * scale));
+    const int right = static_cast<int>(std::lround(rect.right * scale));
+    const int bottom = static_cast<int>(std::lround(rect.bottom * scale));
+    if (right - left < 4 || bottom - top < 4) {
+        return;
+    }
+    const int diameter = std::max(
+        4, static_cast<int>(std::lround((glass_frame_.radius_dip + 1.0f) * 2.0f * scale)));
+    if (region_applied_ && left == region_left_ && top == region_top_ &&
+        right == region_right_ && bottom == region_bottom_ &&
+        diameter == region_diameter_) {
+        if (backdrop_applied_ && !region_blur_applied_) {
+            ApplyRegionBlur();
+        }
+        return;
+    }
+    HRGN region = CreateRoundRectRgn(left,
+                                     top,
+                                     right + 1,
+                                     bottom + 1,
+                                     diameter,
+                                     diameter);
+    if (region == nullptr) {
+        return;
+    }
+    if (SetWindowRgn(hwnd_, region, TRUE) == 0) {
+        DeleteObject(region);
+        return;
+    }
+    region_applied_ = true;
+    region_left_ = left;
+    region_top_ = top;
+    region_right_ = right;
+    region_bottom_ = bottom;
+    region_diameter_ = diameter;
+    // 区域变化后模糊必须重新挂载，否则模糊区域会与新的圆角窗口错位
+    if (backdrop_applied_ && !ApplyRegionBlur() && !region_blur_warned_) {
+        region_blur_warned_ = true;
+        Log::Warn("圆角区域模糊不可用，玻璃仅使用半透明填充");
+    }
+}
+
+void CompositedWindow::Refresh() {
+    Render();
+}
+
+bool CompositedWindow::EnsureTarget() {
+    if (target_ && visual_ && device_generation_ == graphics_.generation()) {
+        return true;
+    }
+    if (target_ || visual_) {
+        ReleaseDeviceResources();
+    }
+    if (graphics_.dcomp() == nullptr) {
+        // 设备尚未重建：走统一的设备恢复入口，由其退避重试而非静默失败
+        NotifyDeviceLost(graphics_, this);
+        return false;
+    }
+    HRESULT hr = graphics_.dcomp()->CreateTargetForHwnd(hwnd_, TRUE, &target_);
+    if (FAILED(hr)) {
+        if (IsDeviceLostResult(hr)) {
+            NotifyDeviceLost(graphics_, this);
+            return false;
+        }
+        Log::Error("CreateTargetForHwnd 失败: " + WideToUtf8(FormatHResult(hr)));
+        return false;
+    }
+    hr = graphics_.dcomp()->CreateVisual(&visual_);
+    if (FAILED(hr)) {
+        Log::Error("CreateVisual 失败: " + WideToUtf8(FormatHResult(hr)));
+        return false;
+    }
+    hr = target_->SetRoot(visual_.Get());
+    if (FAILED(hr)) {
+        Log::Error("SetRoot 失败: " + WideToUtf8(FormatHResult(hr)));
+        return false;
+    }
+    hr = graphics_.dcomp()->Commit();
+    if (FAILED(hr)) {
+        if (IsDeviceLostResult(hr)) {
+            NotifyDeviceLost(graphics_, this);
+            return false;
+        }
+        Log::Error("Composition Commit 失败: " + WideToUtf8(FormatHResult(hr)));
+        return false;
+    }
+    device_generation_ = graphics_.generation();
+    return true;
+}
+
+bool CompositedWindow::EnsureSurface(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    // 表面按容量复用：原点呈现期间窗口逐帧改变尺寸，无需逐帧重建合成表面
+    if (surface_ && width <= surface_width_ && height <= surface_height_ &&
+        device_generation_ == graphics_.generation()) {
+        return true;
+    }
+    // 表面重建后旧的渲染目标派生缓存全部失效
+    painter_.reset();
+    ++surface_epoch_;
+    surface_.Reset();
+    HRESULT hr = graphics_.dcomp()->CreateSurface(static_cast<UINT>(width),
+                                                  static_cast<UINT>(height),
+                                                  DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                  DXGI_ALPHA_MODE_PREMULTIPLIED,
+                                                  &surface_);
+    if (FAILED(hr)) {
+        if (IsDeviceLostResult(hr)) {
+            NotifyDeviceLost(graphics_, this);
+            return false;
+        }
+        Log::Error("CreateSurface 失败: " + WideToUtf8(FormatHResult(hr)));
+        return false;
+    }
+    hr = visual_->SetContent(surface_.Get());
+    if (FAILED(hr)) {
+        HandleDrawFailure(hr, "SetContent");
+        return false;
+    }
+    hr = graphics_.dcomp()->Commit();
+    if (FAILED(hr)) {
+        if (IsDeviceLostResult(hr)) {
+            NotifyDeviceLost(graphics_, this);
+            return false;
+        }
+        HandleDrawFailure(hr, "Commit");
+        return false;
+    }
+    surface_width_ = width;
+    surface_height_ = height;
+    return true;
+}
+
+void CompositedWindow::Render() {
+    if (hwnd_ == nullptr || !EnsureTarget()) {
+        return;
+    }
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+    const int width = client.right - client.left;
+    const int height = client.bottom - client.top;
+    // 呈现期间按窗口完整尺寸预留表面容量，窗口逐帧变化时无需重建表面
+    int capacity_width = width;
+    int capacity_height = height;
+    if (presence_ == Presence::Appearing || presence_ == Presence::Leaving) {
+        capacity_width = final_rect_.right - final_rect_.left;
+        capacity_height = final_rect_.bottom - final_rect_.top;
+    }
+    if (!EnsureSurface(capacity_width, capacity_height)) {
+        return;
+    }
+
+    POINT offset{};
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> context;
+    HRESULT hr = surface_->BeginDraw(nullptr,
+                                    __uuidof(ID2D1DeviceContext),
+                                    reinterpret_cast<void**>(context.GetAddressOf()),
+                                    &offset);
+    if (FAILED(hr) || !context) {
+        if (IsDeviceLostResult(hr)) {
+            NotifyDeviceLost(graphics_, this);
+            return;
+        }
+        HandleDrawFailure(hr, "BeginDraw");
+        return;
+    }
+
+    // 缩放呈现期间内容始终按真实 DPI 与完整尺寸绘制，由合成视觉统一缩放：
+    // 逐帧改变绘制 DPI 会让文字与图标在每个量化档位上重新栅格化，表现为抖动。
+    const bool scaling_content =
+        (presence_ == Presence::Appearing || presence_ == Presence::Leaving) &&
+        reveal_scale_;
+    const float dpi_value = static_cast<float>(dpi_ > 0 ? dpi_ : 96);
+    context->SetDpi(dpi_value, dpi_value);
+    context->SetTransform(
+        D2D1::Matrix3x2F::Translation(static_cast<float>(offset.x), static_cast<float>(offset.y)));
+    context->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    context->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    context->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+    const float width_dip =
+        static_cast<float>(scaling_content ? final_rect_.right - final_rect_.left : width) *
+        96.0f / dpi_value;
+    const float height_dip =
+        static_cast<float>(scaling_content ? final_rect_.bottom - final_rect_.top : height) *
+        96.0f / dpi_value;
+
+    if (!painter_) {
+        painter_ = std::make_unique<Painter>(graphics_);
+    }
+    if (!painter_->BeginFrame(context.Get(), surface_epoch_)) {
+        surface_->EndDraw();
+        return;
+    }
+
+    bool faded = false;
+    if (render_alpha_ < 0.999f) {
+        // 渐变层按窗口完整尺寸一次性分配，呈现全程只复用不重建
+        const int full_width = final_rect_.right - final_rect_.left;
+        const int full_height = final_rect_.bottom - final_rect_.top;
+        const float full_dpi = static_cast<float>(dpi_ > 0 ? dpi_ : 96);
+        const float full_width_dip = static_cast<float>(full_width) * 96.0f / full_dpi;
+        const float full_height_dip = static_cast<float>(full_height) * 96.0f / full_dpi;
+        if (ID2D1Layer* layer = painter_->EnsureFadeLayer(full_width_dip, full_height_dip)) {
+            D2D1_LAYER_PARAMETERS1 parameters{};
+            parameters.contentBounds = D2D1::RectF(0.0f, 0.0f, width_dip, height_dip);
+            parameters.opacity = render_alpha_;
+            context->PushLayer(&parameters, layer);
+            faded = true;
+        } else {
+            // 淡入层创建失败时跳过本帧：以全不透明内容闪现会破坏呈现效果
+            surface_->EndDraw();
+            return;
+        }
+    }
+
+    Draw(*painter_, width_dip, height_dip);
+    if (faded) {
+        context->PopLayer();
+    }
+
+    hr = surface_->EndDraw();
+    if (FAILED(hr)) {
+        // 先释放本帧上下文，再进入设备恢复（释放 surface 的顺序要求）
+        context.Reset();
+        if (IsDeviceLostResult(hr)) {
+            NotifyDeviceLost(graphics_, this);
+            return;
+        }
+        HandleDrawFailure(hr, "EndDraw");
+        return;
+    }
+    // 合成视觉承担呈现缩放：内容按完整分辨率绘制后整体缩放。
+    // 缩放比例与窗口几何取自同一连续进度，两者仅差像素取整误差，
+    // 内容边缘不会在放大过程中相对窗口边界来回错位。
+    if (visual_) {
+        const float content_scale = scaling_content ? reveal_progress_ : 1.0f;
+        visual_->SetTransform(D2D1::Matrix3x2F::Scale(content_scale, content_scale));
+    }
+    hr = graphics_.dcomp()->Commit();
+    if (FAILED(hr)) {
+        context.Reset();
+        if (IsDeviceLostResult(hr)) {
+            NotifyDeviceLost(graphics_, this);
+            return;
+        }
+        HandleDrawFailure(hr, "Commit");
+        return;
+    }
+    last_failure_hr_ = S_OK;
+    failure_count_ = 0;
+}
+
+void CompositedWindow::HandleDrawFailure(HRESULT hr, const char* stage) {
+    // 同一错误码只记录首次与长间隔的复现，避免持续失败时刷爆日志
+    if (hr != last_failure_hr_) {
+        last_failure_hr_ = hr;
+        failure_count_ = 0;
+    }
+    if (failure_count_ < 3 || failure_count_ % 60 == 0) {
+        Log::Warn(std::string("合成绘制失败 stage=") + (stage != nullptr ? stage : "?") +
+                  " hr=" + WideToUtf8(FormatHResult(hr)));
+    }
+    ++failure_count_;
+    // 丢弃全部设备相关资源并退避重建：否则下一帧会在同一资源上重复同一失败
+    ReleaseDeviceResources();
+    ScheduleDeviceRetry(500);
+}
+
+LRESULT CALLBACK CompositedWindow::WndProc(HWND hwnd,
+                                           UINT message,
+                                           WPARAM wparam,
+                                           LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+        auto* created = reinterpret_cast<CompositedWindow*>(create->lpCreateParams);
+        if (created != nullptr) {
+            created->hwnd_ = hwnd;
+        }
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    }
+    auto* self = reinterpret_cast<CompositedWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (self == nullptr) {
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    return self->HandleMessage(message, wparam, lparam);
+}
+
+LRESULT CompositedWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
+    switch (message) {
+        case msg::kFrameTick:
+            // 界面线程停顿后积压的节拍合并为一次推进
+            {
+                MSG stale{};
+                while (PeekMessageW(&stale, hwnd_, msg::kFrameTick, msg::kFrameTick, PM_REMOVE)) {
+                }
+            }
+            if (frames_running_) {
+                AdvanceFrame();
+            }
+            return 0;
+        case WM_NCHITTEST: {
+            // 退场期间的点击不再属于该浮层，直接穿透到下方窗口
+            if (presence_ == Presence::Leaving || slide_ == Slide::Leaving) {
+                return HTTRANSPARENT;
+            }
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ScreenToClient(hwnd_, &point);
+            return HitTest(point) ? HTCLIENT : HTTRANSPARENT;
+        }
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_SETCURSOR:
+            if (LOWORD(lparam) == HTCLIENT) {
+                POINT point{};
+                GetCursorPos(&point);
+                ScreenToClient(hwnd_, &point);
+                LPCWSTR cursor = IDC_ARROW;
+                if (HitTest(point)) {
+                    if (IsBlocked(point)) {
+                        cursor = IDC_NO;
+                    } else if (IsInteractive(point)) {
+                        cursor = IDC_HAND;
+                    }
+                }
+                SetCursor(LoadCursorW(nullptr, cursor));
+                return TRUE;
+            }
+            break;
+        case WM_LBUTTONDOWN: {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            OnLeftButtonDown(point);
+            return 0;
+        }
+        case WM_LBUTTONDBLCLK: {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            OnLeftButtonDoubleClick(point);
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            if (OnLeftButtonUp(point)) {
+                return 0;
+            }
+            if (HitTest(point)) {
+                OnClick(point);
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!tracking_mouse_) {
+                TRACKMOUSEEVENT track{};
+                track.cbSize = sizeof(track);
+                track.dwFlags = TME_LEAVE;
+                track.hwndTrack = hwnd_;
+                if (TrackMouseEvent(&track)) {
+                    tracking_mouse_ = true;
+                }
+            }
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            OnMouseMove(point);
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            tracking_mouse_ = false;
+            OnMouseLeave();
+            return 0;
+        case WM_MOUSEWHEEL: {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ScreenToClient(hwnd_, &point);
+            OnMouseWheel(point, GET_WHEEL_DELTA_WPARAM(wparam));
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            OnCaptureChanged();
+            return 0;
+        case WM_RBUTTONDOWN: {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            OnRightButtonDown(point);
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            if (OnRightButtonUp(point)) {
+                return 0;
+            }
+            if (HitTest(point)) {
+                OnRightClick(point);
+            }
+            return 0;
+        }
+        case WM_MBUTTONUP: {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            if (HitTest(point)) {
+                OnMiddleClick(point);
+            }
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+            ValidateRect(hwnd_, nullptr);
+            return 0;
+        case WM_SIZE:
+            RefreshGlassRegion();
+            if (!reveal_stepping_) {
+                Render();
+            }
+            return 0;
+        case WM_DPICHANGED:
+            dpi_ = HIWORD(wparam);
+            if (dpi_ == 0) {
+                dpi_ = GetSystemDpi();
+            }
+            // 呈现期间有效 DPI 由呈现帧按缩放进度换算，此处不得直接改写，
+            // 否则窗口区域与命中测试会按满 DPI 计算，与缩小的窗口矩形错位
+            if (presence_ != Presence::Appearing && presence_ != Presence::Leaving) {
+                effective_dpi_ = dpi_;
+            }
+            RefreshGlassRegion();
+            OnDpiChanged(dpi_);
+            Render();
+            return 0;
+        case WM_DISPLAYCHANGE:
+            OnDisplayChange();
+            Render();
+            return 0;
+        case WM_TIMER:
+            if (static_cast<UINT>(wparam) == kFrameTimerId) {
+                AdvanceFrame();
+                return 0;
+            }
+            if (static_cast<UINT>(wparam) == kDeviceRetryTimerId) {
+                KillTimer(hwnd_, kDeviceRetryTimerId);
+                Render();
+                return 0;
+            }
+            OnTimer(static_cast<UINT>(wparam));
+            return 0;
+        case WM_SETTINGCHANGE:
+            OnSettingChange();
+            return 0;
+        case WM_DWMCOMPOSITIONCHANGED:
+            // DWM 重启后区域模糊丢失；已启用背板的浮层需要重新挂载
+            if (backdrop_applied_) {
+                ApplyRegionBlur();
+            }
+            Render();
+            return 0;
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
+            break;
+        default:
+            break;
+    }
+
+    LRESULT result = 0;
+    if (OnMessage(message, wparam, lparam, result)) {
+        return result;
+    }
+    return DefWindowProcW(hwnd_, message, wparam, lparam);
+}
+
+}  // namespace gw

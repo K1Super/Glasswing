@@ -1,0 +1,4 @@
+1 ICON "glasswing.ico"
+1 RT_MANIFEST "glasswing.manifest"
+201 RCDATA "glasswing-logo-64.png"
+202 RCDATA "glasswing-logo-128.png"

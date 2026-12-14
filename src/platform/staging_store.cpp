@@ -1,0 +1,82 @@
+#include "platform/staging_store.h"
+
+#include "platform/store_format.h"
+
+#include <algorithm>
+
+namespace gw {
+namespace {
+
+constexpr wchar_t kHeader[] = L"glasswing.staging/1";
+
+bool SamePath(const std::wstring& left, const std::wstring& right) {
+    return left.size() == right.size() && _wcsicmp(left.c_str(), right.c_str()) == 0;
+}
+
+}  // namespace
+
+bool StagingStore::Load(const std::wstring& path) {
+    path_ = path;
+    items_.clear();
+    const auto lines = store::ReadLines(path);
+    if (lines.empty() || lines.front() != kHeader) {
+        return false;
+    }
+    for (size_t i = 1; i < lines.size(); ++i) {
+        const std::wstring& line = lines[i];
+        if (line.size() < 6 || line.compare(0, 5, L"item\t") != 0) {
+            continue;
+        }
+        std::wstring value = store::UnescapeField(line.substr(5));
+        if (!value.empty()) {
+            Add(value);
+        }
+    }
+    return true;
+}
+
+bool StagingStore::Save() const {
+    if (path_.empty()) {
+        return false;
+    }
+    return store::WriteLines(path_, Serialize());
+}
+
+std::vector<std::wstring> StagingStore::Serialize() const {
+    std::vector<std::wstring> lines;
+    lines.reserve(items_.size() + 1);
+    lines.emplace_back(kHeader);
+    for (const auto& item : items_) {
+        lines.push_back(L"item\t" + store::EscapeField(item));
+    }
+    return lines;
+}
+
+bool StagingStore::Add(const std::wstring& path) {
+    if (path.empty()) {
+        return false;
+    }
+    const auto found = std::find_if(items_.begin(), items_.end(),
+                                    [&](const std::wstring& item) { return SamePath(item, path); });
+    if (found != items_.end()) {
+        return false;
+    }
+    items_.push_back(path);
+    return true;
+}
+
+bool StagingStore::Remove(const std::wstring& path) {
+    const auto found = std::find_if(items_.begin(), items_.end(),
+                                    [&](const std::wstring& item) { return SamePath(item, path); });
+    if (found == items_.end()) {
+        return false;
+    }
+    items_.erase(found);
+    return true;
+}
+
+void StagingStore::Clear() {
+    items_.clear();
+}
+
+}  // namespace gw

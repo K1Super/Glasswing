@@ -1,0 +1,176 @@
+// 灵动岛拖放职责：把 OLE 拖放协议翻译成窗口语义。
+// 路径解析与可接受判定在平台层，落盘动作由应用层注入。
+#include "ui/island/island_window.h"
+
+#include "platform/drop_paths.h"
+#include "platform/log.h"
+
+#include <oleidl.h>
+
+#include <atomic>
+
+namespace gw {
+
+// OLE 拖放目标只负责把系统拖放协议翻译成窗口语义，
+// 路径过滤、可接受判定与落盘动作都由窗口层统一处理。
+class IslandDropTarget : public IDropTarget {
+public:
+    explicit IslandDropTarget(IslandWindow* owner) : owner_(owner) {}
+
+    void Detach() { owner_ = nullptr; }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override {
+        if (object == nullptr) {
+            return E_INVALIDARG;
+        }
+        if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+            *object = static_cast<IDropTarget*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *object = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(++references_);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG count = static_cast<ULONG>(--references_);
+        if (count == 0) {
+            delete this;
+        }
+        return count;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data,
+                                        DWORD,
+                                        POINTL point,
+                                        DWORD* effect) override {
+        paths_ = PathsFromDataObject(data);
+        acceptable_ = !paths_.empty();
+        if (owner_ != nullptr && acceptable_) {
+            owner_->ExternalDragEnter(paths_);
+            owner_->ExternalDragOver(POINT{point.x, point.y}, true);
+        }
+        if (effect != nullptr) {
+            *effect = acceptable_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL point, DWORD* effect) override {
+        if (owner_ != nullptr && acceptable_) {
+            owner_->ExternalDragOver(POINT{point.x, point.y}, true);
+        }
+        if (effect != nullptr) {
+            *effect = acceptable_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragLeave() override {
+        if (owner_ != nullptr) {
+            owner_->ExternalDragLeave();
+        }
+        paths_.clear();
+        acceptable_ = false;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject*, DWORD, POINTL point, DWORD* effect) override {
+        if (owner_ != nullptr) {
+            owner_->ExternalDrop(POINT{point.x, point.y}, acceptable_);
+        }
+        if (effect != nullptr) {
+            *effect = acceptable_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        }
+        paths_.clear();
+        acceptable_ = false;
+        return S_OK;
+    }
+
+private:
+    ~IslandDropTarget() = default;
+
+    std::atomic<ULONG> references_{1};
+    IslandWindow* owner_{nullptr};
+    std::vector<std::wstring> paths_;
+    bool acceptable_{false};
+};
+
+void IslandWindow::EnsureDropTarget() {
+    if (drop_registered_ || hwnd() == nullptr) {
+        return;
+    }
+    drop_target_ = new IslandDropTarget(this);
+    if (SUCCEEDED(RegisterDragDrop(hwnd(), drop_target_))) {
+        drop_registered_ = true;
+        return;
+    }
+    Log::Warn("灵动岛拖放注册失败");
+    drop_target_->Detach();
+    drop_target_->Release();
+    drop_target_ = nullptr;
+}
+
+void IslandWindow::ReleaseDropTarget() {
+    if (drop_registered_ && hwnd() != nullptr) {
+        RevokeDragDrop(hwnd());
+    }
+    drop_registered_ = false;
+    if (drop_target_ != nullptr) {
+        drop_target_->Detach();
+        drop_target_->Release();
+        drop_target_ = nullptr;
+    }
+}
+
+void IslandWindow::ExternalDragEnter(std::vector<std::wstring> paths) {
+    drop_paths_ = std::move(paths);
+    drop_active_ = true;
+    drop_acceptable_ = !drop_paths_.empty();
+    if (!visible_) {
+        ShowIsland();
+    }
+    if (state_ != IslandState::Expanded) {
+        SetState(IslandState::Expanded);
+    }
+    // 拖放只对暂存页有意义，进入即切页，用户无需先手动切换
+    if (tab_ != IslandTab::Files) {
+        HandleTab(IslandTab::Files);
+    }
+    RequestFileIcons();
+    Refresh();
+}
+
+void IslandWindow::ExternalDragOver(POINT, bool acceptable) {
+    if (drop_acceptable_ != acceptable || !drop_active_) {
+        drop_acceptable_ = acceptable;
+        drop_active_ = true;
+        Refresh();
+    }
+}
+
+void IslandWindow::ExternalDragLeave() {
+    drop_active_ = false;
+    drop_acceptable_ = false;
+    drop_paths_.clear();
+    Refresh();
+}
+
+void IslandWindow::ExternalDrop(POINT, bool acceptable) {
+    const std::vector<std::wstring> paths = drop_paths_;
+    drop_active_ = false;
+    drop_acceptable_ = false;
+    drop_paths_.clear();
+    Refresh();
+    if (!acceptable || paths.empty() || !actions_.add_files) {
+        return;
+    }
+    actions_.add_files(paths);
+    ShowToast(L"已暂存 " + std::to_wstring(paths.size()) + L" 个项目", true);
+}
+
+}  // namespace gw

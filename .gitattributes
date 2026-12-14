@@ -1,0 +1,7 @@
+* text=auto
+
+*.png binary
+*.ico binary
+
+*.rc text eol=crlf
+*.manifest text eol=crlf

@@ -1,0 +1,122 @@
+// 灵动岛媒体页绘制职责：封面、曲目信息、进度拖动与传输控制。
+#include "ui/island/island_window.h"
+
+#include "ui/core/painter.h"
+#include "ui/island/island_draw_util.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace gw {
+using namespace island_draw;
+
+void IslandWindow::DrawMedia(Painter& painter, const IslandLayout& layout) {
+    const MediaSnapshot* snapshot = MediaNow();
+    if (snapshot == nullptr || !snapshot->available) {
+        DrawEmptyMedia(painter, layout);
+        return;
+    }
+
+    if (snapshot->artwork) {
+        painter.DrawImage(snapshot->artwork, layout.art, 1.0f, 14.0f);
+    } else {
+        painter.FillRounded(layout.art, 14.0f, island_.fill);
+        const float center_x = (layout.art.left + layout.art.right) * 0.5f;
+        const float center_y = (layout.art.top + layout.art.bottom) * 0.5f;
+        painter.DrawBrandMark(center_x - 17.0f, center_y - 17.0f, 34.0f, 0.55f);
+    }
+
+    painter.DrawText(snapshot->title.empty() ? L"未知曲目" : snapshot->title,
+                     TextStyle::Title2, island_.text_primary, layout.title,
+                     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    painter.DrawText(snapshot->artist.empty() ? L"未知艺术家" : snapshot->artist,
+                     TextStyle::Body, island_.text_secondary, layout.artist,
+                     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    painter.DrawText(snapshot->playing ? L"正在播放" : L"已暂停", TextStyle::Caption,
+                     island_.text_tertiary, layout.meta, DWRITE_TEXT_ALIGNMENT_LEADING,
+                     DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
+    const double duration = snapshot->duration_seconds;
+    const double position = DisplayPosition();
+    const float fraction =
+        duration > 0.0 ? static_cast<float>(std::clamp(position / duration, 0.0, 1.0)) : 0.0f;
+    const bool active = seeking_ || hover_.Alpha(13) > 0.05f;
+    const float thickness = active ? 4.0f : 2.0f;
+    const float center_y = (layout.progress_track.top + layout.progress_track.bottom) * 0.5f;
+    const RectF track{layout.progress_track.left, center_y - thickness * 0.5f,
+                      layout.progress_track.right, center_y + thickness * 0.5f};
+    painter.FillRounded(track, thickness * 0.5f, WithAlpha(island_.text_primary, 0.16f));
+    if (fraction > 0.0f) {
+        const float fill_right = track.left + track.width() * fraction;
+        if (fill_right - track.left > 1.0f) {
+            painter.FillBrandGradient({track.left, track.top, fill_right, track.bottom},
+                                      thickness * 0.5f, true, 1.0f);
+        }
+    }
+    if (active) {
+        const float thumb_x = track.left + track.width() * fraction;
+        painter.FillEllipse(thumb_x, center_y, 4.5f, 4.5f, island_.text_primary);
+    }
+
+    const float label_top = layout.progress_track.bottom + 4.0f;
+    const D2D1_COLOR_F time_color =
+        active ? island_.text_secondary : island_.text_tertiary;
+    painter.DrawText(FormatDuration(position), TextStyle::Micro, time_color,
+                     {layout.progress_track.left, label_top, layout.progress_track.right,
+                      label_top + 16.0f},
+                     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    painter.DrawText(L"-" + FormatDuration(std::max(0.0, duration - position)),
+                     TextStyle::Micro, time_color,
+                     {layout.progress_track.left, label_top, layout.progress_track.right,
+                      label_top + 16.0f},
+                     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
+    const float play_center_x = (layout.play.left + layout.play.right) * 0.5f;
+    const float play_center_y = (layout.play.top + layout.play.bottom) * 0.5f;
+    const bool play_pressed = IsPressed(IslandHit{IslandHit::Kind::Play, -1, true});
+    const float play_hover = hover_.Alpha(11);
+    D2D1_COLOR_F play_fill = island_.fill;
+    if (play_pressed) {
+        play_fill = island_.fill_strong;
+    } else if (play_hover > 0.05f) {
+        play_fill = MixColor(island_.fill, island_.fill_strong, play_hover);
+    }
+    painter.FillEllipse(play_center_x, play_center_y, 21.0f, 21.0f, play_fill);
+    DrawPlayGlyph(painter, layout.play, snapshot->playing,
+                  snapshot->can_toggle ? island_.text_primary
+                                       : WithAlpha(island_.text_tertiary, 0.5f),
+                  1.0f);
+
+    const bool previous_pressed =
+        IsPressed(IslandHit{IslandHit::Kind::Previous, -1, true});
+    const float previous_hover = hover_.Alpha(10);
+    if (previous_pressed) {
+        painter.FillEllipse((layout.previous.left + layout.previous.right) * 0.5f,
+                            (layout.previous.top + layout.previous.bottom) * 0.5f, 18.0f,
+                            18.0f, island_.fill_strong);
+    } else if (previous_hover > 0.02f) {
+        painter.FillEllipse((layout.previous.left + layout.previous.right) * 0.5f,
+                            (layout.previous.top + layout.previous.bottom) * 0.5f, 18.0f,
+                            18.0f, ScaleAlpha(island_.fill, previous_hover));
+    }
+    DrawSkipGlyph(painter, layout.previous, false,
+                  snapshot->can_previous ? island_.text_primary
+                                         : WithAlpha(island_.text_tertiary, 0.4f));
+
+    const bool next_pressed = IsPressed(IslandHit{IslandHit::Kind::Next, -1, true});
+    const float next_hover = hover_.Alpha(12);
+    if (next_pressed) {
+        painter.FillEllipse((layout.next.left + layout.next.right) * 0.5f,
+                            (layout.next.top + layout.next.bottom) * 0.5f, 18.0f, 18.0f,
+                            island_.fill_strong);
+    } else if (next_hover > 0.02f) {
+        painter.FillEllipse((layout.next.left + layout.next.right) * 0.5f,
+                            (layout.next.top + layout.next.bottom) * 0.5f, 18.0f, 18.0f,
+                            ScaleAlpha(island_.fill, next_hover));
+    }
+    DrawSkipGlyph(painter, layout.next, true,
+                  snapshot->can_next ? island_.text_primary
+                                     : WithAlpha(island_.text_tertiary, 0.4f));
+}
+
+}  // namespace gw

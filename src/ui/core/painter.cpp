@@ -1,0 +1,719 @@
+#include "ui/core/painter.h"
+
+#include "platform/log.h"
+
+#include <d2d1helper.h>
+#include <shlwapi.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace gw {
+namespace {
+
+constexpr size_t kMaxBrushes = 96;
+constexpr size_t kMaxImages = 64;
+constexpr size_t kMaxLayouts = 128;
+constexpr wchar_t kKeySeparator = L'\x1f';
+
+// 徽记 PNG 的内嵌资源标识与振翅切分参数，与 G1 的徽记动效保持一致。
+constexpr int kLogoPngResourceId = 201;
+constexpr float kLogoBodyHalf = 0.028f;
+constexpr float kLogoWingSplit = 0.52f;
+constexpr float kLogoUpperSpread = 0.045f;
+constexpr float kLogoUpperRise = 0.02f;
+constexpr float kLogoLowerSpread = 0.012f;
+constexpr float kLogoLift = 0.04f;
+
+D2D1_RECT_F ToD2D(const RectF& rect, float ox, float oy) {
+    return D2D1::RectF(rect.left + ox, rect.top + oy, rect.right + ox, rect.bottom + oy);
+}
+
+D2D1_COLOR_F Rgba(float r, float g, float b, float a = 1.0f) {
+    return D2D1::ColorF(r, g, b, a);
+}
+
+void AddMirroredWing(ID2D1GeometrySink* sink, bool upper, bool mirrored) {
+    const float mirror = mirrored ? -1.0f : 1.0f;
+    const float shift = mirrored ? 128.0f : 0.0f;
+    auto point = [&](float x, float y) {
+        return D2D1::Point2F(shift + mirror * x, y);
+    };
+    if (upper) {
+        sink->BeginFigure(point(61.0f, 45.0f), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddBezier(D2D1::BezierSegment(point(46.0f, 34.0f), point(28.0f, 20.0f),
+                                            point(11.0f, 11.0f)));
+        sink->AddBezier(D2D1::BezierSegment(point(8.5f, 9.5f), point(6.5f, 12.0f),
+                                            point(7.5f, 15.0f)));
+        sink->AddBezier(D2D1::BezierSegment(point(10.5f, 26.0f), point(15.0f, 38.0f),
+                                            point(22.0f, 48.0f)));
+        sink->AddBezier(D2D1::BezierSegment(point(30.0f, 57.0f), point(43.0f, 61.0f),
+                                            point(53.0f, 58.0f)));
+        sink->AddBezier(D2D1::BezierSegment(point(57.5f, 56.5f), point(59.5f, 51.0f),
+                                            point(60.0f, 45.0f)));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        return;
+    }
+    sink->BeginFigure(point(59.0f, 61.0f), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddBezier(D2D1::BezierSegment(point(48.0f, 60.5f), point(37.0f, 65.0f),
+                                        point(30.0f, 72.0f)));
+    sink->AddBezier(D2D1::BezierSegment(point(23.0f, 79.0f), point(21.0f, 90.0f),
+                                        point(27.0f, 99.0f)));
+    sink->AddBezier(D2D1::BezierSegment(point(33.0f, 107.0f), point(45.0f, 107.0f),
+                                        point(53.0f, 100.0f)));
+    sink->AddBezier(D2D1::BezierSegment(point(58.0f, 94.0f), point(60.0f, 86.0f),
+                                        point(60.0f, 78.0f)));
+    sink->AddBezier(D2D1::BezierSegment(point(60.3f, 72.0f), point(60.2f, 66.0f),
+                                        point(59.0f, 61.0f)));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+}
+
+void AddBody(ID2D1GeometrySink* sink) {
+    sink->BeginFigure(D2D1::Point2F(60.4f, 40.0f), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(60.4f, 35.0f), D2D1::Point2F(61.8f, 32.0f), D2D1::Point2F(64.0f, 32.0f)));
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(66.2f, 32.0f), D2D1::Point2F(67.6f, 35.0f), D2D1::Point2F(67.6f, 40.0f)));
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(67.6f, 52.0f), D2D1::Point2F(66.4f, 76.0f), D2D1::Point2F(64.0f, 96.0f)));
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(61.6f, 76.0f), D2D1::Point2F(60.4f, 52.0f), D2D1::Point2F(60.4f, 40.0f)));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+}
+
+}  // namespace
+
+Painter::Painter(Graphics& graphics) : graphics_(graphics) {
+    static_assert(sizeof(D2D1_COLOR_F) == sizeof(std::array<std::uint32_t, 4>),
+                  "颜色键依赖 D2D1_COLOR_F 的紧凑布局");
+}
+
+bool Painter::BeginFrame(ID2D1RenderTarget* target, std::uint64_t surface_epoch) {
+    if (target == nullptr) {
+        return false;
+    }
+    if (target != target_ || surface_epoch != surface_epoch_) {
+        if (bound_) {
+            ClearCaches();
+        }
+        target_ = target;
+        surface_epoch_ = surface_epoch;
+        bound_ = true;
+        context_.Reset();
+        if (target_ != nullptr) {
+            Microsoft::WRL::ComPtr<ID2D1DeviceContext> context;
+            if (SUCCEEDED(target_->QueryInterface(IID_PPV_ARGS(&context)))) {
+                context_ = context;
+            }
+        }
+    }
+    offset_x_ = 0.0f;
+    offset_y_ = 0.0f;
+    clip_depth_ = 0;
+    target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    return true;
+}
+
+void Painter::ClearCaches() {
+    brushes_.clear();
+    layouts_.clear();
+    images_.clear();
+    fade_layer_.Reset();
+    fade_width_ = 0.0f;
+    fade_height_ = 0.0f;
+    clip_layers_.clear();
+    clip_depth_ = 0;
+    opacity_layer_.Reset();
+    opacity_width_ = 0.0f;
+    opacity_height_ = 0.0f;
+    opacity_active_ = false;
+    brand_geometry_.Reset();
+    brand_attempted_ = false;
+    brand_stops_.Reset();
+    brand_brush_.Reset();
+    logo_.Reset();
+    logo_attempted_ = false;
+}
+
+void Painter::SetOffset(float x, float y) {
+    offset_x_ = x;
+    offset_y_ = y;
+}
+
+ID2D1SolidColorBrush* Painter::Brush(const D2D1_COLOR_F& color) {
+    if (target_ == nullptr) {
+        return nullptr;
+    }
+    ColorKey key;
+    std::memcpy(key.bits.data(), &color, sizeof(color));
+    const auto found = brushes_.find(key);
+    if (found != brushes_.end()) {
+        return found->second.Get();
+    }
+    if (brushes_.size() >= kMaxBrushes) {
+        brushes_.clear();
+    }
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(target_->CreateSolidColorBrush(color, &brush)) || !brush) {
+        return nullptr;
+    }
+    auto inserted = brushes_.emplace(key, std::move(brush));
+    return inserted.first->second.Get();
+}
+
+void Painter::FillRounded(const RectF& rect, float radius, const D2D1_COLOR_F& color) {
+    ID2D1SolidColorBrush* brush = Brush(color);
+    if (brush == nullptr) {
+        return;
+    }
+    target_->FillRoundedRectangle(
+        D2D1::RoundedRect(ToD2D(rect, offset_x_, offset_y_), radius, radius), brush);
+}
+
+void Painter::StrokeRounded(const RectF& rect, float radius, const D2D1_COLOR_F& color,
+                            float stroke_width) {
+    ID2D1SolidColorBrush* brush = Brush(color);
+    if (brush == nullptr) {
+        return;
+    }
+    target_->DrawRoundedRectangle(
+        D2D1::RoundedRect(ToD2D(rect, offset_x_, offset_y_), radius, radius), brush,
+        stroke_width);
+}
+
+void Painter::DrawRoundedHairline(const RectF& rect, float radius, const D2D1_COLOR_F& color,
+                                  float stroke_width) {
+    // 1px 发丝线落在像素中心，避免高 DPI 下被放大成两像素灰边。
+    RectF inset{rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f};
+    StrokeRounded(inset, std::max(0.0f, radius - 0.5f), color, stroke_width);
+}
+
+void Painter::FillRect(const RectF& rect, const D2D1_COLOR_F& color) {
+    ID2D1SolidColorBrush* brush = Brush(color);
+    if (brush == nullptr) {
+        return;
+    }
+    target_->FillRectangle(ToD2D(rect, offset_x_, offset_y_), brush);
+}
+
+void Painter::FillEllipse(float center_x, float center_y, float radius_x, float radius_y,
+                          const D2D1_COLOR_F& color) {
+    ID2D1SolidColorBrush* brush = Brush(color);
+    if (brush == nullptr) {
+        return;
+    }
+    target_->FillEllipse(
+        D2D1::Ellipse(D2D1::Point2F(center_x + offset_x_, center_y + offset_y_), radius_x,
+                      radius_y),
+        brush);
+}
+
+void Painter::FillTriangle(float x1, float y1, float x2, float y2, float x3, float y3,
+                           const D2D1_COLOR_F& color) {
+    if (target_ == nullptr || graphics_.d2d_factory() == nullptr) {
+        return;
+    }
+    ID2D1SolidColorBrush* brush = Brush(color);
+    if (brush == nullptr) {
+        return;
+    }
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
+    if (FAILED(graphics_.d2d_factory()->CreatePathGeometry(&geometry)) || !geometry) {
+        return;
+    }
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geometry->Open(&sink)) || !sink) {
+        return;
+    }
+    sink->BeginFigure(D2D1::Point2F(x1 + offset_x_, y1 + offset_y_), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(D2D1::Point2F(x2 + offset_x_, y2 + offset_y_));
+    sink->AddLine(D2D1::Point2F(x3 + offset_x_, y3 + offset_y_));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) {
+        return;
+    }
+    target_->FillGeometry(geometry.Get(), brush);
+}
+
+void Painter::DrawLine(float x1, float y1, float x2, float y2, const D2D1_COLOR_F& color,
+                       float stroke_width) {
+    ID2D1SolidColorBrush* brush = Brush(color);
+    if (brush == nullptr) {
+        return;
+    }
+    target_->DrawLine(D2D1::Point2F(x1 + offset_x_, y1 + offset_y_),
+                      D2D1::Point2F(x2 + offset_x_, y2 + offset_y_), brush, stroke_width);
+}
+
+IDWriteInlineObject* Painter::EllipsisSign() {
+    if (ellipsis_attempted_) {
+        return ellipsis_.Get();
+    }
+    ellipsis_attempted_ = true;
+    if (graphics_.dwrite() != nullptr) {
+        graphics_.dwrite()->CreateEllipsisTrimmingSign(nullptr, &ellipsis_);
+    }
+    return ellipsis_.Get();
+}
+
+IDWriteTextLayout* Painter::LayoutFor(const std::wstring& text, TextStyle style, float width,
+                                      float height, DWRITE_TEXT_ALIGNMENT alignment,
+                                      DWRITE_PARAGRAPH_ALIGNMENT paragraph, bool ellipsis) {
+    if (graphics_.dwrite() == nullptr) {
+        return nullptr;
+    }
+    IDWriteTextFormat* format = graphics_.format(style);
+    if (format == nullptr) {
+        return nullptr;
+    }
+    const int width_key = static_cast<int>(std::lround(std::max(1.0f, width)));
+    const int height_key = static_cast<int>(std::lround(std::max(1.0f, height)));
+    std::wstring key = text;
+    key.push_back(kKeySeparator);
+    key += std::to_wstring(static_cast<int>(style));
+    key.push_back(kKeySeparator);
+    key += std::to_wstring(width_key);
+    key.push_back(kKeySeparator);
+    key += std::to_wstring(height_key);
+    key.push_back(kKeySeparator);
+    key += std::to_wstring(static_cast<int>(alignment));
+    key.push_back(kKeySeparator);
+    key += std::to_wstring(static_cast<int>(paragraph));
+    key.push_back(kKeySeparator);
+    key += ellipsis ? L"1" : L"0";
+
+    const auto found = layouts_.find(key);
+    if (found != layouts_.end()) {
+        return found->second.Get();
+    }
+    if (layouts_.size() >= kMaxLayouts) {
+        layouts_.clear();
+    }
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    HRESULT hr = graphics_.dwrite()->CreateTextLayout(text.c_str(),
+                                                      static_cast<UINT32>(text.size()),
+                                                      format,
+                                                      std::max(1.0f, width),
+                                                      std::max(1.0f, height),
+                                                      &layout);
+    if (FAILED(hr) || !layout) {
+        return nullptr;
+    }
+    layout->SetTextAlignment(alignment);
+    layout->SetParagraphAlignment(paragraph);
+    if (ellipsis) {
+        if (IDWriteInlineObject* sign = EllipsisSign()) {
+            const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            layout->SetTrimming(&trimming, sign);
+        }
+    }
+    auto inserted = layouts_.emplace(std::move(key), std::move(layout));
+    return inserted.first->second.Get();
+}
+
+void Painter::DrawText(const std::wstring& text, TextStyle style, const D2D1_COLOR_F& color,
+                       const RectF& rect, DWRITE_TEXT_ALIGNMENT alignment,
+                       DWRITE_PARAGRAPH_ALIGNMENT paragraph, bool ellipsis) {
+    if (text.empty() || target_ == nullptr) {
+        return;
+    }
+    ID2D1SolidColorBrush* brush = Brush(color);
+    if (brush == nullptr) {
+        return;
+    }
+    IDWriteTextLayout* layout =
+        LayoutFor(text, style, rect.width(), rect.height(), alignment, paragraph, ellipsis);
+    if (layout == nullptr) {
+        return;
+    }
+    target_->DrawTextLayout(D2D1::Point2F(rect.left + offset_x_, rect.top + offset_y_),
+                            layout, brush);
+}
+
+ID2D1Bitmap* Painter::BitmapFor(const ImageRef& image) {
+    if (!image || image->pixels.empty() || target_ == nullptr) {
+        return nullptr;
+    }
+    const auto found = images_.find(image->id);
+    if (found != images_.end()) {
+        return found->second.Get();
+    }
+    if (images_.size() >= kMaxImages) {
+        images_.clear();
+    }
+    const D2D1_BITMAP_PROPERTIES properties = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+    const UINT32 pitch = static_cast<UINT32>(image->width) * 4u;
+    HRESULT hr = target_->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(image->width), static_cast<UINT32>(image->height)),
+        image->pixels.data(), pitch, &properties, &bitmap);
+    if (FAILED(hr) || !bitmap) {
+        Log::Warn("图标位图创建失败");
+        return nullptr;
+    }
+    auto inserted = images_.emplace(image->id, std::move(bitmap));
+    return inserted.first->second.Get();
+}
+
+bool Painter::DrawImage(const ImageRef& image, const RectF& rect, float opacity, float radius) {
+    ID2D1Bitmap* bitmap = BitmapFor(image);
+    if (bitmap == nullptr) {
+        return false;
+    }
+    const bool clipped = radius > 0.0f && PushRoundedClip(rect, radius);
+    const D2D1_RECT_F destination = ToD2D(rect, offset_x_, offset_y_);
+    if (context_) {
+        // 多采样线性插值专为缩小设计：图标从高分辨率源缩到 28dip 时
+        // 不会像单点线性采样那样遗漏像素边缘，避免锯齿与闪烁。
+        context_->DrawBitmap(bitmap, destination, std::clamp(opacity, 0.0f, 1.0f),
+                             D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, nullptr);
+    } else {
+        target_->DrawBitmap(bitmap, destination, std::clamp(opacity, 0.0f, 1.0f),
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+    }
+    if (clipped) {
+        PopRoundedClip();
+    }
+    return true;
+}
+
+bool Painter::EnsureClipLayer(int depth) {
+    if (target_ == nullptr || depth < 0) {
+        return false;
+    }
+    if (clip_layers_.size() <= static_cast<size_t>(depth)) {
+        clip_layers_.resize(static_cast<size_t>(depth) + 1);
+    }
+    auto& layer = clip_layers_[static_cast<size_t>(depth)];
+    if (!layer &&
+        (FAILED(target_->CreateLayer(D2D1::SizeF(1024.0f, 1024.0f), &layer)) || !layer)) {
+        return false;
+    }
+    return true;
+}
+
+bool Painter::PushRoundedClip(const RectF& rect, float radius) {
+    // 嵌套深度设上限：正常界面最多列表 + 图片两层，超出时静默不裁剪
+    constexpr int kMaxClipDepth = 4;
+    if (target_ == nullptr || clip_depth_ >= kMaxClipDepth ||
+        !EnsureClipLayer(clip_depth_)) {
+        return false;
+    }
+    auto& layer = clip_layers_[static_cast<size_t>(clip_depth_)];
+    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> geometry;
+    const float r = std::clamp(radius, 0.0f, std::min(rect.width(), rect.height()) * 0.5f);
+    if (FAILED(graphics_.d2d_factory()->CreateRoundedRectangleGeometry(
+            D2D1::RoundedRect(ToD2D(rect, offset_x_, offset_y_), r, r), &geometry)) ||
+        !geometry) {
+        return false;
+    }
+    D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters(
+        ToD2D(rect, offset_x_, offset_y_), geometry.Get(),
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    target_->PushLayer(parameters, layer.Get());
+    ++clip_depth_;
+    return true;
+}
+
+void Painter::PopRoundedClip() {
+    if (target_ != nullptr && clip_depth_ > 0) {
+        target_->PopLayer();
+        --clip_depth_;
+    }
+}
+
+bool Painter::EnsureBrandGeometry() {
+    if (brand_attempted_) {
+        return brand_geometry_ != nullptr;
+    }
+    brand_attempted_ = true;
+    if (graphics_.d2d_factory() == nullptr) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
+    if (FAILED(graphics_.d2d_factory()->CreatePathGeometry(&geometry)) || !geometry) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geometry->Open(&sink)) || !sink) {
+        return false;
+    }
+    sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+    AddMirroredWing(sink.Get(), true, false);
+    AddMirroredWing(sink.Get(), false, false);
+    AddMirroredWing(sink.Get(), true, true);
+    AddMirroredWing(sink.Get(), false, true);
+    AddBody(sink.Get());
+    if (FAILED(sink->Close())) {
+        return false;
+    }
+    brand_geometry_ = std::move(geometry);
+    return true;
+}
+
+bool Painter::EnsureBrandBrush() {
+    if (brand_brush_) {
+        return true;
+    }
+    if (target_ == nullptr) {
+        return false;
+    }
+    const D2D1_GRADIENT_STOP stops[] = {
+        {0.0f, Rgba(56.0f / 255.0f, 214.0f / 255.0f, 1.0f)},
+        {0.35f, Rgba(108.0f / 255.0f, 125.0f / 255.0f, 1.0f)},
+        {0.68f, Rgba(184.0f / 255.0f, 108.0f / 255.0f, 1.0f)},
+        {1.0f, Rgba(1.0f, 123.0f / 255.0f, 200.0f / 255.0f)},
+    };
+    if (FAILED(target_->CreateGradientStopCollection(
+            stops, static_cast<UINT32>(std::size(stops)), D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP, &brand_stops_)) ||
+        !brand_stops_) {
+        return false;
+    }
+    if (FAILED(target_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                D2D1::Point2F(0.0f, 1.0f)),
+            brand_stops_.Get(), &brand_brush_)) ||
+        !brand_brush_) {
+        return false;
+    }
+    return true;
+}
+
+void Painter::DrawBrandMark(float x, float y, float size, float opacity) {
+    if (size <= 0.0f || opacity <= 0.0f || !EnsureBrandGeometry() || !EnsureBrandBrush()) {
+        return;
+    }
+    D2D1_MATRIX_3X2_F previous{};
+    target_->GetTransform(&previous);
+    const float scale = size / 128.0f;
+    const D2D1_MATRIX_3X2_F local =
+        D2D1::Matrix3x2F::Scale(scale, scale) *
+        D2D1::Matrix3x2F::Translation(x + offset_x_, y + offset_y_);
+    target_->SetTransform(local * previous);
+    // 渐变在 128 视图坐标中定义，随徽记整体缩放。
+    brand_brush_->SetStartPoint(D2D1::Point2F(64.0f, 10.0f));
+    brand_brush_->SetEndPoint(D2D1::Point2F(64.0f, 104.0f));
+    brand_brush_->SetOpacity(std::clamp(opacity, 0.0f, 1.0f));
+    target_->FillGeometry(brand_geometry_.Get(), brand_brush_.Get());
+    brand_brush_->SetOpacity(1.0f);
+    target_->SetTransform(previous);
+}
+
+void Painter::DrawLogo(float x, float y, float size, float opacity, float energy) {
+    if (opacity <= 0.0f || size <= 0.0f || !EnsureLogo() || !logo_) {
+        return;
+    }
+    const float opening = std::max(0.0f, energy);
+    const float lift = size * kLogoLift * energy;
+    const D2D1_RECT_F destination = D2D1::RectF(x + offset_x_,
+                                                y + offset_y_ - lift,
+                                                x + size + offset_x_,
+                                                y + size + offset_y_ - lift);
+    const auto draw_bitmap = [&](const D2D1_RECT_F& dest) {
+        if (context_) {
+            context_->DrawBitmap(logo_.Get(), dest, opacity,
+                                 D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, nullptr);
+        } else {
+            target_->DrawBitmap(logo_.Get(), dest, opacity,
+                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        }
+    };
+    const float upper_spread = size * kLogoUpperSpread * opening;
+    // 前翅张幅不足半个像素时整枚绘制，避免动画起始帧在身体边缘出现硬切线
+    if (upper_spread < 0.3f) {
+        draw_bitmap(destination);
+        return;
+    }
+    // 身体整条保留，前翅上抬外张、后翅仅轻移，振翅时下半身轮廓保持稳定
+    const float center_x = x + size * 0.5f + offset_x_;
+    const float body_half = size * kLogoBodyHalf;
+    const float upper_rise = size * kLogoUpperRise * opening;
+    const float lower_spread = size * kLogoLowerSpread * opening;
+    const float split_y = y + size * kLogoWingSplit + offset_y_ - lift;
+    const float top = destination.top - upper_rise - 1.0f;
+    const float bottom = destination.bottom + 1.0f;
+    target_->PushAxisAlignedClip(
+        D2D1::RectF(center_x - body_half, top, center_x + body_half, bottom),
+        D2D1_ANTIALIAS_MODE_ALIASED);
+    draw_bitmap(destination);
+    target_->PopAxisAlignedClip();
+    target_->PushAxisAlignedClip(
+        D2D1::RectF(destination.left - upper_spread - 1.0f, top, center_x - body_half,
+                    split_y),
+        D2D1_ANTIALIAS_MODE_ALIASED);
+    draw_bitmap(D2D1::RectF(destination.left - upper_spread,
+                            destination.top - upper_rise,
+                            destination.right - upper_spread,
+                            destination.bottom - upper_rise));
+    target_->PopAxisAlignedClip();
+    target_->PushAxisAlignedClip(
+        D2D1::RectF(center_x + body_half, top, destination.right + upper_spread + 1.0f,
+                    split_y),
+        D2D1_ANTIALIAS_MODE_ALIASED);
+    draw_bitmap(D2D1::RectF(destination.left + upper_spread,
+                            destination.top - upper_rise,
+                            destination.right + upper_spread,
+                            destination.bottom - upper_rise));
+    target_->PopAxisAlignedClip();
+    target_->PushAxisAlignedClip(
+        D2D1::RectF(destination.left - lower_spread - 1.0f, split_y, center_x - body_half,
+                    bottom),
+        D2D1_ANTIALIAS_MODE_ALIASED);
+    draw_bitmap(D2D1::RectF(destination.left - lower_spread,
+                            destination.top,
+                            destination.right - lower_spread,
+                            destination.bottom));
+    target_->PopAxisAlignedClip();
+    target_->PushAxisAlignedClip(
+        D2D1::RectF(center_x + body_half, split_y, destination.right + lower_spread + 1.0f,
+                    bottom),
+        D2D1_ANTIALIAS_MODE_ALIASED);
+    draw_bitmap(D2D1::RectF(destination.left + lower_spread,
+                            destination.top,
+                            destination.right + lower_spread,
+                            destination.bottom));
+    target_->PopAxisAlignedClip();
+}
+
+bool Painter::EnsureLogo() {
+    if (logo_attempted_) {
+        return logo_ != nullptr;
+    }
+    logo_attempted_ = true;
+    if (target_ == nullptr || graphics_.wic() == nullptr) {
+        return false;
+    }
+    HMODULE module = GetModuleHandleW(nullptr);
+    HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(kLogoPngResourceId), RT_RCDATA);
+    if (resource == nullptr) {
+        Log::Error("未找到内嵌 Logo PNG 资源");
+        return false;
+    }
+    HGLOBAL loaded = LoadResource(module, resource);
+    const DWORD size = SizeofResource(module, resource);
+    const void* data = loaded ? LockResource(loaded) : nullptr;
+    if (data == nullptr || size == 0) {
+        Log::Error("Logo PNG 资源读取失败");
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IStream> stream(
+        SHCreateMemStream(static_cast<const BYTE*>(data), size));
+    if (!stream) {
+        Log::Error("Logo PNG 内存流创建失败");
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+    HRESULT hr = graphics_.wic()->CreateDecoderFromStream(
+        stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder);
+    if (FAILED(hr) || !decoder) {
+        Log::Error("Logo PNG 解码器创建失败");
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    hr = decoder->GetFrame(0, &frame);
+    if (FAILED(hr) || !frame) {
+        Log::Error("Logo PNG 帧读取失败");
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+    hr = graphics_.wic()->CreateFormatConverter(&converter);
+    if (FAILED(hr) || !converter) {
+        Log::Error("Logo WIC 格式转换器创建失败");
+        return false;
+    }
+    hr = converter->Initialize(frame.Get(),
+                               GUID_WICPixelFormat32bppPBGRA,
+                               WICBitmapDitherTypeNone,
+                               nullptr,
+                               0.0,
+                               WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) {
+        Log::Error("Logo WIC 格式转换失败");
+        return false;
+    }
+    hr = target_->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &logo_);
+    if (FAILED(hr)) {
+        Log::Error("Logo D2D 位图创建失败");
+        return false;
+    }
+    return true;
+}
+
+void Painter::FillBrandGradient(const RectF& rect, float radius, bool horizontal, float opacity) {
+    if (rect.width() <= 0.0f || rect.height() <= 0.0f || !EnsureBrandBrush()) {
+        return;
+    }
+    D2D1_MATRIX_3X2_F previous{};
+    target_->GetTransform(&previous);
+    brand_brush_->SetStartPoint(D2D1::Point2F(rect.left + offset_x_, rect.top + offset_y_));
+    brand_brush_->SetEndPoint(horizontal
+                                  ? D2D1::Point2F(rect.right + offset_x_, rect.top + offset_y_)
+                                  : D2D1::Point2F(rect.left + offset_x_, rect.bottom + offset_y_));
+    brand_brush_->SetOpacity(std::clamp(opacity, 0.0f, 1.0f));
+    const bool clipped = radius > 0.0f && PushRoundedClip(rect, radius);
+    target_->SetTransform(previous);
+    target_->FillRectangle(ToD2D(rect, offset_x_, offset_y_), brand_brush_.Get());
+    brand_brush_->SetOpacity(1.0f);
+    if (clipped) {
+        PopRoundedClip();
+    }
+}
+
+ID2D1Layer* Painter::EnsureFadeLayer(float width_dip, float height_dip) {
+    if (target_ == nullptr) {
+        return nullptr;
+    }
+    if (fade_layer_ && width_dip <= fade_width_ && height_dip <= fade_height_) {
+        return fade_layer_.Get();
+    }
+    fade_layer_.Reset();
+    fade_width_ = 0.0f;
+    fade_height_ = 0.0f;
+    if (FAILED(target_->CreateLayer(
+            D2D1::SizeF(std::max(1.0f, width_dip), std::max(1.0f, height_dip)), &fade_layer_)) ||
+        !fade_layer_) {
+        return nullptr;
+    }
+    fade_width_ = width_dip;
+    fade_height_ = height_dip;
+    return fade_layer_.Get();
+}
+
+bool Painter::PushOpacity(const RectF& bounds, float opacity) {
+    if (target_ == nullptr || opacity_active_ || opacity >= 0.999f || opacity <= 0.001f) {
+        return false;
+    }
+    const float width = std::max(1.0f, bounds.width());
+    const float height = std::max(1.0f, bounds.height());
+    if (!opacity_layer_ || width > opacity_width_ || height > opacity_height_) {
+        opacity_layer_.Reset();
+        opacity_width_ = 0.0f;
+        opacity_height_ = 0.0f;
+        if (FAILED(target_->CreateLayer(D2D1::SizeF(width, height), &opacity_layer_)) ||
+            !opacity_layer_) {
+            return false;
+        }
+        opacity_width_ = width;
+        opacity_height_ = height;
+    }
+    D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters(
+        ToD2D(bounds, offset_x_, offset_y_), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        D2D1::IdentityMatrix(), std::clamp(opacity, 0.0f, 1.0f), nullptr);
+    target_->PushLayer(parameters, opacity_layer_.Get());
+    opacity_active_ = true;
+    return true;
+}
+
+void Painter::PopOpacity() {
+    if (target_ != nullptr && opacity_active_) {
+        target_->PopLayer();
+        opacity_active_ = false;
+    }
+}
+
+}  // namespace gw

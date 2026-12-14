@@ -1,0 +1,29 @@
+#pragma once
+
+#include "ui/core/composited_window.h"
+#include "ui/core/theme.h"
+
+#include <string>
+
+namespace gw {
+
+// 图标名称提示：恒定尺寸纯淡入，与任务栏共用同一玻璃材质，不参与命中测试。
+class TooltipWindow : public CompositedWindow {
+public:
+    explicit TooltipWindow(Graphics& graphics);
+
+    bool CreateInstance();
+    void ShowTip(const std::wstring& text, const RECT& anchor_screen, HMONITOR monitor);
+    void HideTip();
+    void SetPalette(const Palette& palette);
+
+protected:
+    bool HitTest(POINT) const override { return false; }
+    void Draw(Painter& painter, float width_dip, float height_dip) override;
+
+private:
+    Palette palette_{};
+    std::wstring text_;
+};
+
+}  // namespace gw

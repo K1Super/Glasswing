@@ -1,0 +1,146 @@
+#pragma once
+
+// 灵动岛布局与命中职责：三态尺寸、页内几何、滚动边界与统一命中模型。
+// 该层为纯函数，不持有窗口状态，供绘制与输入共同使用。
+#include "ui/core/geometry.h"
+#include "ui/core/theme.h"
+
+#include <cstdint>
+#include <string>
+
+namespace gw {
+
+// 灵动岛只有三种形态：静止胶囊、悬停速览、展开面板。
+// 状态名描述形态而不是触发方式，悬停只是进入速览的触发条件。
+enum class IslandState { Compact, Peek, Expanded };
+enum class IslandTab { Media, Clipboard, Files };
+
+struct IslandMetrics {
+    float width{0.0f};
+    float height{0.0f};
+    float radius{0.0f};
+};
+
+// 灵动岛三种呈现尺寸；展开态是收起态的可预测放大，符合 Live Activity 的展开语义。
+IslandMetrics MetricsFor(IslandState state);
+// 形变过程中的连续几何：宽高与圆角分别插值，锚点固定在屏幕顶部中央。
+IslandMetrics InterpolateMetrics(const IslandMetrics& from, const IslandMetrics& to, float t);
+
+struct IslandLayout {
+    RectF content{};
+    RectF header{};
+    RectF segmented{};
+    RectF tab[3]{};
+    RectF art{};
+    RectF title{};
+    RectF artist{};
+    RectF meta{};
+    RectF progress_hit{};
+    RectF progress_track{};
+    RectF previous{};
+    RectF play{};
+    RectF next{};
+    RectF list{};
+    RectF clear_button{};
+    RectF drop_zone{};
+    float row_height{56.0f};
+    int visible_rows{0};
+};
+
+IslandLayout ComputeLayout(IslandState state,
+                           IslandTab tab,
+                           float content_width,
+                           float content_height,
+                           int clipboard_count,
+                           int file_count);
+RectF ListRowRect(const IslandLayout& layout, int index, float scroll_offset);
+RectF HoverPlayButton(const IslandMetrics& metrics);
+// 文件行操作按钮几何：绘制与命中同源
+RectF FileShowRect(const RectF& row);
+RectF FileRemoveRect(const RectF& row);
+
+// 交互命中：绘制层与输入层共用同一几何契约，避免三处各自推导命中区域。
+struct IslandHit {
+    enum class Kind {
+        None,
+        Expand,
+        PeekPlay,
+        Tab,
+        Play,
+        Previous,
+        Next,
+        Progress,
+        Clear,
+        ClipboardRow,
+        FileRow,
+        FileShow,
+        FileRemove,
+        ListSurface,
+        DropZone,
+        Blank,
+    };
+
+    Kind kind{Kind::None};
+    int index{-1};
+    // 控件存在但当前不可执行（例如不可切歌）时为 false：光标保持箭头，
+    // 按下也不会被当成空白区关闭面板。
+    bool enabled{false};
+
+    bool operator==(const IslandHit& other) const = default;
+    bool actionable() const;
+    // 列表行与列表空白都可以发起拖动滚动
+    bool scrollable() const;
+};
+
+struct IslandHitInput {
+    IslandState state{IslandState::Compact};
+    IslandTab tab{IslandTab::Media};
+    float x{0.0f};
+    float y{0.0f};
+    int clipboard_count{0};
+    int file_count{0};
+    int hover_row{-1};
+    float clipboard_scroll{0.0f};
+    float files_scroll{0.0f};
+    bool media_available{false};
+    bool media_can_toggle{false};
+    bool media_can_previous{false};
+    bool media_can_next{false};
+    bool media_can_seek{false};
+};
+
+// 命中点位于胶囊/面板之外时返回 None。
+IslandHit HitTestIsland(const IslandHitInput& input);
+
+// 形态切换的内容交接：旧内容先退场、新内容后入场，两段不重叠，
+// 避免两个完整布局在同一个窗口里叠画产生重影。
+float ContentOutAlpha(float morph_unit);
+float ContentInAlpha(float morph_unit);
+
+// 列表滚动：n 行内容高度只包含 n-1 个行间距，与绘制几何同源。
+float ListContentHeight(int count, float row_height, float gap);
+float MaxScrollOffset(int count, float row_height, float gap, float view_height);
+
+std::wstring FormatDuration(double seconds);
+std::wstring FormatClock(std::uint64_t unix_ms);
+
+namespace island_timing {
+
+constexpr float kExpandSeconds = 0.34f;
+constexpr float kPeekSeconds = 0.32f;
+constexpr float kCompactSeconds = 0.26f;
+constexpr float kCollapseSeconds = 0.30f;
+constexpr float kTabTransitionSeconds = 0.14f;
+constexpr float kToastSeconds = 1.8f;
+constexpr float kToastInSeconds = 0.16f;
+constexpr float kToastOutSeconds = 0.22f;
+constexpr float kClearArmSeconds = 2.5f;
+// 按下后移动超过该距离才进入滚动，避免点击时的手抖被识别成拖动
+constexpr float kDragThresholdDip = 6.0f;
+
+constexpr int kPeekIntentMs = 160;
+constexpr int kPeekLeaveMs = 160;
+
+}  // namespace island_timing
+
+}  // namespace gw
