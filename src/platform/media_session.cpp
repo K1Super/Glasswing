@@ -27,6 +27,8 @@ using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionM
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
 constexpr uint64_t kPollIntervalMs = 900;
+// 命令下发后的一小段窗口内不再排队轮询查询，保证命令始终最先执行
+constexpr uint64_t kCommandGuardMs = 700;
 constexpr uint64_t kRetryIntervalMs = 30000;
 constexpr int kArtworkMaxDimension = 320;
 
@@ -95,6 +97,90 @@ std::wstring HStringToWide(const winrt::hstring& value) {
     return std::wstring(value.c_str(), value.size());
 }
 
+// 传输态读取：只解析播放状态、可用控制与时间轴，不触碰元数据与封面。
+// 命令之后先发布这一份，按钮与播放态在下一次轮询之前就能回正。
+void ReadTransportState(
+    const winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession& session,
+    MediaSnapshot& snapshot) {
+    try {
+        const auto info = session.GetPlaybackInfo();
+        if (info) {
+            snapshot.playing =
+                info.PlaybackStatus() ==
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+            const auto controls = info.Controls();
+            if (controls) {
+                snapshot.can_toggle = controls.IsPlayPauseToggleEnabled();
+                snapshot.can_previous = controls.IsPreviousEnabled();
+                snapshot.can_next = controls.IsNextEnabled();
+                snapshot.can_seek = controls.IsPlaybackPositionEnabled();
+            }
+            if (const auto rate = info.PlaybackRate(); rate && rate.Value() > 0.0) {
+                snapshot.playback_rate = rate.Value();
+            }
+        }
+    } catch (...) {
+        // 播放信息短暂不可用：保留上一次解析出的控制状态
+    }
+    try {
+        const auto timeline = session.GetTimelineProperties();
+        if (timeline) {
+            const auto start = timeline.StartTime();
+            const auto end = timeline.EndTime();
+            const auto position = timeline.Position();
+            const auto updated = timeline.LastUpdatedTime();
+            const auto duration =
+                std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
+            // duration 是 EndTime-StartTime 的相对时长，position 必须同基准换算，
+            // 否则 StartTime 非零的会话进度会整体偏移
+            double seconds =
+                static_cast<double>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(position - start)
+                        .count()) /
+                1000000.0;
+            snapshot.duration_seconds = static_cast<double>(duration) / 1000000.0;
+            if (snapshot.playing) {
+                const auto elapsed = winrt::clock::now() - updated;
+                const double elapsed_seconds =
+                    std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() /
+                    1000000.0;
+                seconds += elapsed_seconds * snapshot.playback_rate;
+            }
+            snapshot.position_seconds =
+                std::clamp(seconds, 0.0, std::max(0.0, snapshot.duration_seconds));
+        }
+    } catch (...) {
+        // 时间轴不可用：进度条保持上一次位置，不影响播放控制
+    }
+}
+
+// 轻量快照：传输态立即返回，元数据与封面沿用上一次的解析结果，
+// 避免命令后的第一帧被属性读取与封面解码拖慢。
+MediaSnapshot QueryTransport(Worker& worker, const MediaSnapshot* previous) {
+    MediaSnapshot snapshot;
+    if (previous != nullptr) {
+        snapshot.title = previous->title;
+        snapshot.artist = previous->artist;
+        snapshot.artwork = previous->artwork;
+        snapshot.playback_rate = previous->playback_rate;
+    }
+    try {
+        const auto session = PickSession(worker);
+        if (!session) {
+            return snapshot;
+        }
+        snapshot.available = true;
+        ReadTransportState(session, snapshot);
+        snapshot.captured_ms = GetTickCount64();
+        if (snapshot.title.empty()) {
+            snapshot.title = L"未知曲目";
+        }
+        return snapshot;
+    } catch (...) {
+        return MediaSnapshot{};
+    }
+}
+
 ImageRef LoadArtwork(
     const winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties&
         properties) {
@@ -132,25 +218,7 @@ MediaSnapshot QuerySnapshot(Worker& worker) {
             return snapshot;
         }
         snapshot.available = true;
-        try {
-            const auto info = session.GetPlaybackInfo();
-            if (info) {
-                snapshot.playing =
-                    info.PlaybackStatus() ==
-                    GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-                const auto controls = info.Controls();
-                if (controls) {
-                    snapshot.can_toggle = controls.IsPlayPauseToggleEnabled();
-                    snapshot.can_previous = controls.IsPreviousEnabled();
-                    snapshot.can_next = controls.IsNextEnabled();
-                    snapshot.can_seek = controls.IsPlaybackPositionEnabled();
-                }
-                if (const auto rate = info.PlaybackRate(); rate && rate.Value() > 0.0) {
-                    snapshot.playback_rate = rate.Value();
-                }            }
-        } catch (...) {
-            // 播放信息短暂不可用：仍然尝试读取元数据
-        }
+        ReadTransportState(session, snapshot);
         std::wstring signature;
         try {
             const auto properties = session.TryGetMediaPropertiesAsync().get();
@@ -175,37 +243,6 @@ MediaSnapshot QuerySnapshot(Worker& worker) {
         }
         if (snapshot.title.empty()) {
             snapshot.title = L"未知曲目";
-        }
-        try {
-            const auto timeline = session.GetTimelineProperties();
-            if (timeline) {
-                const auto start = timeline.StartTime();
-                const auto end = timeline.EndTime();
-                const auto position = timeline.Position();
-                const auto updated = timeline.LastUpdatedTime();
-                const auto duration =
-                    std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
-                // duration 是 EndTime-StartTime 的相对时长，position 必须同基准换算，
-                // 否则 StartTime 非零的会话进度会整体偏移
-                double seconds =
-                    static_cast<double>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(position - start)
-                            .count()) /
-                    1000000.0;
-                snapshot.duration_seconds = static_cast<double>(duration) / 1000000.0;
-                if (snapshot.playing) {
-                    const auto elapsed = winrt::clock::now() - updated;
-                    const double elapsed_seconds =
-                        std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() /
-                        1000000.0;
-                    seconds += elapsed_seconds * snapshot.playback_rate;
-                }
-                snapshot.position_seconds =
-                    std::clamp(seconds, 0.0,
-                               std::max(0.0, snapshot.duration_seconds));
-            }
-        } catch (...) {
-            // 时间轴不可用：进度条保持 0，不影响播放控制
         }
         snapshot.captured_ms = GetTickCount64();
         return snapshot;
@@ -274,6 +311,11 @@ void Publish(const std::shared_ptr<Shared>& shared,
     }
 }
 
+std::shared_ptr<const MediaSnapshot> CurrentSnapshot(const std::shared_ptr<Shared>& shared) {
+    std::lock_guard<std::mutex> lock(shared->mutex);
+    return shared->current;
+}
+
 bool RunCommand(Worker& worker, CommandKind kind, double seconds) {
     try {
         const auto session = PickSession(worker);
@@ -310,6 +352,7 @@ struct MediaSession::Impl {
     std::unique_ptr<AsyncJob> job{std::make_unique<AsyncJob>()};
     std::mutex submit_mutex;
     uint64_t last_submit{0};
+    uint64_t last_command{0};
     bool stopped{false};
 };
 
@@ -377,6 +420,10 @@ void MediaSession::Refresh(bool force) {
         if (!force && now - impl_->last_submit < kPollIntervalMs) {
             return;
         }
+        // 刚下发过播放命令：轮询让位给命令，避免一次完整查询挤在命令前面
+        if (!force && now - impl_->last_command < kCommandGuardMs) {
+            return;
+        }
         impl_->last_submit = now;
     }
     auto shared = impl_->shared;
@@ -393,6 +440,10 @@ bool MediaSession::TogglePlayPause() {
     if (!impl_ || impl_->stopped) {
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
+        impl_->last_command = GetTickCount64();
+    }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
     return impl_->job->SubmitCommand([shared, worker]() {
@@ -400,6 +451,10 @@ bool MediaSession::TogglePlayPause() {
             return;
         }
         if (RunCommand(*worker, CommandKind::Toggle, 0.0)) {
+            // 先发布传输态快照：按钮与播放状态立即回正，
+            // 元数据与封面随后补齐，第一帧反馈不再等待属性读取。
+            const auto previous = CurrentSnapshot(shared);
+            Publish(shared, QueryTransport(*worker, previous.get()), true);
             Publish(shared, QuerySnapshot(*worker), true);
         }
     });
@@ -409,6 +464,10 @@ bool MediaSession::SkipNext() {
     if (!impl_ || impl_->stopped) {
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
+        impl_->last_command = GetTickCount64();
+    }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
     return impl_->job->SubmitCommand([shared, worker]() {
@@ -416,6 +475,8 @@ bool MediaSession::SkipNext() {
             return;
         }
         if (RunCommand(*worker, CommandKind::Next, 0.0)) {
+            const auto previous = CurrentSnapshot(shared);
+            Publish(shared, QueryTransport(*worker, previous.get()), true);
             Publish(shared, QuerySnapshot(*worker), true);
         }
     });
@@ -425,6 +486,10 @@ bool MediaSession::SkipPrevious() {
     if (!impl_ || impl_->stopped) {
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
+        impl_->last_command = GetTickCount64();
+    }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
     return impl_->job->SubmitCommand([shared, worker]() {
@@ -432,6 +497,8 @@ bool MediaSession::SkipPrevious() {
             return;
         }
         if (RunCommand(*worker, CommandKind::Previous, 0.0)) {
+            const auto previous = CurrentSnapshot(shared);
+            Publish(shared, QueryTransport(*worker, previous.get()), true);
             Publish(shared, QuerySnapshot(*worker), true);
         }
     });
@@ -441,6 +508,10 @@ bool MediaSession::Seek(double seconds) {
     if (!impl_ || impl_->stopped) {
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
+        impl_->last_command = GetTickCount64();
+    }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
     return impl_->job->SubmitCommand([shared, worker, seconds]() {
@@ -448,6 +519,8 @@ bool MediaSession::Seek(double seconds) {
             return;
         }
         if (RunCommand(*worker, CommandKind::Seek, seconds)) {
+            const auto previous = CurrentSnapshot(shared);
+            Publish(shared, QueryTransport(*worker, previous.get()), true);
             Publish(shared, QuerySnapshot(*worker), true);
         }
     });

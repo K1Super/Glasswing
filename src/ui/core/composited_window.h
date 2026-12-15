@@ -33,7 +33,7 @@ public:
     void Refresh();
 
     // 原点呈现：浮层围绕屏幕上的锚点缩放并渐变，从入口位置生长而出、收回入口位置。
-    // 模糊背板随窗口矩形同步变化，全程与内容保持同形。
+    // 圆角窗口区域随窗口矩形同步变化，全程与内容保持同形。
     // 缩放由合成视觉对完整尺寸内容统一施加，窗口逐帧变化不会触发内容重栅格化。
     // 面板等容器使用该形式；提示与预览卡等一次性阅读内容应改用 RevealFadeIn。
     enum class Presence { Hidden, Appearing, Shown, Leaving };
@@ -58,8 +58,6 @@ public:
     void SlideOut();
 
     // 窗口区域只负责把浮层裁成圆角形状，玻璃材质由各窗口按语义色板绘制。
-    // 需要真实透明玻璃的浮层通过 EnableGlassBackdrop 挂载无染色背板模糊；
-    // 菜单与提示等高信息密度浮层继续使用实体玻璃，保证内容可读。
     void SetGlassFrameInset(float inset_dip, float radius_dip);
     // 同步设置玻璃形状与窗口矩形，只触发一次区域重建与绘制
     void SetGlassFrameInset(float inset_dip,
@@ -74,12 +72,7 @@ public:
         glass_frame_.radius_dip = radius_dip;
         SetBounds(x, y, width, height);
     }
-    void SetGlassFrameRect(const RectF& rect_dip, float radius_dip);
     void RefreshGlassRegion();
-
-    // 圆角区域模糊：模糊背板只覆盖玻璃圆角区域，窗口矩形不会出现第二层背景。
-    // 系统不支持区域模糊时自动退化为半透明玻璃填充，不产生矩形光晕。
-    bool EnableGlassBackdrop();
 
     RECT final_rect() const { return final_rect_; }
 
@@ -142,10 +135,8 @@ private:
     LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
     bool EnsureTarget();
     bool EnsureSurface(int width, int height);
-    // 用与窗口区域同形的圆角 HRGN 挂载 DWM 区域模糊
-    bool ApplyRegionBlur();
     void Render();
-    // 只释放设备相关组合资源与绘制器，严禁触碰呈现/滑动/区域/背板状态
+    // 只释放设备相关组合资源与绘制器，严禁触碰呈现/滑动/区域状态
     void ReleaseDeviceResources();
     void ScheduleDeviceRetry(unsigned delay_ms);
     void OnDeviceRestored();
@@ -185,11 +176,7 @@ private:
     int surface_width_{0};
     int surface_height_{0};
     GlassFrame glass_frame_;
-    // 背板模糊与区域模糊是窗口级状态；区域尺寸变化后需要重新挂载
-    bool backdrop_applied_{false};
-    bool region_blur_applied_{false};
-    bool region_blur_logged_{false};
-    bool region_blur_warned_{false};
+    // 圆角窗口区域状态：区域尺寸变化后需要重新提交
     bool region_applied_{false};
     int region_left_{0};
     int region_top_{0};

@@ -1,25 +1,20 @@
-// 灵动岛列表绘制职责：剪贴板与暂存页的行、空态、拖放提示与清空确认。
+// 灵动岛列表绘制职责：剪贴板与暂存页的行、空态、拖放提示与清空入口。
 #include "ui/island/island_window.h"
 
 #include "platform/file_status.h"
 #include "platform/shell_icon.h"
-#include "ui/core/frame_clock.h"
 #include "ui/core/painter.h"
 #include "ui/island/island_draw_util.h"
 
 #include <algorithm>
-#include <cmath>
 
 namespace gw {
 namespace {
 
 using namespace island_draw;
 
-// 清空按钮的两步确认：悬停底色、按下底色与剩余时间进度线都不改变文字语义
 void DrawClearButton(Painter& painter,
                      const RectF& rect,
-                     bool armed,
-                     float arm_fraction,
                      float hover_alpha,
                      bool pressed,
                      const IslandPalette& island) {
@@ -31,22 +26,8 @@ void DrawClearButton(Painter& painter,
     } else if (hover_alpha > 0.01f) {
         painter.FillRounded(rect, 6.0f, ScaleAlpha(island.fill, hover_alpha));
     }
-    painter.DrawText(armed ? L"确认清空" : L"清空",
-                     armed ? TextStyle::CaptionStrong : TextStyle::Caption, island.danger,
-                     rect, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    if (armed && arm_fraction > 0.0f) {
-        const float width = rect.width() * std::clamp(arm_fraction, 0.0f, 1.0f);
-        painter.FillRounded({rect.left, rect.bottom - 1.5f, rect.left + width, rect.bottom},
-                            0.75f, WithAlpha(island.danger, 0.72f));
-    }
-}
-
-float ClearArmFraction(double armed_until) {
-    if (armed_until <= 0.0) {
-        return 0.0f;
-    }
-    const double remaining = armed_until - AnimationClockSeconds();
-    return static_cast<float>(std::clamp(remaining / island_timing::kClearArmSeconds, 0.0, 1.0));
+    painter.DrawText(L"清空", TextStyle::Caption, island.danger, rect,
+                     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 }
 
 }  // namespace
@@ -58,9 +39,7 @@ void IslandWindow::DrawClipboard(Painter& painter, const IslandLayout& layout) {
     painter.DrawText(L"最近复制", TextStyle::Caption, island_.text_tertiary, header,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     if (!entries.empty()) {
-        DrawClearButton(painter, layout.clear_button, clipboard_clear_armed_,
-                        ClearArmFraction(clipboard_clear_armed_ ? clear_armed_until_ : 0.0),
-                        hover_.Alpha(20),
+        DrawClearButton(painter, layout.clear_button, hover_.Alpha(20),
                         IsPressed(IslandHit{IslandHit::Kind::Clear, -1, true}), island_);
     }
 
@@ -201,11 +180,8 @@ void IslandWindow::DrawFiles(Painter& painter, const IslandLayout& layout) {
                               header.bottom},
                              DWRITE_TEXT_ALIGNMENT_LEADING,
                              DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            DrawClearButton(
-                painter, layout.clear_button, files_clear_armed_,
-                ClearArmFraction(files_clear_armed_ ? clear_armed_until_ : 0.0),
-                hover_.Alpha(21), IsPressed(IslandHit{IslandHit::Kind::Clear, -1, true}),
-                island_);
+            DrawClearButton(painter, layout.clear_button, hover_.Alpha(21),
+                            IsPressed(IslandHit{IslandHit::Kind::Clear, -1, true}), island_);
         }
     }
 

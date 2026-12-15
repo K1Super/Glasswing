@@ -32,8 +32,8 @@ struct IslandActions {
 };
 
 // 灵动岛：胶囊、速览、面板三态形变。
-// 媒体、剪贴板与文件暂存共用同一无染色透明玻璃表面，桌面内容经背板模糊透出，
-// 材质本身不使用白色或黑色填充，文字随系统明暗外观切换。
+// 媒体、剪贴板与文件暂存共用同一无染色透明玻璃表面：不铺底色，
+// 桌面内容由合成器逐像素实时透出，材质本身不使用白色或黑色填充。
 class IslandWindow : public CompositedWindow {
 public:
     IslandWindow(Graphics& graphics,
@@ -58,6 +58,8 @@ public:
     void OnStagingChanged();
     void OnImagesReady();
     void OnFileStatusChanged();
+    // 闲置看护：由应用层每秒驱动一次，纯时间判定，不依赖任何交互事件的配对
+    void TickIdleWatch();
 
     // OLE 拖放目标使用。
     void ExternalDragEnter(std::vector<std::wstring> paths);
@@ -96,6 +98,17 @@ private:
     void UpdateOutsideWatch(bool enabled);
     IslandLayout CurrentLayout() const;
     const MediaSnapshot* MediaNow() const;
+    // 媒体常驻胶囊：快照可用即默认展示封面与曲目，无需悬浮或展开
+    bool MediaPresent() const;
+    // 播放态展示值：点击后立即翻转，快照回读或超时后交还真实状态
+    bool DisplayPlaying() const;
+    // 自动隐藏：闲置后上移只留边缘条；任何悬停、按下、展开都会立即唤出
+    bool CanAutoHide() const;
+    void RevealFromTop();
+    // 收起与恢复共用同一条显式缓动：位移由固定时长驱动，不会瞬移或抢跳
+    void SetDockHidden(float target);
+    // 顶层窗口之间也存在前后次序：展示与展开时重新置顶，保证整个面板在其它窗口之上
+    void RaiseAboveAll();
     double DisplayPosition() const;
     double DisplayDuration() const;
 
@@ -111,8 +124,7 @@ private:
     void ClearInteraction();
     void HandleTab(IslandTab tab);
     void HandleClipboardClick(std::uint64_t id);
-    void ArmOrConfirmClear(bool files);
-    void DisarmClear();
+    void ClearList(bool files);
     bool BeginScrollDrag(float y);
     void UpdateScrollDrag(float y);
     void EndScrollDrag();
@@ -202,6 +214,15 @@ private:
     bool outside_button_down_{false};
     bool outside_press_outside_{false};
 
+    // 自动隐藏位移：0 为完整呈现，1 为只留顶端边缘条；几何由同一进度驱动
+    float dock_hidden_{0.0f};
+    float dock_hidden_target_{0.0f};
+    float dock_anim_from_{0.0f};
+    float dock_anim_duration_{0.44f};
+    double dock_anim_started_{0.0};
+    // 最近一次与灵动岛的真实交互时刻：闲置满计时即自动收起
+    double idle_from_{0.0};
+
     // 按下-释放语义：动作在释放时执行，拖动越过后取消点击
     IslandHit pressed_hit_{};
     bool pressed_{false};
@@ -214,15 +235,23 @@ private:
 
     bool seeking_{false};
     double seek_fraction_{0.0};
+    // 播放键乐观反馈：状态在点击瞬间翻转，等快照回读或超时后交还真实播放态
+    bool optimistic_active_{false};
+    bool optimistic_playing_{false};
+    double optimistic_until_{0.0};
+
+    // 常驻媒体条的长曲目轮播：标题测宽与滚动相位一起缓存
+    std::wstring marquee_title_;
+    float marquee_text_width_{0.0f};
+    double marquee_started_{0.0};
+    double marquee_last_{0.0};
+    bool marquee_overflow_{false};
     // 提交 seek 后到媒体快照回读之间保持目标位置，避免进度条先回跳再跳到新位置
     double pending_seek_seconds_{-1.0};
     double pending_seek_until_{0.0};
 
     std::uint64_t copied_id_{0};
     double copied_until_{0.0};
-    bool clipboard_clear_armed_{false};
-    bool files_clear_armed_{false};
-    double clear_armed_until_{0.0};
 
     std::wstring toast_text_;
     bool toast_success_{false};

@@ -134,12 +134,17 @@ constexpr float kTabTransitionSeconds = 0.14f;
 constexpr float kToastSeconds = 1.8f;
 constexpr float kToastInSeconds = 0.16f;
 constexpr float kToastOutSeconds = 0.22f;
-constexpr float kClearArmSeconds = 2.5f;
 // 按下后移动超过该距离才进入滚动，避免点击时的手抖被识别成拖动
 constexpr float kDragThresholdDip = 6.0f;
 
 constexpr int kPeekIntentMs = 160;
 constexpr int kPeekLeaveMs = 160;
+
+// 自动隐藏：闲置后整体上移，只在屏幕顶端保留一条玻璃边缘条。
+// 有媒体播放时延长闲置判定，常驻信息不因短暂停顿立刻消失。
+constexpr int kAutoHideMs = 5000;
+constexpr int kAutoHideMediaMs = 12000;
+constexpr float kDockStripDip = 8.0f;
 
 }  // namespace island_timing
 

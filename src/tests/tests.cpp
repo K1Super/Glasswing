@@ -515,8 +515,15 @@ float Luminance(const D2D1_COLOR_F& color) {
 void TestThemeMaterial() {
     for (const gw::Theme theme : {gw::Theme::Dark, gw::Theme::Light}) {
         const gw::Palette palette = gw::MakePalette(theme);
-        Check(palette.glass.a > 0.3f && palette.glass.a < 1.0f,
-              "玻璃必须保持通透而不是实体填充");
+        Check(palette.glass.a > 0.0f && palette.glass.a < 0.01f,
+              "任务栏与灵动岛透明玻璃不得铺底色");
+        Check(palette.glass.a < palette.glass_overlay.a,
+              "内容密度高的浮层必须比主界面更实以保持可读");
+        Check(palette.glass.r == palette.glass.g && palette.glass.g == palette.glass.b,
+              "主界面玻璃必须是无色中性灰");
+        Check(palette.glass_overlay.r == palette.glass_overlay.g &&
+                  palette.glass_overlay.g == palette.glass_overlay.b,
+              "浮层玻璃必须是无色中性灰");
         Check(palette.glass_border.a > 0.1f, "玻璃边缘必须可见");
         Check(palette.glass_top_hairline.a > 0.05f, "顶部受光发丝线必须存在");
         Check(Luminance(palette.text_primary) > 0.8f,
@@ -526,6 +533,11 @@ void TestThemeMaterial() {
               "悬停、选中与按压反馈必须逐级增强");
 
         const gw::IslandPalette island = gw::MakeIslandPalette(theme);
+        Check(island.surface.a > 0.2f && island.surface.a < 0.5f,
+              "灵动岛表面必须在任意应用窗口之上可辨识");
+        Check(island.surface.r == island.surface.g &&
+                  island.surface.g == island.surface.b,
+              "灵动岛表面必须是无色中性灰");
         Check(island.glass.a == palette.glass.a &&
                   island.border.a == palette.glass_border.a,
               "灵动岛与任务栏必须共用同一玻璃材质");

@@ -55,16 +55,19 @@ public:
     bool DrawImage(const ImageRef& image, const RectF& rect, float opacity = 1.0f,
                    float radius = 0.0f);
 
+    // 纯文本宽度：滚动字幕按此判断是否需要轮播。
+    float MeasureText(const std::wstring& text, TextStyle style);
+
+    // 轴对齐裁剪：滚动字幕逐帧只改变文字位置，用最轻的裁剪入口
+    bool PushAxisClip(const RectF& rect);
+    void PopAxisClip();
+
     // 品牌徽记按矢量绘制：翅脉镂空属于大尺寸细节，浮层内一律使用紧凑形态。
     void DrawBrandMark(float x, float y, float size, float opacity = 1.0f);
 
     // 品牌徽记的振翅形态：energy 为正时展翅上抬，为负时收翅下沉。
     // 与任务栏的 LogoMotion 配合，悬浮、按压与点击由同一能量驱动。
     void DrawLogo(float x, float y, float size, float opacity = 1.0f, float energy = 0.0f);
-
-    // 品牌渐变仅允许出现在 Logo 与媒体进度线两处。
-    void FillBrandGradient(const RectF& rect, float radius, bool horizontal = true,
-                           float opacity = 1.0f);
 
     ID2D1Layer* EnsureFadeLayer(float width_dip, float height_dip);
     ID2D1RenderTarget* target() const { return target_; }
@@ -122,6 +125,7 @@ private:
     float opacity_width_{0.0f};
     float opacity_height_{0.0f};
     bool opacity_active_{false};
+    int axis_clip_depth_{0};
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> brand_geometry_;
     bool brand_attempted_{false};
     Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> brand_stops_;

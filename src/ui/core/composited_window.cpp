@@ -9,7 +9,6 @@
 #include "ui/core/painter.h"
 
 #include <d2d1helper.h>
-#include <dwmapi.h>
 #include <dxgi.h>
 #include <windowsx.h>
 
@@ -60,8 +59,7 @@ bool CompositedWindow::Create(int x, int y, int width, int height, DWORD ex_styl
                    " err=" + std::to_string(GetLastError()));
         return false;
     }
-    // 保留重定向表面：窗口区域与 DWM 区域模糊都依赖它裁剪形状。
-    // 去掉重定向表面会让圆角区域失效，模糊铺满窗口矩形形成第二层背景。
+    // 保留重定向表面：窗口区域依赖它裁剪圆角形状，去掉后圆角区域会失效。
     // 滑入/原点呈现都以 final_rect_ 为基准；创建时未显式 SetBounds 的窗口
     // 必须在此记录完整尺寸，否则首帧会按 0×0 定位。
     final_rect_ = {x, y, x + width, y + height};
@@ -151,10 +149,6 @@ void CompositedWindow::Destroy() {
     render_alpha_ = 1.0f;
     tracking_mouse_ = false;
     region_applied_ = false;
-    backdrop_applied_ = false;
-    region_blur_applied_ = false;
-    region_blur_logged_ = false;
-    region_blur_warned_ = false;
 }
 
 void CompositedWindow::SetBounds(int x, int y, int width, int height) {
@@ -185,58 +179,6 @@ void CompositedWindow::SetGlassFrameInset(float inset_dip, float radius_dip) {
     RefreshGlassRegion();
 }
 
-void CompositedWindow::SetGlassFrameRect(const RectF& rect_dip, float radius_dip) {
-    glass_frame_.valid = true;
-    glass_frame_.inset = false;
-    glass_frame_.rect = rect_dip;
-    glass_frame_.radius_dip = radius_dip;
-    RefreshGlassRegion();
-}
-
-bool CompositedWindow::EnableGlassBackdrop() {
-    if (hwnd_ == nullptr) {
-        return false;
-    }
-    backdrop_applied_ = true;
-    // 创建阶段圆形区域尚未建立；首次区域提交时由 RefreshGlassRegion 挂载模糊。
-    if (!region_applied_) {
-        return false;
-    }
-    return ApplyRegionBlur();
-}
-
-bool CompositedWindow::ApplyRegionBlur() {
-    if (hwnd_ == nullptr || !region_applied_) {
-        return false;
-    }
-    // 每次使用独立的 HRGN：DWM 调用返回后由本端释放，窗口区域仍由系统持有。
-    HRGN region = CreateRoundRectRgn(region_left_,
-                                     region_top_,
-                                     region_right_ + 1,
-                                     region_bottom_ + 1,
-                                     region_diameter_,
-                                     region_diameter_);
-    if (region == nullptr) {
-        return false;
-    }
-    DWM_BLURBEHIND blur{};
-    blur.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
-    blur.fEnable = TRUE;
-    blur.hRgnBlur = region;
-    const HRESULT hr = DwmEnableBlurBehindWindow(hwnd_, &blur);
-    DeleteObject(region);
-    if (FAILED(hr)) {
-        region_blur_applied_ = false;
-        return false;
-    }
-    region_blur_applied_ = true;
-    if (!region_blur_logged_) {
-        region_blur_logged_ = true;
-        Log::Info("背板模糊已启用: 圆角区域");
-    }
-    return true;
-}
-
 void CompositedWindow::RefreshGlassRegion() {
     if (hwnd_ == nullptr || !glass_frame_.valid) {
         return;
@@ -254,7 +196,7 @@ void CompositedWindow::RefreshGlassRegion() {
         rect.bottom = static_cast<float>(client.bottom) / scale -
                       glass_frame_.inset_dip;
     }
-    // 外扩 1px：让内容边缘的抗锯齿落在模糊背板内部，避免被窗口区域硬裁切。
+    // 外扩 1px：让内容边缘的抗锯齿落在圆角区域内部，避免被窗口区域硬裁切。
     rect.left -= 1.0f;
     rect.top -= 1.0f;
     rect.right += 1.0f;
@@ -279,9 +221,6 @@ void CompositedWindow::RefreshGlassRegion() {
     if (region_applied_ && left == region_left_ && top == region_top_ &&
         right == region_right_ && bottom == region_bottom_ &&
         diameter == region_diameter_) {
-        if (backdrop_applied_ && !region_blur_applied_) {
-            ApplyRegionBlur();
-        }
         return;
     }
     HRGN region = CreateRoundRectRgn(left,
@@ -303,11 +242,6 @@ void CompositedWindow::RefreshGlassRegion() {
     region_right_ = right;
     region_bottom_ = bottom;
     region_diameter_ = diameter;
-    // 区域变化后模糊必须重新挂载，否则模糊区域会与新的圆角窗口错位
-    if (backdrop_applied_ && !ApplyRegionBlur() && !region_blur_warned_) {
-        region_blur_warned_ = true;
-        Log::Warn("圆角区域模糊不可用，玻璃仅使用半透明填充");
-    }
 }
 
 void CompositedWindow::Refresh() {
@@ -713,10 +647,6 @@ LRESULT CompositedWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lpar
             OnSettingChange();
             return 0;
         case WM_DWMCOMPOSITIONCHANGED:
-            // DWM 重启后区域模糊丢失；已启用背板的浮层需要重新挂载
-            if (backdrop_applied_) {
-                ApplyRegionBlur();
-            }
             Render();
             return 0;
         case WM_NCDESTROY:

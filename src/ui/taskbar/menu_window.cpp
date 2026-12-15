@@ -175,7 +175,7 @@ bool MenuWindow::IsInteractive(POINT client) const {
 void MenuWindow::Draw(Painter& painter, float width_dip, float height_dip) {
     const RectF content{metric::kWindowPad, metric::kWindowPad,
                         width_dip - metric::kWindowPad, height_dip - metric::kWindowPad};
-    painter.FillRounded(content, metric::kMenuRadius, palette_.glass);
+    painter.FillRounded(content, metric::kMenuRadius, palette_.glass_overlay);
     painter.DrawRoundedHairline(content, metric::kMenuRadius, palette_.glass_border);
     // 顶部发丝高光只在圆角内收范围内绘制，形成玻璃边缘的受光面。
     painter.DrawLine(content.left + metric::kMenuRadius, content.top + 0.5f,

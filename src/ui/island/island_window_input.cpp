@@ -140,13 +140,6 @@ void IslandWindow::UpdateCursorHover(float x, float y) {
         }
     }
 
-    // 清空是两步确认：指针离开按钮立即撤销武装，比等待超时更可控
-    if ((clipboard_clear_armed_ || files_clear_armed_) && next_id != 20 && next_id != 21) {
-        clipboard_clear_armed_ = false;
-        files_clear_armed_ = false;
-        clear_armed_until_ = 0.0;
-    }
-
     bool changed = false;
     if (next_id != hover_id_) {
         hover_id_ = next_id;
@@ -292,6 +285,8 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
         }
         return;
     }
+    // 收起状态下点击顶端边缘条：先立即唤出完整壳体，再执行原本的命中动作
+    RevealFromTop();
     const float unit = static_cast<float>(dpi());
     const float x = static_cast<float>(point.x) * 96.0f / unit;
     const float y = static_cast<float>(point.y) * 96.0f / unit;
@@ -305,7 +300,6 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
             return;
         }
         seeking_ = true;
-        DisarmClear();
         *ScrollTarget(tab_) = *ScrollValue(tab_);
         scroll_velocity_ = 0.0f;
         const IslandLayout layout = CurrentLayout();
@@ -372,6 +366,8 @@ bool IslandWindow::OnLeftButtonUp(POINT point) {
         Refresh();
     }
     ArmPeekLeaveIfPointerOutside();
+    // 动作完成后空闲从此刻起算，避免刚点完就立刻收起
+    idle_from_ = AnimationClockSeconds();
     return true;
 }
 
@@ -409,6 +405,11 @@ void IslandWindow::OnMouseMove(POINT point) {
     GetClientRect(hwnd(), &client);
     cursor_inside_ =
         point.x >= 0 && point.y >= 0 && point.x < client.right && point.y < client.bottom;
+    if (cursor_inside_) {
+        // 指针进入壳体即开始/延续交互：重置闲置起点，并在收起状态下立即唤出
+        idle_from_ = AnimationClockSeconds();
+        RevealFromTop();
+    }
     KillTimer(hwnd(), kHoverLeaveTimer);
     hover_leave_armed_ = false;
 
@@ -479,12 +480,6 @@ void IslandWindow::OnMouseLeave() {
         hover_.Set(-1);
         changed = true;
     }
-    if (clipboard_clear_armed_ || files_clear_armed_) {
-        clipboard_clear_armed_ = false;
-        files_clear_armed_ = false;
-        clear_armed_until_ = 0.0;
-        changed = true;
-    }
     if (changed) {
         StartFrames();
         Refresh();
@@ -493,6 +488,8 @@ void IslandWindow::OnMouseLeave() {
         hover_leave_armed_ = true;
         SetTimer(hwnd(), kHoverLeaveTimer, island_timing::kPeekLeaveMs, nullptr);
     }
+    // 指针离开从此刻起算闲置：离开即视为最后一次交互
+    idle_from_ = AnimationClockSeconds();
 }
 
 void IslandWindow::OnMouseWheel(POINT point, int delta) {
@@ -550,6 +547,7 @@ void IslandWindow::OnCaptureChanged() {
         Refresh();
     }
     ArmPeekLeaveIfPointerOutside();
+    idle_from_ = AnimationClockSeconds();
 }
 
 void IslandWindow::OnTimer(UINT timer_id) {
@@ -600,7 +598,10 @@ void IslandWindow::OnTimer(UINT timer_id) {
         return;
     }
     if (timer_id == kTimelineTimer) {
-        Refresh();
+        // 壳体已收进顶端边缘时不再逐秒重绘不可见内容
+        if (dock_hidden_ < 0.999f) {
+            Refresh();
+        }
         return;
     }
     if (timer_id == kFeedbackTimer) {
@@ -610,13 +611,14 @@ void IslandWindow::OnTimer(UINT timer_id) {
             copied_id_ = 0;
             changed = true;
         }
-        if ((clipboard_clear_armed_ || files_clear_armed_) && now >= clear_armed_until_) {
-            clipboard_clear_armed_ = false;
-            files_clear_armed_ = false;
-            changed = true;
-        }
         if (pending_seek_seconds_ >= 0.0 && now >= pending_seek_until_) {
             pending_seek_seconds_ = -1.0;
+            changed = true;
+        }
+        // 播放键乐观状态到期仍未见匹配快照：放弃假设，回到真实播放态
+        if (optimistic_active_ && now >= optimistic_until_) {
+            optimistic_active_ = false;
+            UpdateTimelineTimer();
             changed = true;
         }
         if (changed) {
@@ -626,11 +628,11 @@ void IslandWindow::OnTimer(UINT timer_id) {
         if (copied_id_ != 0) {
             next = copied_until_;
         }
-        if (clipboard_clear_armed_ || files_clear_armed_) {
-            next = next > 0.0 ? std::min(next, clear_armed_until_) : clear_armed_until_;
-        }
         if (pending_seek_seconds_ >= 0.0) {
             next = next > 0.0 ? std::min(next, pending_seek_until_) : pending_seek_until_;
+        }
+        if (optimistic_active_) {
+            next = next > 0.0 ? std::min(next, optimistic_until_) : optimistic_until_;
         }
         if (next > now) {
             SetTimer(hwnd(), kFeedbackTimer,

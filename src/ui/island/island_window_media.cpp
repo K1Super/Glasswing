@@ -32,7 +32,7 @@ void IslandWindow::DrawMedia(Painter& painter, const IslandLayout& layout) {
     painter.DrawText(snapshot->artist.empty() ? L"未知艺术家" : snapshot->artist,
                      TextStyle::Body, island_.text_secondary, layout.artist,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    painter.DrawText(snapshot->playing ? L"正在播放" : L"已暂停", TextStyle::Caption,
+    painter.DrawText(DisplayPlaying() ? L"正在播放" : L"已暂停", TextStyle::Caption,
                      island_.text_tertiary, layout.meta, DWRITE_TEXT_ALIGNMENT_LEADING,
                      DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
@@ -41,21 +41,24 @@ void IslandWindow::DrawMedia(Painter& painter, const IslandLayout& layout) {
     const float fraction =
         duration > 0.0 ? static_cast<float>(std::clamp(position / duration, 0.0, 1.0)) : 0.0f;
     const bool active = seeking_ || hover_.Alpha(13) > 0.05f;
-    const float thickness = active ? 4.0f : 2.0f;
+    // 极简进度条：固定 3dip 中性细条，填充为纯白，不使用渐变与装饰
+    constexpr float kTrackThickness = 3.0f;
     const float center_y = (layout.progress_track.top + layout.progress_track.bottom) * 0.5f;
-    const RectF track{layout.progress_track.left, center_y - thickness * 0.5f,
-                      layout.progress_track.right, center_y + thickness * 0.5f};
-    painter.FillRounded(track, thickness * 0.5f, WithAlpha(island_.text_primary, 0.16f));
+    const RectF track{layout.progress_track.left, center_y - kTrackThickness * 0.5f,
+                      layout.progress_track.right, center_y + kTrackThickness * 0.5f};
+    painter.FillRounded(track, kTrackThickness * 0.5f,
+                        WithAlpha(island_.text_primary, 0.14f));
     if (fraction > 0.0f) {
         const float fill_right = track.left + track.width() * fraction;
-        if (fill_right - track.left > 1.0f) {
-            painter.FillBrandGradient({track.left, track.top, fill_right, track.bottom},
-                                      thickness * 0.5f, true, 1.0f);
+        if (fill_right - track.left > 0.75f) {
+            painter.FillRounded({track.left, track.top, fill_right, track.bottom},
+                                kTrackThickness * 0.5f,
+                                WithAlpha(island_.text_primary, 0.88f));
         }
     }
     if (active) {
         const float thumb_x = track.left + track.width() * fraction;
-        painter.FillEllipse(thumb_x, center_y, 4.5f, 4.5f, island_.text_primary);
+        painter.FillEllipse(thumb_x, center_y, 3.5f, 3.5f, island_.text_primary);
     }
 
     const float label_top = layout.progress_track.bottom + 4.0f;
@@ -82,7 +85,7 @@ void IslandWindow::DrawMedia(Painter& painter, const IslandLayout& layout) {
         play_fill = MixColor(island_.fill, island_.fill_strong, play_hover);
     }
     painter.FillEllipse(play_center_x, play_center_y, 21.0f, 21.0f, play_fill);
-    DrawPlayGlyph(painter, layout.play, snapshot->playing,
+    DrawPlayGlyph(painter, layout.play, DisplayPlaying(),
                   snapshot->can_toggle ? island_.text_primary
                                        : WithAlpha(island_.text_tertiary, 0.5f),
                   1.0f);

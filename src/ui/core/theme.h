@@ -10,7 +10,10 @@ enum class Theme { Dark, Light };
 // 无色中性玻璃：只保留明度与透明度，不携带任何色相。
 // 浅色外观提高透光率，深色外观加深玻璃，文字始终保持冷白高对比。
 struct Palette {
+    // 透明玻璃：任务栏与灵动岛共用，不铺任何底色，桌面内容由合成器实时透出
     D2D1_COLOR_F glass;
+    // 浮层玻璃：菜单与提示内容密度高，用更高遮盖保证文字可读
+    D2D1_COLOR_F glass_overlay;
     D2D1_COLOR_F glass_border;
     D2D1_COLOR_F glass_top_hairline;
     D2D1_COLOR_F text_primary;
@@ -26,6 +29,8 @@ struct Palette {
 // 灵动岛色板：由同一玻璃语义派生，保证岛与任务栏材质完全一致。
 struct IslandPalette {
     D2D1_COLOR_F glass;
+    // 灵动岛表面：极淡中性烟灰，让圆角玻璃在任何应用窗口之上都成立
+    D2D1_COLOR_F surface;
     D2D1_COLOR_F border;
     D2D1_COLOR_F specular;
     D2D1_COLOR_F fill;
@@ -47,7 +52,7 @@ namespace metric {
 // 浮层窗口四周保留的抗锯齿边距，玻璃只覆盖内层圆角区域。
 constexpr float kWindowPad = 4.0f;
 
-constexpr float kDockHeight = 54.0f;
+constexpr float kDockHeight = 48.0f;
 constexpr float kDockRadius = 22.0f;
 constexpr float kDockBottomGap = 60.0f;
 constexpr float kDockSideMargin = 24.0f;

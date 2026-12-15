@@ -2,6 +2,7 @@
 
 #include "app/messages.h"
 #include "platform/app_identity.h"
+#include "platform/autostart.h"
 #include "platform/log.h"
 #include "platform/shell_icon.h"
 #include "platform/shortcut.h"
@@ -26,9 +27,9 @@ namespace {
 
 constexpr UINT kPollTimer = 1;
 constexpr UINT kTrayIconId = 1;
-constexpr int kTrayCommandOpen = 1;
-constexpr int kTrayCommandIsland = 2;
-constexpr int kTrayCommandDock = 3;
+constexpr int kTrayCommandIsland = 1;
+constexpr int kTrayCommandDock = 2;
+constexpr int kTrayCommandAutostart = 3;
 constexpr int kTrayCommandExit = 4;
 constexpr uint64_t kIconRetryCooldownMs = 30000;
 
@@ -126,6 +127,38 @@ HICON CreateBrandIcon(int size) {
     return icon;
 }
 
+// 安装器与卸载器以 --quit 请求常驻实例正常退出：
+// 走窗口消息完成完整关闭流程，覆盖或删除文件前不会残留进程占用。
+bool HasQuitArgument() {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool quit = false;
+    if (argv != nullptr) {
+        for (int i = 1; i < argc; ++i) {
+            if (_wcsicmp(argv[i], L"--quit") == 0) {
+                quit = true;
+                break;
+            }
+        }
+        LocalFree(argv);
+    }
+    return quit;
+}
+
+void RequestRunningInstanceQuit() {
+    if (FindWindowW(kHostClass, nullptr) == nullptr) {
+        return;
+    }
+    PostMessageW(FindWindowW(kHostClass, nullptr), WM_CLOSE, 0, 0);
+    // 有界等待：宿主窗口被销毁即代表关闭流程已走完，文件句柄全部释放
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (FindWindowW(kHostClass, nullptr) == nullptr) {
+            return;
+        }
+        Sleep(50);
+    }
+}
+
 void ActivateTopLevelWindow(HWND window) {
     if (window == nullptr || !IsWindow(window)) {
         return;
@@ -166,6 +199,10 @@ App::~App() {
 
 int App::Run(HINSTANCE instance) {
     instance_ = instance;
+    if (HasQuitArgument()) {
+        RequestRunningInstanceQuit();
+        return 0;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const HRESULT ole = OleInitialize(nullptr);
     ole_initialized_ = SUCCEEDED(ole);
@@ -550,6 +587,10 @@ void App::OnPollTimer() {
     // 只刷新仍在显示的服务，隐藏的界面不产生后台轮询开销。
     if (preferences_.island_visible) {
         media_.Refresh();
+        // 闲置看护每秒结算一次：纯时间判定，交互与否都由窗口自身状态裁决
+        if (island_) {
+            island_->TickIdleWatch();
+        }
     }
     if (preferences_.dock_visible) {
         catalog_.Refresh();
@@ -787,12 +828,13 @@ void App::ShowTrayMenu() {
     if (menu == nullptr) {
         return;
     }
-    AppendMenuW(menu, MF_STRING, kTrayCommandOpen, L"打开灵动岛");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (preferences_.island_visible ? MF_CHECKED : 0),
                 kTrayCommandIsland, L"显示灵动岛");
     AppendMenuW(menu, MF_STRING | (preferences_.dock_visible ? MF_CHECKED : 0),
                 kTrayCommandDock, L"显示任务栏");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (autostart::IsEnabled() ? MF_CHECKED : 0),
+                kTrayCommandAutostart, L"开机自启");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kTrayCommandExit, L"退出 Glasswing");
     POINT cursor{};
@@ -803,12 +845,15 @@ void App::ShowTrayMenu() {
         nullptr);
     DestroyMenu(menu);
     PostMessageW(host_, WM_NULL, 0, 0);
-    if (command == kTrayCommandOpen) {
-        ShowIslandFromTray();
-    } else if (command == kTrayCommandIsland) {
+    if (command == kTrayCommandIsland) {
         SetIslandVisible(!preferences_.island_visible);
     } else if (command == kTrayCommandDock) {
         SetDockVisible(!preferences_.dock_visible);
+    } else if (command == kTrayCommandAutostart) {
+        if (!autostart::SetEnabled(!autostart::IsEnabled())) {
+            MessageBoxW(host_, L"开机自启设置未能写入，请检查当前用户权限后重试。", kAppName,
+                        MB_OK | MB_ICONWARNING);
+        }
     } else if (command == kTrayCommandExit) {
         PostQuitMessage(0);
     }

@@ -186,9 +186,10 @@ bool DockWindow::CreateInstance() {
         return false;
     }
     SendToDesktopLayer();
+    // 任务栏不挂载背板模糊：桌面与动态壁纸由合成器逐像素实时透出，
+    // 玻璃层本身不铺底色，只由发丝边与顶部受光定义形状。
     SetGlassFrameInset(metric::kWindowPad, metric::kDockRadius);
     SetModel(DockModel{});
-    EnableGlassBackdrop();
     drop_target_ = new DockDropTarget(this);
     if (SUCCEEDED(RegisterDragDrop(hwnd(), drop_target_))) {
         drop_registered_ = true;

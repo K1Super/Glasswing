@@ -16,19 +16,21 @@ D2D1_COLOR_F Rgba(float r, float g, float b, float a) {
 
 Palette MakePalette(Theme theme) {
     Palette p{};
-    // 任务栏与所有浮层统一为无色中性玻璃：只保留明度与透明度。
-    // 浅色外观提高透光率，深色外观加深玻璃；文字始终为冷白高对比。
+    // 无染色透明玻璃：任务栏与灵动岛不铺任何底色，只由发丝边与顶部受光定义形状；
+    // 1/255 的中性暗面肉眼不可见，桌面与动态内容由合成器逐像素实时透出。
+    p.glass = Rgba(0.0f, 0.0f, 0.0f, 1.0f / 255.0f);
+    // 菜单与提示的内容密度更高，使用同一语义下更高遮盖的一档保证可读。
     if (theme == Theme::Light) {
-        p.glass = Rgba(18.0f / 255.0f, 18.0f / 255.0f, 20.0f / 255.0f, 0.44f);
-        p.glass_border = Rgba(1.0f, 1.0f, 1.0f, 0.22f);
-        p.glass_top_hairline = Rgba(1.0f, 1.0f, 1.0f, 0.12f);
+        p.glass_overlay = Rgba(16.0f / 255.0f, 16.0f / 255.0f, 16.0f / 255.0f, 0.46f);
+        p.glass_border = Rgba(1.0f, 1.0f, 1.0f, 0.30f);
+        p.glass_top_hairline = Rgba(1.0f, 1.0f, 1.0f, 0.20f);
         p.hover = Rgba(1.0f, 1.0f, 1.0f, 0.10f);
         p.pressed = Rgba(1.0f, 1.0f, 1.0f, 0.20f);
         p.selected = Rgba(1.0f, 1.0f, 1.0f, 0.16f);
     } else {
-        p.glass = Rgba(8.0f / 255.0f, 8.0f / 255.0f, 10.0f / 255.0f, 0.50f);
-        p.glass_border = Rgba(1.0f, 1.0f, 1.0f, 0.18f);
-        p.glass_top_hairline = Rgba(1.0f, 1.0f, 1.0f, 0.10f);
+        p.glass_overlay = Rgba(12.0f / 255.0f, 12.0f / 255.0f, 12.0f / 255.0f, 0.52f);
+        p.glass_border = Rgba(1.0f, 1.0f, 1.0f, 0.24f);
+        p.glass_top_hairline = Rgba(1.0f, 1.0f, 1.0f, 0.16f);
         p.hover = Rgba(1.0f, 1.0f, 1.0f, 0.10f);
         p.pressed = Rgba(1.0f, 1.0f, 1.0f, 0.20f);
         p.selected = Rgba(1.0f, 1.0f, 1.0f, 0.16f);
@@ -45,6 +47,11 @@ IslandPalette MakeIslandPalette(Theme theme) {
     const Palette palette = MakePalette(theme);
     IslandPalette island{};
     island.glass = palette.glass;
+    // 灵动岛要浮在任意应用窗口之上：极淡中性烟灰让圆角表面始终可辨识，
+    // 三通道相等，仍然不携带任何色相。
+    island.surface = theme == Theme::Light
+                         ? Rgba(10.0f / 255.0f, 10.0f / 255.0f, 10.0f / 255.0f, 0.30f)
+                         : Rgba(8.0f / 255.0f, 8.0f / 255.0f, 8.0f / 255.0f, 0.36f);
     island.border = palette.glass_border;
     island.specular = palette.glass_top_hairline;
     island.fill = palette.hover;

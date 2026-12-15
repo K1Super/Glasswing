@@ -2,6 +2,7 @@
 // 交互几何只从 island_layout 读取，绘制层不自行推导命中区域。
 #include "ui/island/island_window.h"
 
+#include "platform/win_util.h"
 #include "ui/core/frame_clock.h"
 #include "ui/core/motion.h"
 #include "ui/core/painter.h"
@@ -55,6 +56,8 @@ void DrawStagingTabIcon(Painter& painter, const D2D1_COLOR_F& color, const RectF
 }  // namespace
 
 void IslandWindow::Draw(Painter& painter, float width_dip, float height_dip) {
+    // 轮播需求只在本次绘制里由媒体条重新裁决，避免离开胶囊后仍占着帧循环
+    marquee_overflow_ = false;
     DrawShell(painter, width_dip, height_dip);
     // 胶囊与速览共用一套连续布局，几何与内容由同一个 t 驱动，不做两套布局交叉淡入
     if (IsPeekLadder()) {
@@ -107,8 +110,9 @@ void IslandWindow::DrawShell(Painter& painter, float width_dip, float height_dip
     const RectF content{metric::kWindowPad, metric::kWindowPad,
                         std::max(metric::kWindowPad, width_dip - metric::kWindowPad),
                         std::max(metric::kWindowPad, height_dip - metric::kWindowPad)};
-    // 与 G1 灵动岛一致：无色中性玻璃 + 白色发丝边 + 顶部受光发丝线。
-    painter.FillRounded(content, metrics_.radius, island_.glass);
+    // 与任务栏同款的透明玻璃，再压一层极淡中性烟灰：
+    // 面板浮在任意应用窗口之上时轮廓与表面都必须成立。
+    painter.FillRounded(content, metrics_.radius, island_.surface);
     painter.DrawRoundedHairline(
         content, metrics_.radius,
         drop_active_ && drop_acceptable_ ? WithAlpha(island_.text_primary, 0.34f)
@@ -142,75 +146,119 @@ float IslandWindow::PeekFormT() const {
 }
 
 void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
+    const bool media = MediaPresent();
     const IslandMetrics compact = MetricsFor(IslandState::Compact);
     const IslandMetrics peek = MetricsFor(IslandState::Peek);
     const float unit = std::clamp(t, 0.0f, 1.0f);
-    // 以速览布局为统一坐标系，再用当前窗口宽度把坐标系居中：
-    // 胶囊端的元素位置由此还原到与原布局完全一致的位置。
-    const float x_offset = (metrics_.width - peek.width) * 0.5f;
+    // 媒体常驻胶囊与速览共用左对齐坐标系：宽度增长只是揭示更多内容，
+    // 不存在第二套布局参与叠画；无媒体时胶囊内容仍围绕壳体中心连续收合。
+    const float x_offset = media ? 0.0f : (metrics_.width - peek.width) * 0.5f;
     painter.SetOffset(x_offset, y_offset);
 
     const float center_y = metric::kWindowPad + metrics_.height * 0.5f;
-    const float brand_x = Lerp(metric::kWindowPad + 12.0f +
-                                   (peek.width - compact.width) * 0.5f,
-                               metric::kWindowPad + 14.0f, unit);
+    const float brand_x =
+        media ? metric::kWindowPad + 14.0f
+              : Lerp(metric::kWindowPad + 12.0f + (peek.width - compact.width) * 0.5f,
+                     metric::kWindowPad + 14.0f, unit);
     const float brand_size = Lerp(18.0f, 20.0f, unit);
     // 品牌始终以当前壳体中心对齐，形变过程中不会相对表面上下漂移
     const float brand_y = center_y - brand_size * 0.5f;
     painter.DrawLogo(brand_x, brand_y, brand_size, 1.0f, logo_motion_.energy());
 
-    // 胶囊右端刻度先退场，给速览内容让出空间
-    const float ticks = 1.0f - SmoothStep(0.0f, 0.28f, unit);
-    if (ticks > 0.01f) {
-        const D2D1_COLOR_F color = ScaleAlpha(island_.text_primary, 0.30f * ticks);
-        const float dots_x = metric::kWindowPad + compact.width - 16.0f +
-                             (peek.width - compact.width) * 0.5f;
-        for (int i = -1; i <= 1; ++i) {
-            const float x = dots_x + static_cast<float>(i) * 4.0f;
-            painter.FillRect({x, center_y - 0.5f, x + 1.0f, center_y + 0.5f}, color);
+    if (!media) {
+        // 胶囊右端刻度先退场，给速览内容让出空间
+        const float ticks = 1.0f - SmoothStep(0.0f, 0.28f, unit);
+        if (ticks > 0.01f) {
+            const D2D1_COLOR_F color = ScaleAlpha(island_.text_primary, 0.30f * ticks);
+            const float dots_x = metric::kWindowPad + compact.width - 16.0f +
+                                 (peek.width - compact.width) * 0.5f;
+            for (int i = -1; i <= 1; ++i) {
+                const float x = dots_x + static_cast<float>(i) * 4.0f;
+                painter.FillRect({x, center_y - 0.5f, x + 1.0f, center_y + 0.5f}, color);
+            }
         }
     }
 
     const MediaSnapshot* snapshot = MediaNow();
-    if (snapshot != nullptr && snapshot->available) {
-        // 封面从中心小幅生长并淡入，随宽度展开从左侧出现
-        const float art = SmoothStep(0.05f, 0.58f, unit);
-        if (art > 0.01f) {
-            const float art_center_x = metric::kWindowPad + 65.0f;
-            const float art_size = Lerp(16.0f, 34.0f, art);
-            const float radius = Lerp(4.0f, 9.0f, art);
-            const RectF art_rect{art_center_x - art_size * 0.5f,
-                                 center_y - art_size * 0.5f,
-                                 art_center_x + art_size * 0.5f,
-                                 center_y + art_size * 0.5f};
-            if (snapshot->artwork) {
-                painter.DrawImage(snapshot->artwork, art_rect, art, radius);
-            } else {
-                painter.FillRounded(art_rect, radius, ScaleAlpha(island_.fill, art));
-                if (art_size > 20.0f) {
-                    painter.DrawBrandMark(art_rect.left + art_size * 0.23f,
-                                          art_rect.top + art_size * 0.23f,
-                                          art_size * 0.54f, art * 0.55f);
-                }
+    if (media && snapshot != nullptr) {
+        // 封面：常驻时与品牌徽记同尺寸，速览时生长到 34dip
+        const float art_center_x =
+            Lerp(metric::kWindowPad + 45.0f, metric::kWindowPad + 65.0f, unit);
+        const float art_size = Lerp(18.0f, 34.0f, unit);
+        const float art_radius = Lerp(5.0f, 9.0f, unit);
+        const RectF art_rect{art_center_x - art_size * 0.5f, center_y - art_size * 0.5f,
+                             art_center_x + art_size * 0.5f, center_y + art_size * 0.5f};
+        if (snapshot->artwork) {
+            painter.DrawImage(snapshot->artwork, art_rect, 1.0f, art_radius);
+        } else {
+            painter.FillRounded(art_rect, art_radius, island_.fill);
+            if (art_size > 26.0f) {
+                painter.DrawBrandMark(art_rect.left + art_size * 0.23f,
+                                      art_rect.top + art_size * 0.23f, art_size * 0.54f,
+                                      0.55f);
             }
         }
 
-        const float text = SmoothStep(0.30f, 0.85f, unit);
-        if (text > 0.01f) {
-            const float text_left = metric::kWindowPad + 92.0f;
-            const float text_right = metric::kWindowPad + peek.width - 58.0f;
-            painter.DrawText(snapshot->title.empty() ? L"未知曲目" : snapshot->title,
-                             TextStyle::BodyStrong, ScaleAlpha(island_.text_primary, text),
-                             {text_left, center_y - 18.0f, text_right, center_y},
+        // 曲目：胶囊里单行显示，速览时标题上移、艺术家与完整播放键进入
+        const float text_left =
+            Lerp(metric::kWindowPad + 64.0f, metric::kWindowPad + 92.0f, unit);
+        const float text_right = std::min(metric::kWindowPad + peek.width - 58.0f,
+                                          metric::kWindowPad + metrics_.width - 28.0f);
+        const float text_span = std::max(8.0f, text_right - text_left);
+        const float title_top = center_y - Lerp(9.0f, 18.0f, unit);
+        const float title_bottom = center_y + Lerp(9.0f, 0.0f, unit);
+        const std::wstring title =
+            snapshot->title.empty() ? L"未知曲目" : snapshot->title;
+        if (marquee_title_ != title) {
+            // 曲目变化：重新测宽并从起点开始轮播，长标题循环展示
+            marquee_title_ = title;
+            marquee_text_width_ = painter.MeasureText(title, TextStyle::BodyStrong);
+            marquee_started_ = AnimationClockSeconds();
+        }
+        const bool scroll = AnimationsEnabled() && marquee_text_width_ > text_span + 1.0f;
+        // 壳体已收进屏幕顶端时不再推进轮播帧循环
+        marquee_overflow_ = scroll && dock_hidden_ < 0.5f;
+        if (scroll) {
+            const float cycle = marquee_text_width_ + 28.0f;
+            const float travelled = static_cast<float>(std::fmod(
+                std::max(0.0, AnimationClockSeconds() - marquee_started_) * 26.0, cycle));
+            const float draw_x = text_left - travelled;
+            if (painter.PushAxisClip({text_left, title_top, text_left + text_span,
+                                      title_bottom})) {
+                for (int copy = 0; copy < 2; ++copy) {
+                    const float left = draw_x + cycle * static_cast<float>(copy);
+                    painter.DrawText(title, TextStyle::BodyStrong, island_.text_primary,
+                                     {left, title_top, left + marquee_text_width_,
+                                      title_bottom},
+                                     DWRITE_TEXT_ALIGNMENT_LEADING,
+                                     DWRITE_PARAGRAPH_ALIGNMENT_FAR, false);
+                }
+                painter.PopAxisClip();
+            }
+        } else {
+            painter.DrawText(title, TextStyle::BodyStrong, island_.text_primary,
+                             {text_left, title_top, text_left + text_span, title_bottom},
                              DWRITE_TEXT_ALIGNMENT_LEADING,
                              DWRITE_PARAGRAPH_ALIGNMENT_FAR, true);
-            const std::wstring subtitle =
-                snapshot->artist.empty() ? L"系统媒体" : snapshot->artist;
-            painter.DrawText(subtitle, TextStyle::Micro,
-                             ScaleAlpha(island_.text_tertiary, text),
-                             {text_left, center_y, text_right, center_y + 14.0f},
+        }
+        const float subtitle = SmoothStep(0.45f, 0.95f, unit);
+        if (subtitle > 0.01f) {
+            painter.DrawText(snapshot->artist.empty() ? L"系统媒体" : snapshot->artist,
+                             TextStyle::Micro, ScaleAlpha(island_.text_tertiary, subtitle),
+                             {text_left, center_y, text_left + text_span, center_y + 14.0f},
                              DWRITE_TEXT_ALIGNMENT_LEADING,
                              DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+        }
+
+        // 胶囊右端只保留一枚播放态指示，随速览展开让位给完整播放键
+        const float glyph = 1.0f - SmoothStep(0.18f, 0.52f, unit);
+        if (glyph > 0.01f) {
+            const float glyph_center = metric::kWindowPad + metrics_.width - 14.0f;
+            DrawPlayGlyph(painter,
+                          {glyph_center - 8.0f, center_y - 8.0f, glyph_center + 8.0f,
+                           center_y + 8.0f},
+                          DisplayPlaying(),
+                          ScaleAlpha(island_.text_secondary, 0.9f * glyph), 0.62f);
         }
 
         // 播放键在右侧随宽度展开后出现，尺寸一并生长，避免突然出现一个完整圆
@@ -230,7 +278,7 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
             painter.FillEllipse(center_x, center_y, radius, radius,
                                 ScaleAlpha(fill, play));
             DrawPlayGlyph(
-                painter, final_play, snapshot->playing,
+                painter, final_play, DisplayPlaying(),
                 ScaleAlpha(snapshot->can_toggle
                                ? island_.text_primary
                                : WithAlpha(island_.text_tertiary, 0.6f),
@@ -238,7 +286,8 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
                 Lerp(0.6f, 0.85f, play));
         }
 
-        const float line = SmoothStep(0.25f, 0.90f, unit);
+        // 极简进度线：只在速览展开后出现，常驻胶囊不显示进度
+        const float line = SmoothStep(0.30f, 0.75f, unit);
         if (line > 0.01f) {
             const double duration = snapshot->duration_seconds;
             const double position = DisplayPosition();
@@ -247,14 +296,18 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
                     ? static_cast<float>(std::clamp(position / duration, 0.0, 1.0))
                     : 0.0f;
             const float bar_left = metric::kWindowPad + 16.0f;
-            const float bar_right = metric::kWindowPad + peek.width - 16.0f;
-            const float y = metric::kWindowPad + metrics_.height - 4.5f;
-            painter.FillRounded({bar_left, y, bar_right, y + 1.5f}, 0.75f,
-                                ScaleAlpha(island_.text_primary, 0.16f * line));
-            if (fraction > 0.0f) {
-                painter.FillBrandGradient(
-                    {bar_left, y, bar_left + (bar_right - bar_left) * fraction, y + 1.5f},
-                    0.75f, true, 0.95f * line);
+            const float bar_right = std::min(metric::kWindowPad + peek.width - 16.0f,
+                                             metric::kWindowPad + metrics_.width - 16.0f);
+            const float bar_y = metric::kWindowPad + metrics_.height - 4.5f;
+            if (bar_right - bar_left > 4.0f) {
+                painter.FillRounded({bar_left, bar_y, bar_right, bar_y + 1.5f}, 0.75f,
+                                    ScaleAlpha(island_.text_primary, 0.16f * line));
+                const float fill_right = bar_left + (bar_right - bar_left) * fraction;
+                if (fraction > 0.0f && fill_right - bar_left > 0.75f) {
+                    painter.FillRounded({bar_left, bar_y, fill_right, bar_y + 1.5f},
+                                        0.75f,
+                                        ScaleAlpha(island_.text_primary, 0.86f * line));
+                }
             }
         }
         painter.SetOffset(0.0f, 0.0f);

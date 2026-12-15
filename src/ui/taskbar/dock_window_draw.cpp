@@ -52,7 +52,8 @@ void DockWindow::DrawGlass(Painter& painter, float width_dip, float height_dip) 
     const RectF content{metric::kWindowPad, metric::kWindowPad,
                         std::max(metric::kWindowPad, width_dip - metric::kWindowPad),
                         std::max(metric::kWindowPad, height_dip - metric::kWindowPad)};
-    // 与 G1 任务栏一致：无色中性玻璃 + 白色发丝边 + 顶部受光发丝线。
+    // 与任务栏、灵动岛共用的透明玻璃：不铺底色，只保留发丝边与顶部受光面，
+    // 桌面内容直接透出，整个任务栏不携带任何颜色或灰纱。
     painter.FillRounded(content, metric::kDockRadius, palette_.glass);
     const bool drop_highlight = external_drag_ && external_acceptable_;
     painter.DrawRoundedHairline(
@@ -108,16 +109,19 @@ void DockWindow::DrawCells(Painter& painter) {
         DrawAppIcon(painter, app, icon_rect, 1.0f);
 
         if (app.running) {
-            // 原生式运行指示：运行中为 6×2 短横线，前台激活或悬停时平滑生长到
-            // 16×2 并提亮；宽度与亮度只由激活/悬停程度驱动，不跟图标放大混用。
+            // 原生式运行指示：运行中为 6×2.5 短胶囊，前台激活或悬停时平滑生长到
+            // 16×2.5 并提亮；两端取半高圆角，任何宽度下都是圆头，不出现直角端。
             const float level = i < indicator_.size()
                                     ? std::clamp(indicator_[i], 0.0f, 1.0f)
                                     : (app.active ? 1.0f : 0.0f);
             const float line_width = 6.0f + 10.0f * level;
             const float line_alpha = 0.42f + 0.53f * level;
-            painter.FillRounded({center_x - line_width * 0.5f, cell.cell.bottom - 5.0f,
-                                 center_x + line_width * 0.5f, cell.cell.bottom - 3.0f},
-                                1.0f, ScaleAlpha(palette_.text_secondary, line_alpha));
+            constexpr float kIndicatorHeight = 2.5f;
+            const float line_top = cell.cell.bottom - 5.0f;
+            painter.FillRounded({center_x - line_width * 0.5f, line_top,
+                                 center_x + line_width * 0.5f, line_top + kIndicatorHeight},
+                                kIndicatorHeight * 0.5f,
+                                ScaleAlpha(palette_.text_secondary, line_alpha));
         }
     }
 }

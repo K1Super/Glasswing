@@ -105,7 +105,7 @@ void TooltipWindow::Draw(Painter& painter, float width_dip, float height_dip) {
     const RectF content{metric::kWindowPad, metric::kWindowPad,
                         std::max(metric::kWindowPad, width_dip - metric::kWindowPad),
                         std::max(metric::kWindowPad, height_dip - metric::kWindowPad)};
-    painter.FillRounded(content, metric::kTooltipRadius, palette_.glass);
+    painter.FillRounded(content, metric::kTooltipRadius, palette_.glass_overlay);
     painter.DrawRoundedHairline(content, metric::kTooltipRadius, palette_.glass_border);
     painter.DrawLine(content.left + metric::kTooltipRadius, content.top + 0.5f,
                      content.right - metric::kTooltipRadius, content.top + 0.5f,

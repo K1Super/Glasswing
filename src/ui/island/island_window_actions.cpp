@@ -23,10 +23,6 @@ void IslandWindow::HandleClipboardClick(std::uint64_t id) {
 }
 
 void IslandWindow::ActivateHit(const IslandHit& hit) {
-    // 任何非清空动作都撤销清空确认，避免确认态跨操作残留
-    if (hit.kind != IslandHit::Kind::Clear) {
-        DisarmClear();
-    }
     switch (hit.kind) {
         case IslandHit::Kind::Expand:
             SetState(IslandState::Expanded);
@@ -35,7 +31,16 @@ void IslandWindow::ActivateHit(const IslandHit& hit) {
         case IslandHit::Kind::Play: {
             const MediaSnapshot* snapshot = MediaNow();
             if (snapshot != nullptr && snapshot->can_toggle) {
+                // 乐观反馈：图标与进度推进在点击瞬间翻转，
+                // 命令与快照回读在后台完成，回读一致或超时后交还真实状态。
+                optimistic_playing_ = !DisplayPlaying();
+                optimistic_active_ = true;
+                optimistic_until_ = AnimationClockSeconds() + 1.6;
                 media_.TogglePlayPause();
+                UpdateTimelineTimer();
+                StartFeedbackTimer(1600);
+                StartFrames();
+                Refresh();
             }
             return;
         }
@@ -61,7 +66,7 @@ void IslandWindow::ActivateHit(const IslandHit& hit) {
         case IslandHit::Kind::Progress:
             return;
         case IslandHit::Kind::Clear:
-            ArmOrConfirmClear(tab_ == IslandTab::Files);
+            ClearList(tab_ == IslandTab::Files);
             return;
         case IslandHit::Kind::ClipboardRow: {
             const auto& entries = clipboard_.entries();
@@ -109,21 +114,8 @@ void IslandWindow::ActivateHit(const IslandHit& hit) {
     }
 }
 
-void IslandWindow::ArmOrConfirmClear(bool files) {
-    const double now = AnimationClockSeconds();
-    bool& armed = files ? files_clear_armed_ : clipboard_clear_armed_;
-    bool& other = files ? clipboard_clear_armed_ : files_clear_armed_;
-    if (!armed || now >= clear_armed_until_) {
-        armed = true;
-        other = false;
-        clear_armed_until_ = now + island_timing::kClearArmSeconds;
-        StartFeedbackTimer(static_cast<UINT>(island_timing::kClearArmSeconds * 1000.0f));
-        Refresh();
-        return;
-    }
-    armed = false;
-    other = false;
-    clear_armed_until_ = 0.0;
+void IslandWindow::ClearList(bool files) {
+    CancelPress();
     if (files) {
         if (actions_.clear_files) {
             actions_.clear_files();

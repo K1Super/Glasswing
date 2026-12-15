@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Glasswing VERSION 1.4.0 LANGUAGES CXX RC)
+project(Glasswing VERSION 1.1.6 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +28,7 @@ set(GW_SOURCES
     src/app/app.cpp
     src/platform/app_identity.cpp
     src/platform/async_job.cpp
+    src/platform/autostart.cpp
     src/platform/clipboard_history.cpp
     src/platform/drop_paths.cpp
     src/platform/file_status.cpp

@@ -34,6 +34,10 @@ void IslandWindow::OnMediaChanged() {
     media_snapshot_ = media_.Current();
     const MediaSnapshot* before = previous.snapshot.get();
     const MediaSnapshot* now = media_snapshot_.snapshot.get();
+    // 快照已经反映点击结果：乐观状态立即退场，交还给真实的播放态
+    if (optimistic_active_ && now != nullptr && now->playing == optimistic_playing_) {
+        optimistic_active_ = false;
+    }
     const bool track_changed =
         before != nullptr && now != nullptr &&
         std::abs(before->duration_seconds - now->duration_seconds) > 0.5;
@@ -65,9 +69,6 @@ void IslandWindow::OnClipboardChanged() {
     if (state_ == IslandState::Expanded && tab_ == IslandTab::Clipboard) {
         clipboard_.RequestThumbnails();
     }
-    if (clipboard_.entries().empty()) {
-        clipboard_clear_armed_ = false;
-    }
     ClampScrolls();
     if (copied_id_ != 0) {
         const auto& entries = clipboard_.entries();
@@ -92,9 +93,6 @@ void IslandWindow::OnStagingChanged() {
     ClampScrolls();
     for (const auto& path : staging_.items()) {
         file_status_.Query(path);
-    }
-    if (staging_.items().empty()) {
-        files_clear_armed_ = false;
     }
     if (!selected_file_.empty() &&
         std::find(staging_.items().begin(), staging_.items().end(), selected_file_) ==

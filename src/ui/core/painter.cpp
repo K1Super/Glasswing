@@ -396,6 +396,42 @@ bool Painter::EnsureClipLayer(int depth) {
     return true;
 }
 
+bool Painter::PushAxisClip(const RectF& rect) {
+    if (target_ == nullptr || rect.width() <= 0.0f || rect.height() <= 0.0f) {
+        return false;
+    }
+    target_->PushAxisAlignedClip(ToD2D(rect, offset_x_, offset_y_),
+                                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    ++axis_clip_depth_;
+    return true;
+}
+
+void Painter::PopAxisClip() {
+    if (target_ == nullptr || axis_clip_depth_ <= 0) {
+        return;
+    }
+    target_->PopAxisAlignedClip();
+    --axis_clip_depth_;
+}
+
+float Painter::MeasureText(const std::wstring& text, TextStyle style) {
+    if (target_ == nullptr || text.empty()) {
+        return 0.0f;
+    }
+    // 用足够大的固定版心测量：缓存键稳定，重复调用只做一次哈希查找
+    IDWriteTextLayout* layout = LayoutFor(text, style, 4096.0f, 64.0f,
+                                          DWRITE_TEXT_ALIGNMENT_LEADING,
+                                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+    if (layout == nullptr) {
+        return 0.0f;
+    }
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics))) {
+        return 0.0f;
+    }
+    return metrics.widthIncludingTrailingWhitespace;
+}
+
 bool Painter::PushRoundedClip(const RectF& rect, float radius) {
     // 嵌套深度设上限：正常界面最多列表 + 图片两层，超出时静默不裁剪
     constexpr int kMaxClipDepth = 4;
@@ -642,26 +678,6 @@ bool Painter::EnsureLogo() {
         return false;
     }
     return true;
-}
-
-void Painter::FillBrandGradient(const RectF& rect, float radius, bool horizontal, float opacity) {
-    if (rect.width() <= 0.0f || rect.height() <= 0.0f || !EnsureBrandBrush()) {
-        return;
-    }
-    D2D1_MATRIX_3X2_F previous{};
-    target_->GetTransform(&previous);
-    brand_brush_->SetStartPoint(D2D1::Point2F(rect.left + offset_x_, rect.top + offset_y_));
-    brand_brush_->SetEndPoint(horizontal
-                                  ? D2D1::Point2F(rect.right + offset_x_, rect.top + offset_y_)
-                                  : D2D1::Point2F(rect.left + offset_x_, rect.bottom + offset_y_));
-    brand_brush_->SetOpacity(std::clamp(opacity, 0.0f, 1.0f));
-    const bool clipped = radius > 0.0f && PushRoundedClip(rect, radius);
-    target_->SetTransform(previous);
-    target_->FillRectangle(ToD2D(rect, offset_x_, offset_y_), brand_brush_.Get());
-    brand_brush_->SetOpacity(1.0f);
-    if (clipped) {
-        PopRoundedClip();
-    }
 }
 
 ID2D1Layer* Painter::EnsureFadeLayer(float width_dip, float height_dip) {
