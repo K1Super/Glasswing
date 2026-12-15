@@ -36,21 +36,49 @@ std::wstring CurrentUserSid() {
     return result;
 }
 
+bool CreateInstanceMutex(const std::wstring& name, const std::wstring& sid, HANDLE* out,
+                         bool* existed) {
+    *out = nullptr;
+    *existed = false;
+    // 显式安全描述符：只授予 SYSTEM 与当前用户，避免同机其他账户抢占或操纵实例状态。
+    SECURITY_ATTRIBUTES attributes{};
+    attributes.nLength = sizeof(attributes);
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    std::wstring sddl = L"D:P(A;;GA;;;SY)";
+    if (!sid.empty()) {
+        sddl += L"(A;;GA;;;" + sid + L")";
+    }
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
+                                                             &descriptor, nullptr) &&
+        descriptor != nullptr) {
+        attributes.lpSecurityDescriptor = descriptor;
+    }
+    *out = CreateMutexW(descriptor != nullptr ? &attributes : nullptr, FALSE, name.c_str());
+    *existed = GetLastError() == ERROR_ALREADY_EXISTS;
+    if (descriptor != nullptr) {
+        LocalFree(descriptor);
+    }
+    return *out != nullptr;
+}
+
 }  // namespace
 
 SingleInstanceState AcquireSingleInstance(HANDLE* mutex) {
     if (mutex == nullptr) {
         return SingleInstanceState::Failed;
     }
+    *mutex = nullptr;
     const std::wstring sid = CurrentUserSid();
+    // Local 命名空间：标准用户无需全局权限，也天然按登录会话隔离。
     const std::wstring name =
-        sid.empty() ? std::wstring(L"Global\\Glasswing.Instance.v1")
-                    : std::wstring(L"Global\\Glasswing.Instance.v1.") + sid;
-    *mutex = CreateMutexW(nullptr, FALSE, name.c_str());
-    if (*mutex == nullptr) {
-        return SingleInstanceState::Failed;
+        sid.empty() ? std::wstring(L"Local\\Glasswing.Instance.v2")
+                    : std::wstring(L"Local\\Glasswing.Instance.v2.") + sid;
+    bool existed = false;
+    if (!CreateInstanceMutex(name, sid, mutex, &existed)) {
+        // 创建失败不再阻断启动：调用方以独立模式继续运行
+        return SingleInstanceState::Unavailable;
     }
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (existed) {
         CloseHandle(*mutex);
         *mutex = nullptr;
         return SingleInstanceState::AlreadyRunning;

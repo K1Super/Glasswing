@@ -5,14 +5,72 @@
 
 namespace gw {
 
-enum class Theme { Dark, Light };
+enum class ThemeKind { Glass, Frost, Adaptive };
+// 材质明度极性：Dark 为深色材质配浅墨，Light 为浅色材质配深墨。
+enum class Tone { Dark, Light };
+// 同一主题在不同表面使用不同内容密度与遮盖上限，绘制层只消费解析后的令牌。
+enum class SurfaceRole { Dock, IslandCapsule, IslandPanel, Menu, Tooltip, Preview };
 
-// 无色中性玻璃：只保留明度与透明度，不携带任何色相。
-// 浅色外观提高透光率，深色外观加深玻璃，文字始终保持冷白高对比。
-struct Palette {
-    // 透明玻璃：任务栏与灵动岛共用，不铺任何底色，桌面内容由合成器实时透出
+// 窗口外沿环带的环境光样本：分位值均为线性相对亮度。
+struct SceneSample {
+    float p10{0.0f};
+    float p50{0.5f};
+    float p90{1.0f};
+    float spread{0.0f};
+    bool valid{false};
+};
+
+struct SurfaceTokens {
     D2D1_COLOR_F glass;
-    // 浮层玻璃：菜单与提示内容密度高，用更高遮盖保证文字可读
+    D2D1_COLOR_F border;
+    D2D1_COLOR_F specular;
+    D2D1_COLOR_F inner_shade;
+    // 预览缩略图宿主使用的不透明底色：GDI 背景刷不能带透明度。
+    D2D1_COLOR_F well;
+    D2D1_COLOR_F grain_color;
+    float grain_alpha{0.0f};
+    bool blur{false};
+    // 当前材质在场景上的有效亮度，用于应用图标对比底片判定。
+    float luminance{0.5f};
+};
+
+struct InkTokens {
+    D2D1_COLOR_F primary;
+    D2D1_COLOR_F secondary;
+    D2D1_COLOR_F tertiary;
+    D2D1_COLOR_F danger;
+    D2D1_COLOR_F success;
+};
+
+struct InteractionTokens {
+    D2D1_COLOR_F hover;
+    D2D1_COLOR_F pressed;
+    D2D1_COLOR_F selected;
+    D2D1_COLOR_F indicator;
+    float indicator_min_alpha{0.42f};
+};
+
+struct IslandTokens {
+    D2D1_COLOR_F surface;
+    D2D1_COLOR_F border;
+    D2D1_COLOR_F specular;
+    D2D1_COLOR_F fill;
+    D2D1_COLOR_F fill_strong;
+    D2D1_COLOR_F separator;
+};
+
+struct ThemeTokens {
+    ThemeKind kind{ThemeKind::Adaptive};
+    Tone tone{Tone::Dark};
+    SurfaceTokens surface;
+    InkTokens ink;
+    InteractionTokens interaction;
+    IslandTokens island;
+};
+
+// 绘制视图：由 ThemeTokens 派生，保留绘制层稳定的字段名，绝不作为主题来源。
+struct Palette {
+    D2D1_COLOR_F glass;
     D2D1_COLOR_F glass_overlay;
     D2D1_COLOR_F glass_border;
     D2D1_COLOR_F glass_top_hairline;
@@ -24,12 +82,16 @@ struct Palette {
     D2D1_COLOR_F selected;
     D2D1_COLOR_F danger;
     D2D1_COLOR_F success;
+    D2D1_COLOR_F inner_shade;
+    D2D1_COLOR_F grain_color;
+    D2D1_COLOR_F well;
+    float grain_alpha{0.0f};
+    D2D1_COLOR_F indicator;
+    float indicator_min_alpha{0.42f};
 };
 
-// 灵动岛色板：由同一玻璃语义派生，保证岛与任务栏材质完全一致。
 struct IslandPalette {
     D2D1_COLOR_F glass;
-    // 灵动岛表面：极淡中性烟灰，让圆角玻璃在任何应用窗口之上都成立
     D2D1_COLOR_F surface;
     D2D1_COLOR_F border;
     D2D1_COLOR_F specular;
@@ -41,11 +103,30 @@ struct IslandPalette {
     D2D1_COLOR_F separator;
     D2D1_COLOR_F danger;
     D2D1_COLOR_F success;
+    D2D1_COLOR_F inner_shade;
+    D2D1_COLOR_F grain_color;
+    float grain_alpha{0.0f};
 };
 
-Palette MakePalette(Theme theme);
-IslandPalette MakeIslandPalette(Theme theme);
-Theme DetectSystemTheme();
+Palette MakeWindowPalette(const ThemeTokens& tokens);
+IslandPalette MakeIslandPaletteView(const ThemeTokens& tokens);
+
+// 纯函数解析：同一输入必须得到同一令牌；preferred_tone 提供滞回基准。
+ThemeTokens ResolveTheme(ThemeKind kind,
+                         Tone system_tone,
+                         SurfaceRole role,
+                         const SceneSample& sample,
+                         Tone preferred_tone);
+Tone DetectSystemTone();
+// 系统透明效果关闭时背板模糊不可用，磨砂需要切换到哑光材质。
+bool SystemTransparencyEnabled();
+// 模糊运行期失败时使用同一令牌的哑光退路：提高材质密度并略增颗粒。
+ThemeTokens MatteFallback(const ThemeTokens& tokens);
+bool SameTokens(const ThemeTokens& first, const ThemeTokens& second);
+
+const wchar_t* ThemeDisplayName(ThemeKind kind);
+const wchar_t* ThemePreferenceValue(ThemeKind kind);
+bool ParseThemePreference(const std::wstring& value, ThemeKind* out);
 
 namespace metric {
 
@@ -74,6 +155,32 @@ constexpr float kMenuItemHeight = 30.0f;
 constexpr float kMenuPad = 6.0f;
 constexpr float kMenuSeparatorHeight = 7.0f;
 
+// 窗口预览：尺寸大于菜单，圆角随之取中间档；卡片是固定规格的屏幕格。
+constexpr float kPreviewPad = 8.0f;
+constexpr float kPreviewRadius = 12.0f;
+constexpr float kPreviewHeaderHeight = 28.0f;
+constexpr float kPreviewHeaderIcon = 16.0f;
+constexpr float kPreviewHeaderIconRadius = 4.0f;
+constexpr float kPreviewHeaderIconGap = 8.0f;
+constexpr float kPreviewHeaderGap = 8.0f;
+constexpr float kPreviewCardWidth = 240.0f;
+constexpr float kPreviewCardHeight = 184.0f;
+constexpr float kPreviewWellWidth = 212.0f;
+constexpr float kPreviewWellHeight = 126.0f;
+constexpr float kPreviewWellInset = 6.0f;
+constexpr float kPreviewTitleHeight = 50.0f;
+constexpr float kPreviewTitleIcon = 14.0f;
+constexpr float kPreviewTitleIconInset = 4.0f;
+constexpr float kPreviewTitleIconGap = 6.0f;
+constexpr float kPreviewTitleIconRadius = 3.5f;
+constexpr float kPreviewTitleGap = 8.0f;
+constexpr float kPreviewCardGap = 8.0f;
+constexpr float kPreviewDockGap = 12.0f;
+constexpr float kPreviewScreenMargin = 24.0f;
+constexpr float kPreviewCloseHit = 22.0f;
+constexpr float kPreviewCloseGlyph = 7.0f;
+constexpr int kPreviewMaxVisible = 4;
+
 constexpr float kIslandCompactW = 156.0f;
 constexpr float kIslandCompactH = 36.0f;
 constexpr float kIslandCompactRadius = 18.0f;
@@ -93,6 +200,8 @@ inline constexpr wchar_t kDockClass[] = L"GlasswingDock";
 inline constexpr wchar_t kIslandClass[] = L"GlasswingIsland";
 inline constexpr wchar_t kTooltipClass[] = L"GlasswingTooltip";
 inline constexpr wchar_t kMenuClass[] = L"GlasswingMenu";
+inline constexpr wchar_t kPreviewClass[] = L"GlasswingPreview";
+inline constexpr wchar_t kPreviewThumbClass[] = L"GlasswingPreviewThumb";
 inline constexpr wchar_t kHostClass[] = L"GlasswingHost";
 
 // 单一宽体字族：中文界面字族同时包含拉丁字形，避免多字族混排。

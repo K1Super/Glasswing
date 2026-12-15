@@ -15,11 +15,11 @@ public:
     bool CreateInstance();
     void ShowTip(const std::wstring& text, const RECT& anchor_screen, HMONITOR monitor);
     void HideTip();
-    void SetPalette(const Palette& palette);
 
 protected:
     bool HitTest(POINT) const override { return false; }
     void Draw(Painter& painter, float width_dip, float height_dip) override;
+    void OnThemeApplied(const ThemeTokens& tokens) override;
 
 private:
     Palette palette_{};

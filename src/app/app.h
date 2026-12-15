@@ -7,10 +7,12 @@
 #include "platform/persistence.h"
 #include "platform/pinned_store.h"
 #include "platform/preferences.h"
+#include "platform/screenshot_store.h"
 #include "platform/shell_environment.h"
 #include "platform/staging_store.h"
 #include "platform/window_catalog.h"
 #include "platform/async_job.h"
+#include "platform/backdrop_probe.h"
 #include "ui/core/graphics.h"
 #include "ui/core/theme.h"
 #include "ui/taskbar/dock_window.h"
@@ -51,16 +53,44 @@ public:
 
 private:
     struct PinDropResult;
+    struct PinDropState;
 
     static LRESULT CALLBACK HostProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+    // 系统前台事件：只把变化投递给宿主线程，所有窗口操作都在 UI 线程完成
+    static void CALLBACK ForegroundEventProc(HWINEVENTHOOK hook,
+                                             DWORD event,
+                                             HWND window,
+                                             LONG object_id,
+                                             LONG child_id,
+                                             DWORD thread_id,
+                                             DWORD time);
+    // 窗口生命周期事件：创建、销毁、显示、隐藏、cloak 与标题变化驱动目录刷新
+    static void CALLBACK CatalogEventProc(HWINEVENTHOOK hook,
+                                          DWORD event,
+                                          HWND window,
+                                          LONG object_id,
+                                          LONG child_id,
+                                          DWORD thread_id,
+                                          DWORD time);
+    void OnCatalogInvalidated();
 
     bool CreateHostWindow();
     bool CreateUi();
     void Shutdown();
     void OnPollTimer();
-    void ApplyTheme(bool force);
+    void ApplyAppearance(bool force, bool animate = true);
+    void SetAppearance(ThemeKind kind);
+    void UpdateProbeState();
+    void RequestSceneSample();
+    void ApplySceneSamples();
     void RebuildDock();
+    // 开机与启动入场：灵动岛先、任务栏后；系统刚启动时等待合成器就绪
+    void PlayStartupEntrance();
+    void WaitForDesktopReady();
+    // 退出/关机/注销退场：发出联动退场后在预算内泵消息等待动画完成
+    void PlayExitAndWait(uint32_t budget_ms, bool shutdown);
+    void PumpFor(uint32_t duration_ms);
     void PreloadPinnedIcons();
     void QueueFileIcon(const std::wstring& path);
     void ApplyPinDropResult(PinDropResult& result);
@@ -86,14 +116,32 @@ private:
     bool shutting_down_{false};
     UINT single_instance_message_{0};
     UINT taskbar_created_message_{0};
+    HWINEVENTHOOK foreground_hook_{nullptr};
+    // 窗口对象事件订阅：任一事件失效时目录刷新回退为周期轮询
+    std::vector<HWINEVENTHOOK> catalog_hooks_;
+    bool catalog_settle_armed_{false};
+    uint64_t last_catalog_refresh_ms_{0};
+    int catalog_poll_ticks_{0};
+    // 退场编排：灵动岛延后收回的定时器是否已布防
+    bool island_exit_armed_{false};
+    // 系统关机/注销已进入退出流程：不再执行应用退场的额外等待
+    bool system_shutdown_{false};
 
     std::wstring root_;
     Graphics graphics_;
-    Theme theme_{Theme::Dark};
-    Palette palette_{};
+    ThemeKind appearance_{ThemeKind::Adaptive};
+    Tone system_tone_{Tone::Dark};
+    SceneSample dock_scene_{};
+    SceneSample island_scene_{};
+    bool appearance_applied_{false};
+    int scene_poll_ticks_{0};
+    std::unique_ptr<BackdropProbe> probe_;
+    bool probe_started_{false};
     Preferences preferences_;
     PinnedStore pinned_;
     StagingStore staging_;
+    // 声明在剪贴板之前：析构顺序保证剪贴板的观察者回调不会触达已销毁的截图库
+    ScreenshotStore screenshots_;
     ClipboardHistory clipboard_;
     std::shared_ptr<IconCache> icons_{std::make_shared<IconCache>()};
     WindowCatalog catalog_;
@@ -113,13 +161,12 @@ private:
     std::set<std::wstring> pending_icons_;
     // 图标提取节流：失败后冷却 30 秒再重试，而不是整个会话永久缺图标
     std::map<std::wstring, std::uint64_t> icon_attempts_;
-    // 拖入固定的结果先入队再通知，避免用裸堆指针跨线程传递
-    std::mutex pin_mutex_;
-    std::vector<std::unique_ptr<PinDropResult>> pin_results_;
+    // 拖入固定的后台状态：与 App 对象生命周期解耦；
+    // 等待超时后被分离的工作线程只触碰该共享状态，绝不访问 App 成员
+    std::shared_ptr<PinDropState> pin_drop_;
 
     HICON tray_icon_{nullptr};
     bool tray_added_{false};
-    bool theme_applied_{false};
 };
 
 int RunApplication();

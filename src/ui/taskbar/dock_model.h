@@ -19,6 +19,8 @@ struct DockApp {
     // 可执行文件身份证据：固定项与运行中应用跨身份形式配对时使用。
     std::wstring exe;
     ImageRef icon;
+    // 图标平均线性亮度：低对比场景下用于判定是否需要反向衬底。
+    float icon_luminance{0.5f};
     bool pinned{false};
     bool running{false};
     // 该应用当前拥有前台窗口：原生任务栏用更宽更亮的运行指示表达

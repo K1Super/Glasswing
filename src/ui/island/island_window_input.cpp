@@ -25,9 +25,10 @@ IslandHit IslandWindow::ResolveHit(float x, float y) const {
     input.y = y;
     input.clipboard_count = static_cast<int>(clipboard_.entries().size());
     input.file_count = static_cast<int>(staging_.items().size());
+    input.screenshot_count = static_cast<int>(screenshots_.entries().size());
     input.hover_row = hover_row_;
-    input.clipboard_scroll = clipboard_scroll_;
-    input.files_scroll = files_scroll_;
+    input.scroll = scroll_[static_cast<int>(tab_)];
+    input.screenshot_open = tab_ == IslandTab::Screenshots && shot_open_id_ != 0;
     const MediaSnapshot* snapshot = MediaNow();
     if (snapshot != nullptr) {
         input.media_available = snapshot->available;
@@ -46,7 +47,7 @@ bool IslandWindow::IsPressed(const IslandHit& hit) const {
 bool IslandWindow::HasPeekContent() const {
     const MediaSnapshot* snapshot = MediaNow();
     return (snapshot != nullptr && snapshot->available) || !staging_.items().empty() ||
-           !clipboard_.entries().empty();
+           !clipboard_.entries().empty() || !screenshots_.entries().empty();
 }
 
 bool IslandWindow::IsBlocked(POINT client) const {
@@ -117,11 +118,33 @@ void IslandWindow::UpdateCursorHover(float x, float y) {
                 }
                 break;
             case IslandHit::Kind::Clear:
-                next_id = tab_ == IslandTab::Files ? 21 : 20;
+                next_id = 20 + static_cast<int>(tab_);
                 break;
             case IslandHit::Kind::ClipboardRow:
                 next_id = 100 + hit.index;
                 next_row = hit.index;
+                break;
+            case IslandHit::Kind::ClipboardRemove:
+                next_id = 500 + hit.index;
+                next_row = hit.index;
+                break;
+            case IslandHit::Kind::ScreenshotRow:
+                next_id = 800 + hit.index;
+                next_row = hit.index;
+                break;
+            case IslandHit::Kind::ScreenshotCopy:
+                next_id = 900 + hit.index;
+                next_row = hit.index;
+                break;
+            case IslandHit::Kind::ScreenshotRemove:
+                next_id = 1000 + hit.index;
+                next_row = hit.index;
+                break;
+            case IslandHit::Kind::ScreenshotPreviewCopy:
+            case IslandHit::Kind::ScreenshotPreviewOpen:
+            case IslandHit::Kind::ScreenshotPreviewReveal:
+            case IslandHit::Kind::ScreenshotPreviewRemove:
+                next_id = 30 + hit.index;
                 break;
             case IslandHit::Kind::FileRow:
                 next_id = 200 + hit.index;
@@ -218,7 +241,9 @@ void IslandWindow::CancelSeek() {
 }
 
 bool IslandWindow::BeginScrollDrag(float y) {
-    if (tab_ == IslandTab::Media || MaxScrollFor(tab_) <= 0.5f) {
+    if (tab_ == IslandTab::Media ||
+        (tab_ == IslandTab::Screenshots && shot_open_id_ != 0) ||
+        MaxScrollFor(tab_) <= 0.5f) {
         return false;
     }
     dragging_scroll_ = true;
@@ -295,6 +320,11 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
     cursor_inside_ = true;
 
     const IslandHit hit = ResolveHit(x, y);
+    if (hit.kind == IslandHit::Kind::ScreenshotPreview &&
+        AnimationClockSeconds() - shot_opened_at_ < island_timing::kPreviewOpenGuardSeconds) {
+        // 双击打开预览时第二次按下会落在预览表面：保护窗口内不把它当成返回意图
+        return;
+    }
     if (hit.kind == IslandHit::Kind::Progress) {
         if (!hit.enabled) {
             return;
@@ -335,6 +365,10 @@ bool IslandWindow::OnLeftButtonUp(POINT point) {
             pending_seek_seconds_ = target;
             pending_seek_until_ = AnimationClockSeconds() + 1.2;
             StartFeedbackTimer(1200);
+        } else {
+            // 系统未接受跳转：进度条保持真实位置，并明确提示失败
+            pending_seek_seconds_ = -1.0;
+            ShowToast(L"跳转失败", false);
         }
         Refresh();
         return true;
@@ -405,6 +439,20 @@ void IslandWindow::OnMouseMove(POINT point) {
     GetClientRect(hwnd(), &client);
     cursor_inside_ =
         point.x >= 0 && point.y >= 0 && point.x < client.right && point.y < client.bottom;
+    // 光标落在顶端边缘条上：进入顶端热区，唤出过程中保持在交互态
+    if (cursor_inside_ && dock_hidden_ > 0.5f) {
+        top_hot_zone_ = true;
+    }
+    if (!cursor_inside_ && top_hot_zone_) {
+        // 壳体下滑后光标会停在壳体上方：热区内仍算“在岛上”，
+        // 否则刚唤出就被判为离开，悬停速览永远不会触发
+        POINT screen = point;
+        ClientToScreen(hwnd(), &screen);
+        RECT window{};
+        GetWindowRect(hwnd(), &window);
+        cursor_inside_ = screen.y >= 0 && screen.y <= window.bottom &&
+                         screen.x >= window.left && screen.x < window.right;
+    }
     if (cursor_inside_) {
         // 指针进入壳体即开始/延续交互：重置闲置起点，并在收起状态下立即唤出
         idle_from_ = AnimationClockSeconds();
@@ -464,6 +512,18 @@ void IslandWindow::OnMouseMove(POINT point) {
 }
 
 void IslandWindow::OnMouseLeave() {
+    // 顶端热区：壳体下滑离开光标不是“用户离开”，保持交互态让速览继续
+    if (top_hot_zone_) {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        RECT window{};
+        GetWindowRect(hwnd(), &window);
+        if (cursor.y >= 0 && cursor.y <= window.bottom && cursor.x >= window.left &&
+            cursor.x < window.right) {
+            return;
+        }
+        top_hot_zone_ = false;
+    }
     // 捕获期间也可能收到离开消息，先在事实层面记录指针已不在岛内
     cursor_inside_ = false;
     if (pressed_ || dragging_scroll_ || seeking_) {
@@ -494,7 +554,8 @@ void IslandWindow::OnMouseLeave() {
 
 void IslandWindow::OnMouseWheel(POINT point, int delta) {
     if (presence() != Presence::Shown || state_ != IslandState::Expanded || morphing_ ||
-        dragging_scroll_ || pressed_ || seeking_) {
+        dragging_scroll_ || pressed_ || seeking_ ||
+        (tab_ == IslandTab::Screenshots && shot_open_id_ != 0)) {
         return;
     }
     const float unit = static_cast<float>(dpi());
@@ -604,11 +665,19 @@ void IslandWindow::OnTimer(UINT timer_id) {
         }
         return;
     }
+    if (timer_id == kFilePollTimer) {
+        PollFileStatus();
+        return;
+    }
     if (timer_id == kFeedbackTimer) {
         const double now = AnimationClockSeconds();
         bool changed = false;
         if (copied_id_ != 0 && now >= copied_until_) {
             copied_id_ = 0;
+            changed = true;
+        }
+        if (copied_shot_id_ != 0 && now >= copied_shot_until_) {
+            copied_shot_id_ = 0;
             changed = true;
         }
         if (pending_seek_seconds_ >= 0.0 && now >= pending_seek_until_) {
@@ -621,23 +690,22 @@ void IslandWindow::OnTimer(UINT timer_id) {
             UpdateTimelineTimer();
             changed = true;
         }
+        // 移除确认过期：按钮从「确认」回到「移除」，必须重绘一次
+        if (confirm_remove_id_ != 0 && now >= confirm_remove_until_) {
+            confirm_remove_id_ = 0;
+            confirm_remove_until_ = 0.0;
+            changed = true;
+        }
+        if (confirm_shot_id_ != 0 && now >= confirm_shot_until_) {
+            confirm_shot_id_ = 0;
+            confirm_shot_until_ = 0.0;
+            changed = true;
+        }
         if (changed) {
             Refresh();
         }
-        double next = 0.0;
-        if (copied_id_ != 0) {
-            next = copied_until_;
-        }
-        if (pending_seek_seconds_ >= 0.0) {
-            next = next > 0.0 ? std::min(next, pending_seek_until_) : pending_seek_until_;
-        }
-        if (optimistic_active_) {
-            next = next > 0.0 ? std::min(next, optimistic_until_) : optimistic_until_;
-        }
-        if (next > now) {
-            SetTimer(hwnd(), kFeedbackTimer,
-                     static_cast<UINT>(std::max(20.0, (next - now) * 1000.0)), nullptr);
-        }
+        // 截止时间统一由 ArmFeedbackTimer 计算，避免多处各自推进同一枚定时器
+        ArmFeedbackTimer();
         return;
     }
 }

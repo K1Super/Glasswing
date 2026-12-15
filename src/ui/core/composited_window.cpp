@@ -7,8 +7,10 @@
 #include "ui/core/graphics_device_rules.h"
 #include "ui/core/motion.h"
 #include "ui/core/painter.h"
+#include "ui/core/theme.h"
 
 #include <d2d1helper.h>
+#include <dwmapi.h>
 #include <dxgi.h>
 #include <windowsx.h>
 
@@ -19,6 +21,10 @@ namespace gw {
 
 CompositedWindow::CompositedWindow(Graphics& graphics, std::wstring class_name)
     : graphics_(graphics), class_name_(std::move(class_name)) {
+    // 窗口创建前先持有一份完整令牌：任何提前绘制都不会出现透明或未初始化颜色。
+    theme_tokens_ = ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Dock,
+                                 SceneSample{}, Tone::Dark);
+    theme_transition_.Snap(theme_tokens_);
     RegisterCompositedWindow(this);
 }
 
@@ -68,6 +74,10 @@ bool CompositedWindow::Create(int x, int y, int width, int height, DWORD ex_styl
         dpi_ = GetSystemDpi();
     }
     effective_dpi_ = dpi_;
+    // 构造期已持有磨砂令牌的窗口在创建后立即声明模糊意图，首次区域提交时挂载。
+    if (theme_tokens_.surface.blur) {
+        glass_blur_ = true;
+    }
     if (!EnsureTarget()) {
         Destroy();
         return false;
@@ -104,7 +114,16 @@ void CompositedWindow::Show(int command) {
     }
     ShowWindow(hwnd_, command);
     RefreshGlassRegion();
+    if (glass_blur_ && !blur_applied_) {
+        ApplyRegionBlur();
+    }
     Render();
+}
+
+void CompositedWindow::ForgetImage(std::uint64_t identity) {
+    if (painter_) {
+        painter_->ForgetImage(identity);
+    }
 }
 
 void CompositedWindow::Hide() {
@@ -122,6 +141,8 @@ void CompositedWindow::Hide() {
     // 否则再次显示后不会重新注册 TrackMouseEvent，悬停永远无法退出。
     tracking_mouse_ = false;
     if (hwnd_ != nullptr) {
+        // 隐藏窗口必须摘除背板模糊：保留模糊区域会让下一次显示以旧形状闪现。
+        DisableRegionBlur();
         ShowWindow(hwnd_, SW_HIDE);
     }
 }
@@ -134,6 +155,7 @@ void CompositedWindow::Destroy() {
     StopFrames();
     if (hwnd_ != nullptr) {
         KillTimer(hwnd_, kDeviceRetryTimerId);
+        DisableRegionBlur();
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
@@ -221,6 +243,10 @@ void CompositedWindow::RefreshGlassRegion() {
     if (region_applied_ && left == region_left_ && top == region_top_ &&
         right == region_right_ && bottom == region_bottom_ &&
         diameter == region_diameter_) {
+        // 区域未变但模糊尚未挂上（例如刚开启磨砂）：只补一次挂载，不重建区域。
+        if (glass_blur_ && !blur_applied_) {
+            ApplyRegionBlur();
+        }
         return;
     }
     HRGN region = CreateRoundRectRgn(left,
@@ -242,9 +268,133 @@ void CompositedWindow::RefreshGlassRegion() {
     region_right_ = right;
     region_bottom_ = bottom;
     region_diameter_ = diameter;
+    // 窗口区域变化后模糊必须按新圆角重挂，否则模糊范围会与可见形状错位。
+    if (glass_blur_) {
+        ApplyRegionBlur();
+    }
+}
+
+bool CompositedWindow::SetBackdropBlur(bool enabled) {
+    if (hwnd_ == nullptr) {
+        return false;
+    }
+    if (!enabled) {
+        glass_blur_ = false;
+        DisableRegionBlur();
+        return true;
+    }
+    if (blur_applied_) {
+        return true;
+    }
+    if (!SystemTransparencyEnabled()) {
+        // 系统透明效果关闭时 DWM 不会提供模糊，直接让调用方走哑光材质。
+        glass_blur_ = false;
+        return false;
+    }
+    glass_blur_ = true;
+    if (!region_applied_) {
+        // 首次区域尚未提交：交给 RefreshGlassRegion 在区域建立后挂载。
+        return true;
+    }
+    if (ApplyRegionBlur()) {
+        return true;
+    }
+    glass_blur_ = false;
+    return false;
+}
+
+bool CompositedWindow::ApplyRegionBlur() {
+    if (hwnd_ == nullptr || !region_applied_ || !SystemTransparencyEnabled()) {
+        return false;
+    }
+    // DWM 只借用调用期间的区域句柄，返回后由本端释放；窗口区域仍由系统持有。
+    HRGN region = CreateRoundRectRgn(region_left_,
+                                     region_top_,
+                                     region_right_ + 1,
+                                     region_bottom_ + 1,
+                                     region_diameter_,
+                                     region_diameter_);
+    if (region == nullptr) {
+        return false;
+    }
+    DWM_BLURBEHIND blur{};
+    blur.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+    blur.fEnable = TRUE;
+    blur.hRgnBlur = region;
+    const HRESULT hr = DwmEnableBlurBehindWindow(hwnd_, &blur);
+    DeleteObject(region);
+    if (FAILED(hr)) {
+        blur_applied_ = false;
+        if (!blur_warned_) {
+            blur_warned_ = true;
+            Log::Warn("圆角区域模糊不可用，磨砂将使用哑光材质");
+        }
+        return false;
+    }
+    blur_applied_ = true;
+    return true;
+}
+
+void CompositedWindow::DisableRegionBlur() {
+    if (!blur_applied_ || hwnd_ == nullptr) {
+        blur_applied_ = false;
+        return;
+    }
+    DWM_BLURBEHIND blur{};
+    blur.dwFlags = DWM_BB_ENABLE;
+    blur.fEnable = FALSE;
+    DwmEnableBlurBehindWindow(hwnd_, &blur);
+    blur_applied_ = false;
+}
+
+void CompositedWindow::SetThemeTokens(const ThemeTokens& tokens, bool animate) {
+    const double now = AnimationClockSeconds();
+    // 不可见窗口没有帧循环，直接落到目标令牌；否则会在显示时闪出旧材质。
+    const bool visible = hwnd_ != nullptr && IsWindowVisible(hwnd_) != FALSE;
+    theme_transition_.Start(tokens, now, animate && visible && AnimationsEnabled());
+    ApplyThemeSample(now);
+    if (theme_transition_.active(now)) {
+        StartFrames();
+    }
+}
+
+void CompositedWindow::ApplyThemeSample(double now) {
+    ThemeTokens sample = theme_transition_.Sample(now);
+    if (hwnd_ != nullptr) {
+        if (sample.surface.blur) {
+            // 系统透明效果关闭或 DWM 拒绝时，同一令牌立即退到哑光材质。
+            if (!SetBackdropBlur(true)) {
+                sample = MatteFallback(sample);
+            }
+        } else {
+            SetBackdropBlur(false);
+        }
+    } else if (sample.surface.blur) {
+        // 窗口尚未创建：保留模糊意图，创建后由首次区域提交挂载。
+        sample.surface.blur = true;
+    }
+    if (!SameTokens(sample, theme_tokens_)) {
+        theme_tokens_ = sample;
+        OnThemeApplied(theme_tokens_);
+        if (hwnd_ != nullptr && IsWindowVisible(hwnd_) != FALSE) {
+            Refresh();
+        }
+    }
+}
+
+bool CompositedWindow::StepThemeTransition(double now) {
+    ApplyThemeSample(now);
+    return theme_transition_.active(now);
 }
 
 void CompositedWindow::Refresh() {
+    // 帧循环运行期间只登记脏标记，由本帧末尾统一渲染一次：
+    // 宽度动画逐帧 SetBounds 触发的 WM_SIZE 重绘与多次状态刷新不会重复整面绘制。
+    // 帧循环未运行时仍立即渲染，保证交互反馈零延迟。
+    if (frames_running_) {
+        render_pending_ = true;
+        return;
+    }
     Render();
 }
 
@@ -609,7 +759,10 @@ LRESULT CompositedWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lpar
             return 0;
         case WM_SIZE:
             RefreshGlassRegion();
-            if (!reveal_stepping_) {
+            // 帧循环内尺寸变化只登记脏标记，随本帧统一重绘，避免每帧两次整面绘制
+            if (frames_running_) {
+                render_pending_ = true;
+            } else if (!reveal_stepping_) {
                 Render();
             }
             return 0;
@@ -644,9 +797,19 @@ LRESULT CompositedWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lpar
             OnTimer(static_cast<UINT>(wparam));
             return 0;
         case WM_SETTINGCHANGE:
+            // 系统透明效果开关会改变模糊可用性：已挂载的磨砂必须重新复核。
             OnSettingChange();
+            if (glass_blur_) {
+                blur_applied_ = false;
+                ApplyRegionBlur();
+            }
             return 0;
         case WM_DWMCOMPOSITIONCHANGED:
+            // DWM 重建后区域模糊会失效，重新挂载并把失败交回材质层。
+            blur_applied_ = false;
+            if (glass_blur_) {
+                ApplyRegionBlur();
+            }
             Render();
             return 0;
         case WM_NCDESTROY:

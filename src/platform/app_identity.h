@@ -13,9 +13,15 @@ const PROPERTYKEY& AppUserModelIdPropertyKey();
 // 键用于运行目录内分组；固定项与运行项配对还必须辅以 SameAppIdentity，
 // 因为同一应用一侧可能只有路径、另一侧带 AUMID。
 std::wstring NormalizeAppKey(const std::wstring& aumid, const std::wstring& exe_path);
-// 身份证据比较：同一应用可能一侧以 AUMID 表示、另一侧只有可执行文件路径，
-// 因此无法仅凭键配对。两侧都有 AUMID 时以 AUMID 为准（同一宿主进程可承载
-// 多个打包应用，不能按宿主 exe 合并）；否则回落到可执行文件路径。
+// 多应用宿主进程：同一可执行文件承载多个彼此独立的应用，
+// 这类进程不能按路径合并，只能用 AUMID 区分。
+bool IsSharedHostExecutable(const std::wstring& exe_path);
+// 身份证据比较：同一应用可能一侧以 AUMID 表示、另一侧只有可执行文件路径。
+// 判定顺序：
+// 1. 两侧可执行文件一致且不是多应用宿主 —— 桌面应用同一份程序即同一应用，
+//    快捷方式携带的 AUMID 与进程自设 AUMID 经常不一致，不能因此拆成两条；
+// 2. 两侧都有 AUMID —— 以 AUMID 为准（宿主进程内的应用只能这样区分）；
+// 3. 其余证据不完整的情况一律不合并，宁可多一条也不把两个应用并成一个。
 // 调用方传入的路径必须已规范化，避免每次比对都做文件系统查询。
 bool SameAppIdentity(const std::wstring& left_aumid,
                      const std::wstring& left_exe,

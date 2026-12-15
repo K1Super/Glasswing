@@ -3,6 +3,8 @@
 #include "ui/core/geometry.h"
 #include "ui/core/graphics.h"
 #include "ui/core/motion.h"
+#include "ui/core/theme.h"
+#include "ui/core/theme_transition.h"
 
 #include <windows.h>
 #include <wrl/client.h>
@@ -31,6 +33,8 @@ public:
     void Destroy();
     void SetBounds(int x, int y, int width, int height);
     void Refresh();
+    // 释放一次性图像（例如截图全幅预览）的位图缓存，避免临时内容挤占常驻图片缓存
+    void ForgetImage(std::uint64_t identity);
 
     // 原点呈现：浮层围绕屏幕上的锚点缩放并渐变，从入口位置生长而出、收回入口位置。
     // 圆角窗口区域随窗口矩形同步变化，全程与内容保持同形。
@@ -53,12 +57,25 @@ public:
     bool leaving() const { return presence_ == Presence::Leaving; }
 
     // 竖直滑动：窗口从 hide_offset_px 指定的隐藏位置滑入既定位置，
-    // 或滑回该位置后隐藏；偏移为正表示隐藏位置在既定位置下方
-    void SlideIn(int hide_offset_px);
-    void SlideOut();
+    // 或滑回该位置后隐藏；偏移为正表示隐藏位置在既定位置下方。
+    // 时长可由调用方指定，入场编排与联动退场需要与其它窗口对齐节奏。
+    void SlideIn(int hide_offset_px,
+                 float duration_seconds = motion::timing::kSlideInSeconds);
+    // hide_offset_px 为 0 时沿用入场偏移；退场行程大于入场时需要显式给出
+    void SlideOut(float duration_seconds = motion::timing::kSlideOutSeconds,
+                  int hide_offset_px = 0);
 
     // 窗口区域只负责把浮层裁成圆角形状，玻璃材质由各窗口按语义色板绘制。
     void SetGlassFrameInset(float inset_dip, float radius_dip);
+    // 背板模糊：圆角区域与窗口区域共用同一几何，开启/关闭都由窗口层统一管理。
+    // 返回 false 表示系统透明效果关闭或 DWM 拒绝，调用方应切换到哑光材质。
+    bool SetBackdropBlur(bool enabled);
+    bool backdrop_blur_active() const { return blur_applied_; }
+
+    // 主题令牌由窗口基类统一过渡：颜色只改绘制，不触碰几何与呈现状态。
+    void SetThemeTokens(const ThemeTokens& tokens, bool animate);
+    const ThemeTokens& theme_tokens() const { return theme_tokens_; }
+
     // 同步设置玻璃形状与窗口矩形，只触发一次区域重建与绘制
     void SetGlassFrameInset(float inset_dip,
                             float radius_dip,
@@ -109,7 +126,14 @@ protected:
     void StartFrames();
     void StopFrames();
     bool frames_running() const { return frames_running_; }
+    // 滑动式呈现不经过 Reveal 状态机，展示后仍需标记为已呈现：
+    // 命中测试与输入守卫以 presence 判定当前窗口是否可交互
+    void MarkShown() { presence_ = Presence::Shown; }
     virtual bool OnFrame(float) { return false; }
+    // 令牌采样落地后的回调：窗口可在此同步窗口之外的内容（例如缩略图宿主底色）。
+    virtual void OnThemeApplied(const ThemeTokens&) {}
+    // 推进主题过渡；返回 true 表示过渡仍在进行。
+    bool StepThemeTransition(double now);
     // 呈现帧回调：缩放或不透明度变化时同步窗口之外的内容，例如 DWM 缩略图
     virtual void OnRevealFrame(float, float) {}
     // 退场动画结束且窗口已隐藏，用于释放只在呈现期间存在的外部内容
@@ -151,6 +175,9 @@ private:
     bool StepSlide();
     void ApplySlide();
     void AdvanceFrame();
+    bool ApplyRegionBlur();
+    void DisableRegionBlur();
+    void ApplyThemeSample(double now);
 
     static constexpr UINT kFrameTimerId = 0x7FA0;
     static constexpr UINT kDeviceRetryTimerId = 0x7FA1;
@@ -183,6 +210,12 @@ private:
     int region_right_{0};
     int region_bottom_{0};
     int region_diameter_{0};
+    // 背板模糊状态：区域变化后必须重挂，隐藏与销毁时必须摘除。
+    bool glass_blur_{false};
+    bool blur_applied_{false};
+    bool blur_warned_{false};
+    ThemeTokens theme_tokens_{};
+    ThemeTransition theme_transition_{};
     Presence presence_{Presence::Hidden};
     RECT final_rect_{};
     POINT reveal_anchor_{};
@@ -200,12 +233,16 @@ private:
     bool reveal_stepping_{false};
     Slide slide_{Slide::Rest};
     int slide_hide_offset_{0};
+    // 本次滑动的时长：由调用方指定，入场与联动退场据此对齐
+    float slide_duration_{motion::timing::kSlideInSeconds};
     float slide_from_{1.0f};
     float slide_offset_{0.0f};
     double slide_started_{0.0};
     double frame_last_{0.0};
     bool frames_running_{false};
     bool timer_frames_{false};
+    // 帧循环期间的脏标记：同一帧内的多次刷新与尺寸变化合并成一次整面绘制
+    bool render_pending_{false};
     bool tracking_mouse_{false};
     // 绘制失败节流：同一错误码只在首次与长间隔时记录，避免失败循环刷爆日志
     HRESULT last_failure_hr_{S_OK};

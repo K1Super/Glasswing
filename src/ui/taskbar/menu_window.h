@@ -21,11 +21,10 @@ struct MenuItem {
 // 自定义玻璃菜单：上下文动作的单一层级列表，与浮层材质一致，不使用系统菜单外观。
 class MenuWindow : public CompositedWindow {
 public:
-    MenuWindow(Graphics& graphics, Palette palette);
+    explicit MenuWindow(Graphics& graphics);
     ~MenuWindow() override = default;
 
     bool CreateInstance();
-    void SetPalette(const Palette& palette);
     void Open(POINT anchor_screen, std::vector<MenuItem> items,
               std::function<void(int)> on_select);
     void Close();
@@ -40,9 +39,10 @@ protected:
     void OnRightButtonDown(POINT point) override;
     void OnMouseMove(POINT point) override;
     void OnMouseLeave() override;
-    void OnTimer(UINT timer_id) override;
     void OnCaptureChanged() override;
     void OnRevealEnded() override;
+    bool OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) override;
+    void OnThemeApplied(const ThemeTokens& tokens) override;
 
 private:
     struct Row {
@@ -52,8 +52,9 @@ private:
 
     void RebuildRows();
     int HitRow(POINT point) const;
-
-    static constexpr UINT kWatchTimer = 0x4D41;
+    // 键盘导航在可选项之间移动，分隔线与标题不参与
+    void MoveHover(int delta);
+    void ActivateHovered();
 
     Palette palette_;
     std::vector<MenuItem> items_;
@@ -62,7 +63,6 @@ private:
     float height_dip_{0.0f};
     bool open_{false};
     bool closing_{false};
-    bool watch_button_down_{false};
     int hover_row_{-1};
     int pressed_row_{-1};
 };

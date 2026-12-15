@@ -30,6 +30,8 @@ using Microsoft::WRL::ComPtr;
 
 constexpr uint64_t kPollIntervalMs = 1500;
 constexpr int kIconSize = 96;
+// 窗口 AppUserModelID 为空时的重试周期：覆盖窗口创建后才写入 AUMID 的场景
+constexpr uint64_t kAumidRetryMs = 10000;
 
 struct EnumContext {
     std::vector<HWND> windows;
@@ -56,7 +58,8 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lparam) {
     }
     const std::wstring class_name = GetWindowClassName(hwnd);
     if (class_name == kDockClass || class_name == kIslandClass || class_name == kTooltipClass ||
-        class_name == kMenuClass || class_name == kHostClass) {
+        class_name == kMenuClass || class_name == kPreviewClass ||
+        class_name == kPreviewThumbClass || class_name == kHostClass) {
         return TRUE;
     }
     if (IsShellUiWindowClass(class_name)) {
@@ -75,11 +78,18 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lparam) {
     DWORD cloaked = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
         cloaked != 0) {
-        return TRUE;
+        // 最小化的 UWP/WinUI 窗口会被 DWM 整体 cloak，但仍属于任务栏语义中的运行窗口：
+        // 按 cloak 一律排除会让这些应用最小化后丢失运行条目与运行指示
+        if (!IsIconic(hwnd)) {
+            return TRUE;
+        }
     }
     RECT rect{};
     if (!GetWindowRect(hwnd, &rect) || rect.right <= rect.left || rect.bottom <= rect.top) {
-        return TRUE;
+        // 最小化窗口的位置与尺寸可能被系统归零，但它仍在任务栏语义中运行
+        if (!IsIconic(hwnd)) {
+            return TRUE;
+        }
     }
     context->windows.push_back(hwnd);
     return TRUE;
@@ -192,6 +202,15 @@ struct WindowCatalog::Impl {
         std::vector<RunningWindow> windows;
     };
 
+    // 窗口身份在窗口存活期内不变：跨进程查询只做一次，
+    // 后续快照重建直接复用，事件驱动的高频刷新不再重复付出查询开销
+    struct WindowIdentity {
+        DWORD pid{0};
+        std::wstring aumid;
+        std::wstring exe_path;
+        uint64_t aumid_checked_ms{0};
+    };
+
     std::mutex mutex;
     std::shared_ptr<const CatalogSnapshot> current;
     uint64_t revision{0};
@@ -203,6 +222,7 @@ struct WindowCatalog::Impl {
     int next_order{0};
     std::unordered_map<std::wstring, std::wstring> name_cache;
     std::unordered_map<std::wstring, ImageRef> fallback_icons;
+    std::unordered_map<HWND, WindowIdentity> window_identities;
     bool stopped{false};
 
     std::shared_ptr<const CatalogSnapshot> Build();
@@ -221,8 +241,26 @@ std::shared_ptr<const CatalogSnapshot> WindowCatalog::Impl::Build() {
         if (pid == 0 || pid == own_pid) {
             continue;
         }
-        const std::wstring aumid = ReadAumid(hwnd);
-        const std::wstring exe_path = ProcessPath(pid);
+        std::wstring aumid;
+        std::wstring exe_path;
+        {
+            auto& identity = window_identities[hwnd];
+            const uint64_t now = GetTickCount64();
+            if (identity.pid != pid) {
+                identity.pid = pid;
+                identity.aumid = ReadAumid(hwnd);
+                identity.exe_path = ProcessPath(pid);
+                identity.aumid_checked_ms = now;
+            } else if (identity.aumid.empty() &&
+                       now - identity.aumid_checked_ms >= kAumidRetryMs) {
+                // 少数窗口在创建后才写入 AppUserModelID：空结果按低频重试，
+                // 既避免每轮跨进程查询，也不会让身份长期停留在路径形态
+                identity.aumid = ReadAumid(hwnd);
+                identity.aumid_checked_ms = now;
+            }
+            aumid = identity.aumid;
+            exe_path = identity.exe_path;
+        }
         std::wstring key = NormalizeAppKey(aumid, exe_path);
         if (key.empty()) {
             // 提权/受保护进程或超长路径取不到身份：按进程+窗口类兜底分组，
@@ -268,6 +306,18 @@ std::shared_ptr<const CatalogSnapshot> WindowCatalog::Impl::Build() {
         window.hwnd = hwnd;
         window.title = title.empty() ? group.app.name : title;
         group.windows.push_back(std::move(window));
+    }
+
+    // 已销毁窗口的身份缓存同步淘汰，长期运行不会按历史窗口数累积
+    {
+        const std::unordered_set<HWND> seen(context.windows.begin(), context.windows.end());
+        for (auto it = window_identities.begin(); it != window_identities.end();) {
+            if (seen.find(it->first) == seen.end()) {
+                it = window_identities.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
 
     // 组顺序在应用存活期间保持稳定，不随前台切换重排。

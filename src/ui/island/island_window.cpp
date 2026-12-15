@@ -3,6 +3,7 @@
 // 数据收敛在 island_window_data.cpp，拖放在 island_window_drop.cpp。
 #include "ui/island/island_window.h"
 
+#include "platform/media_timeline.h"
 #include "platform/shell_environment.h"
 #include "ui/core/frame_clock.h"
 #include "ui/core/motion.h"
@@ -17,27 +18,46 @@ namespace gw {
 namespace {
 
 constexpr float kRowGap = 4.0f;
+// 顶部入场行程：岛屿高度加顶距，确保起点完全在屏幕之外
+constexpr float kIslandEnterOffsetDip = 60.0f;
+constexpr float kIslandEnterShellSeconds = 0.45f;
+constexpr float kIslandExitShellSeconds = 0.32f;
 
 }  // namespace
+
+EntranceSpec IslandWindow::IslandEntranceSpec() {
+    EntranceSpec spec;
+    spec.shell_ms = kIslandEnterShellSeconds * 1000.0f;
+    spec.content_delay_ms = 80.0f;
+    spec.content_ms = 220.0f;
+    spec.content_exit_ms = 160.0f;
+    spec.item_stagger_ms = 0.0f;
+    spec.item_stagger_max = 0;
+    spec.shell_delay_ms = 55.0f;
+    return spec;
+}
 
 IslandWindow::IslandWindow(Graphics& graphics,
                            MediaSession& media,
                            ClipboardHistory& clipboard,
+                           ScreenshotStore& screenshots,
                            StagingStore& staging,
                            IconCache& icons,
                            ShellEnvironmentCache& environment,
-                           FileStatusCache& file_status,
-                           Theme theme)
+                           FileStatusCache& file_status)
     : CompositedWindow(graphics, kIslandClass),
       media_(media),
       clipboard_(clipboard),
+      screenshots_(screenshots),
       staging_(staging),
       icons_(icons),
       environment_(environment),
       file_status_(file_status),
-      media_snapshot_(media.Current()),
-      theme_(theme),
-      island_(MakeIslandPalette(theme)) {
+      media_snapshot_(media.Current()) {
+    SetThemeTokens(ResolveTheme(ThemeKind::Glass, Tone::Dark,
+                                SurfaceRole::IslandCapsule, SceneSample{}, Tone::Dark),
+                   false);
+    island_ = MakeIslandPaletteView(theme_tokens());
     metrics_ = MetricsFor(IslandState::Compact);
     metrics_from_ = metrics_;
 }
@@ -67,12 +87,24 @@ void IslandWindow::ShowIsland() {
     visible_ = true;
     ApplyGeometry();
     RaiseAboveAll();
-    if (AnimationsEnabled()) {
-        const RECT rect = final_rect();
-        const POINT anchor{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2};
-        // 轻量淡入：灵动岛是常驻状态面，重展示不应以缩放抢走注意力
-        RevealFadeIn(anchor, 0.18f);
+    const bool animate = AnimationsEnabled();
+    const double now = AnimationClockSeconds();
+    // 退场途中重新展示：从当前进度反向接续
+    if (entrance_.active() && entrance_.direction() == EntranceDirection::Exit) {
+        entrance_.Reverse(now, 0);
     } else {
+        entrance_.Start(EntranceDirection::Enter, now, animate);
+    }
+    exit_slide_pending_ = false;
+    if (animate) {
+        // 自屏幕顶部上方滑入：隐藏位置为负偏移，与底部任务栏的入场方向相反
+        const float scale = static_cast<float>(dpi()) / 96.0f;
+        SlideIn(-static_cast<int>(std::lround(kIslandEnterOffsetDip * scale)),
+                kIslandEnterShellSeconds);
+        MarkShown();
+    } else {
+        // 禁用动画时直接收敛，不留下反向接续的中间透明度
+        entrance_.Stop();
         Show(SW_SHOWNOACTIVATE);
     }
     UpdateTimelineTimer();
@@ -81,7 +113,7 @@ void IslandWindow::ShowIsland() {
     StartFrames();
 }
 
-void IslandWindow::HideIsland() {
+void IslandWindow::HideIsland(float time_scale) {
     if (!visible_) {
         return;
     }
@@ -94,13 +126,24 @@ void IslandWindow::HideIsland() {
     KillTimer(hwnd(), kTimelineTimer);
     KillTimer(hwnd(), kFeedbackTimer);
     outside_watch_ = false;
-    if (AnimationsEnabled() && hwnd() != nullptr && IsWindowVisible(hwnd())) {
-        RevealOut();
+    const bool animate = AnimationsEnabled() && hwnd() != nullptr && IsWindowVisible(hwnd());
+    const double now = AnimationClockSeconds();
+    // 入场途中隐藏：从当前进度反向接续，内容亮度不回到完整值
+    if (entrance_.active() && entrance_.direction() == EntranceDirection::Enter) {
+        entrance_.Reverse(now, 0);
     } else {
+        entrance_.Start(EntranceDirection::Exit, now, animate, time_scale);
+    }
+    exit_slide_scale_ = time_scale > 0.05f ? time_scale : 1.0f;
+    exit_slide_pending_ = animate;
+    if (!animate) {
         Hide();
         ResetToCompact();
         ApplyGeometry();
+        return;
     }
+    // 内容先淡出，壳体在延迟之后向上收回；帧循环先行启动
+    StartFrames();
 }
 
 void IslandWindow::Expand() {
@@ -122,12 +165,19 @@ void IslandWindow::ResetToCompact() {
     morph_t_ = 1.0f;
     metrics_ = MetricsFor(IslandState::Compact);
     metrics_from_ = metrics_;
-    clipboard_scroll_ = 0.0f;
-    clipboard_target_ = 0.0f;
-    files_scroll_ = 0.0f;
-    files_target_ = 0.0f;
+    for (int i = 0; i < kIslandTabCount; ++i) {
+        scroll_[i] = 0.0f;
+        scroll_target_[i] = 0.0f;
+    }
     scroll_velocity_ = 0.0f;
     tab_transition_active_ = false;
+    shot_open_id_ = 0;
+    shot_opened_at_ = 0.0;
+    if (shot_preview_identity_ != 0) {
+        ForgetImage(shot_preview_identity_);
+        shot_preview_identity_ = 0;
+    }
+    screenshots_.ReleasePreviews();
     hover_.Reset();
     hover_id_ = -1;
     hover_row_ = -1;
@@ -140,6 +190,13 @@ void IslandWindow::ResetToCompact() {
     pending_seek_until_ = 0.0;
     selected_file_.clear();
     copied_id_ = 0;
+    copied_until_ = 0.0;
+    copied_shot_id_ = 0;
+    copied_shot_until_ = 0.0;
+    confirm_remove_id_ = 0;
+    confirm_remove_until_ = 0.0;
+    confirm_shot_id_ = 0;
+    confirm_shot_until_ = 0.0;
     peek_suppressed_ = false;
     cursor_inside_ = false;
     marquee_title_.clear();
@@ -149,7 +206,12 @@ void IslandWindow::ResetToCompact() {
     marquee_overflow_ = false;
     dock_hidden_ = 0.0f;
     dock_hidden_target_ = 0.0f;
+    drag_tab_switched_ = false;
+    drag_previous_tab_ = IslandTab::Media;
+    top_hot_zone_ = false;
+    KillTimer(hwnd(), kFilePollTimer);
     ClearToast();
+    ApplyRoleTokens(false);
 }
 
 void IslandWindow::ApplyGeometry() {
@@ -220,6 +282,8 @@ void IslandWindow::SetState(IslandState next) {
         morphing_ = false;
         ApplyGeometry();
     }
+    // 胶囊与面板的内容密度不同，令牌随形态一起切换；基类负责颜色过渡。
+    ApplyRoleTokens(animate);
     hover_id_ = -1;
     hover_row_ = -1;
     hover_.Set(-1);
@@ -235,12 +299,17 @@ void IslandWindow::SetState(IslandState next) {
         UpdateOutsideWatch(true);
         if (tab_ == IslandTab::Clipboard) {
             clipboard_.RequestThumbnails();
+        } else if (tab_ == IslandTab::Screenshots) {
+            screenshots_.RequestThumbnails();
         } else if (tab_ == IslandTab::Files) {
             RequestFileIcons();
+            PollFileStatus();
         }
     } else {
         UpdateOutsideWatch(false);
         selected_file_.clear();
+        CloseScreenshotPreview();
+        KillTimer(hwnd(), kFilePollTimer);
         ClearToast();
     }
     UpdateTimelineTimer();
@@ -326,11 +395,12 @@ void IslandWindow::RaiseAboveAll() {
 }
 
 bool IslandWindow::CanAutoHide() const {
-    // 任何交互、形变、拖放、反馈都视为活跃：自动隐藏只在完全静止的常驻态发生
+    // 任何交互、形变、拖放、反馈都视为活跃：自动隐藏只在完全静止的常驻态发生；
+    // 入场与退场期间同样禁用，避免入场未完成就被收起
     return visible_ && AnimationsEnabled() && presence() == Presence::Shown &&
-           state_ == IslandState::Compact && !morphing_ && !cursor_inside_ &&
-           !pressed_ && !dragging_scroll_ && !seeking_ && !drop_active_ &&
-           toast_until_ <= 0.0;
+           !entrance_.active() && state_ == IslandState::Compact && !morphing_ &&
+           !cursor_inside_ && !pressed_ && !dragging_scroll_ && !seeking_ &&
+           !drop_active_ && toast_until_ <= 0.0;
 }
 
 void IslandWindow::TickIdleWatch() {
@@ -392,27 +462,37 @@ double IslandWindow::DisplayPosition() const {
     if (pending_seek_seconds_ >= 0.0 && AnimationClockSeconds() < pending_seek_until_) {
         return std::clamp(pending_seek_seconds_, 0.0, std::max(0.0, duration));
     }
-    double position = snapshot->position_seconds;
-    if (DisplayPlaying()) {
-        const double elapsed = static_cast<double>(GetTickCount64() - snapshot->captured_ms) /
-                               1000.0;
-        position += elapsed * snapshot->playback_rate;
-    }
-    return std::clamp(position, 0.0, std::max(0.0, duration));
+    // 投影规则集中在一个纯函数里：界面与单测使用同一套外推与夹取语义
+    return ProjectMediaPosition(*snapshot, DisplayPlaying(), GetTickCount64());
 }
 
 IslandLayout IslandWindow::CurrentLayout() const {
     return ComputeLayout(state_, tab_, metrics_.width, metrics_.height,
                          static_cast<int>(clipboard_.entries().size()),
-                         static_cast<int>(staging_.items().size()));
+                         static_cast<int>(staging_.items().size()),
+                         static_cast<int>(screenshots_.entries().size()));
+}
+
+int IslandWindow::ItemCountFor(IslandTab tab) const {
+    switch (tab) {
+        case IslandTab::Clipboard:
+            return static_cast<int>(clipboard_.entries().size());
+        case IslandTab::Screenshots:
+            return static_cast<int>(screenshots_.entries().size());
+        case IslandTab::Files:
+            return static_cast<int>(staging_.items().size());
+        case IslandTab::Media:
+            break;
+    }
+    return 0;
 }
 
 float* IslandWindow::ScrollValue(IslandTab tab) {
-    return tab == IslandTab::Files ? &files_scroll_ : &clipboard_scroll_;
+    return &scroll_[static_cast<int>(tab)];
 }
 
 float* IslandWindow::ScrollTarget(IslandTab tab) {
-    return tab == IslandTab::Files ? &files_target_ : &clipboard_target_;
+    return &scroll_target_[static_cast<int>(tab)];
 }
 
 float IslandWindow::MaxScrollFor(IslandTab tab) const {
@@ -420,24 +500,58 @@ float IslandWindow::MaxScrollFor(IslandTab tab) const {
     const IslandLayout layout = ComputeLayout(
         IslandState::Expanded, tab, expanded.width, expanded.height,
         static_cast<int>(clipboard_.entries().size()),
-        static_cast<int>(staging_.items().size()));
-    const int count = tab == IslandTab::Files
-                          ? static_cast<int>(staging_.items().size())
-                          : static_cast<int>(clipboard_.entries().size());
-    return MaxScrollOffset(count, layout.row_height, kRowGap, layout.list.height());
+        static_cast<int>(staging_.items().size()),
+        static_cast<int>(screenshots_.entries().size()));
+    return MaxScrollOffset(ItemCountFor(tab), layout.row_height, kRowGap,
+                           layout.list.height());
 }
 
 void IslandWindow::ClampScrolls() {
-    const float max_clipboard = MaxScrollFor(IslandTab::Clipboard);
-    const float max_files = MaxScrollFor(IslandTab::Files);
-    clipboard_scroll_ = std::clamp(clipboard_scroll_, 0.0f, max_clipboard);
-    clipboard_target_ = std::clamp(clipboard_target_, 0.0f, max_clipboard);
-    files_scroll_ = std::clamp(files_scroll_, 0.0f, max_files);
-    files_target_ = std::clamp(files_target_, 0.0f, max_files);
+    for (int i = 0; i < kIslandTabCount; ++i) {
+        const IslandTab tab = static_cast<IslandTab>(i);
+        const float max_scroll = MaxScrollFor(tab);
+        scroll_[i] = std::clamp(scroll_[i], 0.0f, max_scroll);
+        scroll_target_[i] = std::clamp(scroll_target_[i], 0.0f, max_scroll);
+    }
 }
 
 void IslandWindow::StartFeedbackTimer(UINT milliseconds) {
     SetTimer(hwnd(), kFeedbackTimer, milliseconds, nullptr);
+}
+
+void IslandWindow::ArmFeedbackTimer() {
+    const double now = AnimationClockSeconds();
+    double next = 0.0;
+    const auto track = [&next](double deadline) {
+        if (deadline <= 0.0) {
+            return;
+        }
+        next = next > 0.0 ? std::min(next, deadline) : deadline;
+    };
+    if (copied_id_ != 0) {
+        track(copied_until_);
+    }
+    if (pending_seek_seconds_ >= 0.0) {
+        track(pending_seek_until_);
+    }
+    if (optimistic_active_) {
+        track(optimistic_until_);
+    }
+    if (confirm_remove_id_ != 0) {
+        track(confirm_remove_until_);
+    }
+    if (copied_shot_id_ != 0) {
+        track(copied_shot_until_);
+    }
+    if (confirm_shot_id_ != 0) {
+        track(confirm_shot_until_);
+    }
+    if (next > now) {
+        SetTimer(hwnd(), kFeedbackTimer,
+                 static_cast<UINT>(std::max(20.0, (next - now) * 1000.0)), nullptr);
+    } else {
+        KillTimer(hwnd(), kFeedbackTimer);
+    }
 }
 
 void IslandWindow::ShowToast(std::wstring text, bool success) {
@@ -487,16 +601,30 @@ void IslandWindow::HandleTab(IslandTab tab) {
     CancelPress();
     CancelSeek();
     tab_ = tab;
+    CloseScreenshotPreview();
     tab_transition_started_ = AnimationClockSeconds();
     tab_transition_active_ = AnimationsEnabled();
     scroll_velocity_ = 0.0f;
     hover_row_ = -1;
     hover_id_ = -1;
     hover_.Set(-1);
+    // 切页即撤销两套列表尚未确认的删除意图
+    confirm_remove_id_ = 0;
+    confirm_remove_until_ = 0.0;
+    confirm_shot_id_ = 0;
+    confirm_shot_until_ = 0.0;
     if (tab == IslandTab::Clipboard) {
         clipboard_.RequestThumbnails();
+        KillTimer(hwnd(), kFilePollTimer);
+    } else if (tab == IslandTab::Screenshots) {
+        screenshots_.RequestThumbnails();
+        KillTimer(hwnd(), kFilePollTimer);
     } else if (tab == IslandTab::Files) {
         RequestFileIcons();
+        PollFileStatus();
+    } else {
+        // 离开暂存页即停表，不在不可见页上做任何周期探测
+        KillTimer(hwnd(), kFilePollTimer);
     }
     UpdateTimelineTimer();
     Refresh();
@@ -520,6 +648,11 @@ void IslandWindow::ClearInteraction() {
     hover_id_ = -1;
     hover_row_ = -1;
     hover_.Set(-1);
+    // 交互结束即撤销尚未确认的移除意图，任何隐藏或失焦都不会遗留布防状态
+    confirm_remove_id_ = 0;
+    confirm_remove_until_ = 0.0;
+    confirm_shot_id_ = 0;
+    confirm_shot_until_ = 0.0;
     KillTimer(hwnd(), kHoverEnterTimer);
     KillTimer(hwnd(), kHoverLeaveTimer);
     if (captured) {
@@ -529,6 +662,21 @@ void IslandWindow::ClearInteraction() {
 
 bool IslandWindow::OnFrame(float delta_seconds) {
     bool busy = false;
+    // 入场/退场时间线：内容先隐，壳体在延迟之后向上收回；与底部任务栏镜像
+    if (exit_slide_pending_) {
+        const EntrancePhases phases = entrance_.Sample(AnimationClockSeconds());
+        if (phases.shell < 0.999f) {
+            SlideOut(kIslandExitShellSeconds * exit_slide_scale_);
+            exit_slide_pending_ = false;
+        }
+    }
+    if (entrance_.active()) {
+        const EntrancePhases phases = entrance_.Sample(AnimationClockSeconds());
+        if (phases.finished) {
+            entrance_.Stop();
+        }
+        busy = true;
+    }
     if (morphing_) {
         const float unit = motion::ElapsedUnit(
             static_cast<float>(AnimationClockSeconds() - morph_started_), morph_duration_);
@@ -536,8 +684,8 @@ bool IslandWindow::OnFrame(float delta_seconds) {
         const IslandMetrics target = MetricsFor(to_state_);
         metrics_ = InterpolateMetrics(metrics_from_, target, morph_t_);
         ApplyGeometry();
-        busy = unit < 1.0f;
-        if (!busy) {
+        busy = (unit < 1.0f) || busy;
+        if (unit >= 1.0f) {
             morphing_ = false;
             metrics_ = target;
             ApplyGeometry();
@@ -592,7 +740,8 @@ bool IslandWindow::OnFrame(float delta_seconds) {
     }
 
     if (state_ == IslandState::Expanded) {
-        if (!dragging_scroll_ && !seeking_) {
+        if (!dragging_scroll_ && !seeking_ &&
+            !(tab_ == IslandTab::Screenshots && shot_open_id_ != 0)) {
             float* value = ScrollValue(tab_);
             float* target = ScrollTarget(tab_);
             const float max_scroll = MaxScrollFor(tab_);
@@ -697,19 +846,6 @@ void IslandWindow::OnSettingChange() {
     if (!morphing_) {
         ApplyGeometry();
     }
-}
-
-void IslandWindow::OnRevealEnded() {
-    if (!visible_) {
-        CancelPress();
-        CancelSeek();
-        // 隐藏已完成，状态在不可见时静默收敛，下一次展示从干净胶囊开始
-        ResetToCompact();
-        ApplyGeometry();
-        return;
-    }
-    // 入场完成才真正处于静止常驻态：闲置从此刻起算
-    idle_from_ = AnimationClockSeconds();
 }
 
 }  // namespace gw

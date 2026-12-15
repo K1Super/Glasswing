@@ -24,5 +24,9 @@ bool LaunchEntryNow(const LaunchEntry& entry);
 bool LaunchPinnedTarget(const std::wstring& target, const std::wstring& aumid);
 bool OpenPath(const std::wstring& path);
 bool RevealPath(const std::wstring& path);
+// 交互路径专用：立即返回，把外壳动作投递到独立后台线程。
+// 打开与定位互不排队，也不会占用共享的动作队列
+bool OpenPathAsync(std::wstring path);
+bool RevealPathAsync(std::wstring path);
 
 }  // namespace gw

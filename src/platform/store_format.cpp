@@ -5,10 +5,14 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 
 namespace gw::store {
 namespace {
+
+// 每次写入使用独立序号：即使两个线程同时写同一路径也不会共用临时文件
+std::atomic<unsigned long> g_write_serial{0};
 
 bool IsHex(wchar_t value) {
     return (value >= L'0' && value <= L'9') || (value >= L'A' && value <= L'F') ||
@@ -76,9 +80,9 @@ bool WriteLines(const std::wstring& path, const std::vector<std::wstring>& lines
         text += L"\r\n";
     }
     const std::string utf8 = WideToUtf8(text);
-    // 临时文件按进程唯一：不同会话/进程并发保存时不会争抢同一临时文件
-    const std::wstring temp =
-        path + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    // 临时文件按进程 + 写入序号唯一：不同线程或会话并发保存时不会争抢同一临时文件
+    const std::wstring temp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
+                              std::to_wstring(g_write_serial.fetch_add(1)) + L".tmp";
     HANDLE file = CreateFileW(temp.c_str(),
                               GENERIC_WRITE,
                               0,
@@ -109,8 +113,8 @@ bool WriteLines(const std::wstring& path, const std::vector<std::wstring>& lines
     return true;
 }
 
-std::vector<std::wstring> ReadLines(const std::wstring& path) {
-    std::vector<std::wstring> lines;
+ReadResult ReadLines(const std::wstring& path) {
+    ReadResult result;
     HANDLE file = CreateFileW(path.c_str(),
                               GENERIC_READ,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -119,12 +123,23 @@ std::vector<std::wstring> ReadLines(const std::wstring& path) {
                               FILE_ATTRIBUTE_NORMAL,
                               nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        return lines;
+        const DWORD error = GetLastError();
+        result.status = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                            ? ReadStatus::Missing
+                            : ReadStatus::Unreadable;
+        return result;
     }
     LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 64 * 1024 * 1024) {
+    if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > 64 * 1024 * 1024) {
         CloseHandle(file);
-        return lines;
+        result.status = ReadStatus::Malformed;
+        return result;
+    }
+    if (size.QuadPart == 0) {
+        // 空文件没有任何头部行，属于内容损坏而不是首次运行
+        CloseHandle(file);
+        result.status = ReadStatus::Malformed;
+        return result;
     }
     std::string buffer(static_cast<size_t>(size.QuadPart), '\0');
     DWORD read = 0;
@@ -132,7 +147,9 @@ std::vector<std::wstring> ReadLines(const std::wstring& path) {
                              nullptr) != FALSE;
     CloseHandle(file);
     if (!ok) {
-        return lines;
+        // 读取中断属于 I/O 故障：内容可能完好，不得当作损坏备份
+        result.status = ReadStatus::Unreadable;
+        return result;
     }
     buffer.resize(read);
     if (buffer.size() >= 3 && static_cast<unsigned char>(buffer[0]) == 0xEF &&
@@ -152,14 +169,20 @@ std::vector<std::wstring> ReadLines(const std::wstring& path) {
             line.pop_back();
         }
         if (!line.empty()) {
-            lines.push_back(std::move(line));
+            result.lines.push_back(std::move(line));
         }
         if (end == text.size()) {
             break;
         }
         start = end + 1;
     }
-    return lines;
+    if (result.lines.empty()) {
+        // 只有空白字符同样视为内容损坏
+        result.status = ReadStatus::Malformed;
+        return result;
+    }
+    result.status = ReadStatus::Ok;
+    return result;
 }
 
 }  // namespace gw::store

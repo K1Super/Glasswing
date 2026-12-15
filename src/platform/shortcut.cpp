@@ -9,8 +9,13 @@
 #include <shellapi.h>
 #include <wrl/client.h>
 
+#include <objbase.h>
+
 #include <algorithm>
 #include <cwctype>
+#include <memory>
+#include <new>
+#include <thread>
 
 namespace gw {
 namespace {
@@ -83,9 +88,47 @@ bool LaunchWithActivationManager(const std::wstring& aumid) {
         }
     }
     const std::wstring moniker = L"shell:AppsFolder\\" + aumid;
-    const HINSTANCE result = ShellExecuteW(nullptr, L"open", L"explorer.exe", moniker.c_str(),
-                                           nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<INT_PTR>(result) > 32;
+    return OpenPath(moniker);
+}
+
+enum class ShellAction { Open, Reveal };
+
+struct ShellRequest {
+    std::wstring path;
+    ShellAction action{ShellAction::Open};
+};
+
+void RunShellAction(std::unique_ptr<ShellRequest> request) noexcept {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    try {
+        if (request->action == ShellAction::Open) {
+            OpenPath(request->path);
+        } else {
+            RevealPath(request->path);
+        }
+    } catch (...) {
+        Log::Error("外壳动作出现未知异常");
+    }
+    if (SUCCEEDED(com)) {
+        CoUninitialize();
+    }
+}
+
+bool SubmitShellAction(std::wstring path, ShellAction action) {
+    if (path.empty()) {
+        return false;
+    }
+    try {
+        auto request =
+            std::make_unique<ShellRequest>(ShellRequest{std::move(path), action});
+        // 每个交互动作独立成线程：不进入共享串行动作队列，先前的慢动作不会堵住后续点击
+        std::thread([request = std::move(request)]() mutable {
+            RunShellAction(std::move(request));
+        }).detach();
+    } catch (...) {
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -167,22 +210,26 @@ bool LaunchPinnedTarget(const std::wstring& target, const std::wstring& aumid) {
     if (target.empty()) {
         return false;
     }
-    const HINSTANCE result = ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr,
-                                           SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(result) <= 32) {
-        Log::Warn("启动失败: " + WideToUtf8(target));
-        return false;
-    }
-    return true;
+    return OpenPath(target);
 }
 
 bool OpenPath(const std::wstring& path) {
     if (path.empty()) {
         return false;
     }
-    const HINSTANCE result = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr,
-                                           SW_SHOWNORMAL);
-    return reinterpret_cast<INT_PTR>(result) > 32;
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    // ASYNCOK：DDE 会话与目标应用初始化交给外壳，调用方立即返回；
+    // NO_UI：关联缺失时不弹系统错误框，避免后台线程被对话框卡住
+    info.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = L"open";
+    info.lpFile = path.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    if (ShellExecuteExW(&info) == FALSE) {
+        Log::Warn("打开失败: " + WideToUtf8(path));
+        return false;
+    }
+    return true;
 }
 
 bool RevealPath(const std::wstring& path) {
@@ -192,10 +239,27 @@ bool RevealPath(const std::wstring& path) {
     if (IsDirectory(path)) {
         return OpenPath(path);
     }
-    const std::wstring arguments = L"/select,\"" + path + L"\"";
-    const HINSTANCE result = ShellExecuteW(nullptr, L"open", L"explorer.exe",
-                                           arguments.c_str(), nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<INT_PTR>(result) > 32;
+    // 直接拉起 explorer 的 /select 参数：进程创建即返回，不等待 DDE 与目标窗口初始化
+    std::wstring command = L"explorer.exe /select,\"" + path + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+                       &startup, &process) == FALSE) {
+        Log::Warn("定位失败: " + WideToUtf8(path));
+        return false;
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+}
+
+bool OpenPathAsync(std::wstring path) {
+    return SubmitShellAction(std::move(path), ShellAction::Open);
+}
+
+bool RevealPathAsync(std::wstring path) {
+    return SubmitShellAction(std::move(path), ShellAction::Reveal);
 }
 
 }  // namespace gw

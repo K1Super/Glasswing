@@ -53,18 +53,40 @@ void DrawStagingTabIcon(Painter& painter, const D2D1_COLOR_F& color, const RectF
                           kTabIconStroke);
 }
 
+// 截图页签：取景框四角，纯笔画，不引入方形底色或装饰块。
+void DrawScreenshotTabIcon(Painter& painter, const D2D1_COLOR_F& color, const RectF& icon) {
+    const float x = icon.left;
+    const float y = icon.top;
+    constexpr float kArm = 4.0f;
+    painter.DrawLine(x + 2.0f, y + 2.0f + kArm, x + 2.0f, y + 2.0f, color, kTabIconStroke);
+    painter.DrawLine(x + 2.0f, y + 2.0f, x + 2.0f + kArm, y + 2.0f, color, kTabIconStroke);
+    painter.DrawLine(x + 16.0f - kArm, y + 2.0f, x + 16.0f, y + 2.0f, color, kTabIconStroke);
+    painter.DrawLine(x + 16.0f, y + 2.0f, x + 16.0f, y + 2.0f + kArm, color, kTabIconStroke);
+    painter.DrawLine(x + 2.0f, y + 16.0f - kArm, x + 2.0f, y + 16.0f, color, kTabIconStroke);
+    painter.DrawLine(x + 2.0f, y + 16.0f, x + 2.0f + kArm, y + 16.0f, color, kTabIconStroke);
+    painter.DrawLine(x + 16.0f - kArm, y + 16.0f, x + 16.0f, y + 16.0f, color,
+                     kTabIconStroke);
+    painter.DrawLine(x + 16.0f, y + 16.0f - kArm, x + 16.0f, y + 16.0f, color,
+                     kTabIconStroke);
+}
+
 }  // namespace
 
 void IslandWindow::Draw(Painter& painter, float width_dip, float height_dip) {
     // 轮播需求只在本次绘制里由媒体条重新裁决，避免离开胶囊后仍占着帧循环
     marquee_overflow_ = false;
+    // 壳体全程按完整形态绘制：入场时它正从屏幕顶部滑入，透明度只作用于内容
     DrawShell(painter, width_dip, height_dip);
+    const EntrancePhases entrance = entrance_.Sample(AnimationClockSeconds());
+    const RectF content_bounds{metric::kWindowPad, metric::kWindowPad,
+                               std::max(metric::kWindowPad, width_dip - metric::kWindowPad),
+                               std::max(metric::kWindowPad, height_dip - metric::kWindowPad)};
+    const bool layered =
+        entrance.content < 0.999f && painter.PushOpacity(content_bounds, entrance.content);
     // 胶囊与速览共用一套连续布局，几何与内容由同一个 t 驱动，不做两套布局交叉淡入
     if (IsPeekLadder()) {
         DrawPeekMorph(painter, PeekFormT(), 0.0f);
-        return;
-    }
-    if (morphing_ && from_state_ != to_state_) {
+    } else if (morphing_ && from_state_ != to_state_) {
         const float outgoing = ContentOutAlpha(morph_t_);
         const float incoming = ContentInAlpha(morph_t_);
         // 旧内容退场与新内容入场在时间上分离，避免两个完整布局叠画产生重影
@@ -74,9 +96,12 @@ void IslandWindow::Draw(Painter& painter, float width_dip, float height_dip) {
         if (incoming > 0.004f) {
             DrawState(painter, to_state_, incoming, true);
         }
-        return;
+    } else {
+        DrawState(painter, state_, 1.0f, false);
     }
-    DrawState(painter, state_, 1.0f, false);
+    if (layered) {
+        painter.PopOpacity();
+    }
 }
 
 void IslandWindow::DrawState(Painter& painter,
@@ -113,6 +138,10 @@ void IslandWindow::DrawShell(Painter& painter, float width_dip, float height_dip
     // 与任务栏同款的透明玻璃，再压一层极淡中性烟灰：
     // 面板浮在任意应用窗口之上时轮廓与表面都必须成立。
     painter.FillRounded(content, metrics_.radius, island_.surface);
+    if (island_.grain_alpha > 0.0f) {
+        painter.FillGrain(content, metrics_.radius, island_.grain_color,
+                          island_.grain_alpha);
+    }
     painter.DrawRoundedHairline(
         content, metrics_.radius,
         drop_active_ && drop_acceptable_ ? WithAlpha(island_.text_primary, 0.34f)
@@ -120,6 +149,11 @@ void IslandWindow::DrawShell(Painter& painter, float width_dip, float height_dip
     const float inset = std::min(metrics_.radius, content.width() * 0.5f);
     painter.DrawLine(content.left + inset, content.top + 0.5f, content.right - inset,
                      content.top + 0.5f, island_.specular, 1.0f);
+    if (island_.inner_shade.a > 0.0f) {
+        painter.DrawLine(content.left + inset, content.bottom - 0.5f,
+                         content.right - inset, content.bottom - 0.5f,
+                         island_.inner_shade, 1.0f);
+    }
 }
 
 bool IslandWindow::IsPeekLadder() const {
@@ -336,6 +370,12 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
                 break;
         }
         meta = L"最近复制 · " + kind + L" · " + FormatClock(entry.timestamp_ms);
+    } else if (!screenshots_.entries().empty()) {
+        // 截图文件夹来源不会进入剪贴板历史：速览仍需有可见的最近截图
+        const ScreenshotEntry& entry = screenshots_.entries().front();
+        headline = L"截图 " + FormatClock(entry.meta.captured_ms);
+        meta = entry.meta.source == ScreenshotSource::Folder ? L"最近截图 · 截图文件夹"
+                                                             : L"最近截图 · 系统截图";
     } else {
         headline = kAppName;
         meta = L"暂无最近内容";
@@ -367,7 +407,8 @@ void IslandWindow::DrawExpanded(Painter& painter, bool allow_tab_transition) {
     const IslandLayout layout = ComputeLayout(
         IslandState::Expanded, tab_, metrics.width, metrics.height,
         static_cast<int>(clipboard_.entries().size()),
-        static_cast<int>(staging_.items().size()));
+        static_cast<int>(staging_.items().size()),
+        static_cast<int>(screenshots_.entries().size()));
     DrawHeader(painter, layout);
 
     // 切页时新内容从下方 6dip 回落到位。使用整体矩形位移而不是不透明度层，
@@ -386,6 +427,13 @@ void IslandWindow::DrawExpanded(Painter& painter, bool allow_tab_transition) {
         case IslandTab::Media:
             DrawMedia(painter, layout);
             break;
+        case IslandTab::Screenshots:
+            if (shot_open_id_ != 0) {
+                DrawScreenshotPreview(painter, layout);
+            } else {
+                DrawScreenshots(painter, layout);
+            }
+            break;
         case IslandTab::Clipboard:
             DrawClipboard(painter, layout);
             break;
@@ -399,8 +447,8 @@ void IslandWindow::DrawExpanded(Painter& painter, bool allow_tab_transition) {
 }
 
 void IslandWindow::DrawHeader(Painter& painter, const IslandLayout& layout) {
-    // G1 展开态导航：三枚图标页签，媒体页使用品牌徽记，其余两页使用笔画图标。
-    for (int i = 0; i < 3; ++i) {
+    // G1 展开态导航：四枚图标页签，媒体页使用品牌徽记，其余三页使用笔画图标。
+    for (int i = 0; i < kIslandTabCount; ++i) {
         const bool selected = static_cast<int>(tab_) == i;
         const bool pressed = IsPressed(IslandHit{IslandHit::Kind::Tab, i, true});
         const float hover_alpha = hover_.Alpha(1 + i);
@@ -424,10 +472,18 @@ void IslandWindow::DrawHeader(Painter& painter, const IslandLayout& layout) {
                          button.top + (button.height() - kTabIconSize) * 0.5f,
                          button.left + (button.width() + kTabIconSize) * 0.5f,
                          button.top + (button.height() + kTabIconSize) * 0.5f};
-        if (i == static_cast<int>(IslandTab::Clipboard)) {
-            DrawClipboardTabIcon(painter, color, icon);
-        } else {
-            DrawStagingTabIcon(painter, color, icon);
+        switch (static_cast<IslandTab>(i)) {
+            case IslandTab::Screenshots:
+                DrawScreenshotTabIcon(painter, color, icon);
+                break;
+            case IslandTab::Clipboard:
+                DrawClipboardTabIcon(painter, color, icon);
+                break;
+            case IslandTab::Files:
+                DrawStagingTabIcon(painter, color, icon);
+                break;
+            case IslandTab::Media:
+                break;
         }
     }
 

@@ -8,6 +8,7 @@
 #include "ui/core/frame_clock.h"
 #include "ui/core/motion.h"
 #include "ui/core/painter.h"
+#include "ui/taskbar/dock_preview.h"
 
 #include <oleidl.h>
 #include <shellapi.h>
@@ -21,16 +22,49 @@
 namespace gw {
 namespace {
 
+// 前台归属判定：顶层窗口一致，或前台窗口来自该应用已有的任一进程。
+// 应用弹出模态对话框时，前台窗口不在任务栏候选列表里，仍应点亮所属应用。
+bool AppOwnsForeground(const DockApp& app, HWND foreground, DWORD foreground_pid) {
+    if (foreground == nullptr) {
+        return false;
+    }
+    for (const auto& window : app.windows) {
+        if (window.hwnd == foreground) {
+            return true;
+        }
+        if (foreground_pid == 0) {
+            continue;
+        }
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window.hwnd, &pid);
+        if (pid != 0 && pid == foreground_pid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+namespace {
+
 constexpr float kWidthAnimationSeconds = 0.18f;
+// 入场壳体行程：短行程让落位更稳，避免横条大跨度扫过桌面
+constexpr float kDockEnterOffsetDip = 40.0f;
+constexpr float kDockEnterShellSeconds = 0.40f;
+// 退场壳体收回时长基准，关机压缩时按 time_scale 同步缩短
+constexpr float kDockExitShellSeconds = 0.28f;
+// 退场行程必须大于栏高加底部间距，窗口完全离开工作区
+constexpr float kDockExitOffsetDip = 56.0f;
 
 bool SameDockApp(const DockApp& left, const DockApp& right) {
     const uint64_t left_icon = left.icon ? left.icon->id : 0;
     const uint64_t right_icon = right.icon ? right.icon->id : 0;
+    // active 是每帧按前台窗口重算的视图状态，不参与模型去重：
+    // 否则每次快照都会因为激活标志不同而判定为变更，抵消内容级去重
     return left.key == right.key && left.name == right.name && left.target == right.target &&
            left.aumid == right.aumid && left.pinned == right.pinned &&
-           left.running == right.running && left.active == right.active &&
-           left.pinned_index == right.pinned_index && left_icon == right_icon &&
-           left.windows == right.windows;
+           left.running == right.running && left.pinned_index == right.pinned_index &&
+           left_icon == right_icon && left.windows == right.windows;
 }
 
 bool SameModel(const DockModel& left, const DockModel& right) {
@@ -160,16 +194,18 @@ private:
     bool acceptable_{false};
 };
 
-DockWindow::DockWindow(Graphics& graphics, DockHost& host, IconCache& icons, Theme theme,
+DockWindow::DockWindow(Graphics& graphics, DockHost& host, IconCache& icons,
                        ShellEnvironmentCache& environment)
     : CompositedWindow(graphics, kDockClass),
       host_(host),
       icons_(icons),
-      environment_(environment),
-      theme_(theme),
-      palette_(MakePalette(theme)) {}
+      environment_(environment) {
+    palette_ = MakeWindowPalette(theme_tokens());
+}
 
 DockWindow::~DockWindow() {
+    // 预览的驻留定时器挂在任务栏窗口上，必须在窗口销毁前先释放
+    preview_.reset();
     if (drop_registered_ && hwnd() != nullptr) {
         RevokeDragDrop(hwnd());
     }
@@ -189,6 +225,22 @@ bool DockWindow::CreateInstance() {
     // 任务栏不挂载背板模糊：桌面与动态壁纸由合成器逐像素实时透出，
     // 玻璃层本身不铺底色，只由发丝边与顶部受光定义形状。
     SetGlassFrameInset(metric::kWindowPad, metric::kDockRadius);
+    // 预览窗口与缩略图宿主就绪后再建立模型：SetModel 需要把内容同步给预览编排器
+    preview_ = std::make_unique<DockPreview>(graphics_, hwnd(), environment_);
+    if (!preview_->CreateInstance()) {
+        Log::Warn("窗口预览初始化失败，本次以无预览模式运行");
+        preview_.reset();
+    } else {
+        preview_->SetThemeTokens(
+            ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Preview,
+                         SceneSample{}, Tone::Dark),
+            false);
+        preview_->SetActivateHandler([this](HWND window) { OnPreviewActivate(window); });
+        preview_->SetCloseHandler([this](HWND window) { OnPreviewClose(window); });
+        preview_->SetContextHandler(
+            [this](const DockApp& app, POINT point) { OnPreviewContext(app, point); });
+        preview_->SetHiddenHandler([this]() { OnPreviewHidden(); });
+    }
     SetModel(DockModel{});
     drop_target_ = new DockDropTarget(this);
     if (SUCCEEDED(RegisterDragDrop(hwnd(), drop_target_))) {
@@ -199,13 +251,50 @@ bool DockWindow::CreateInstance() {
     return true;
 }
 
-void DockWindow::SetTheme(Theme theme) {
-    theme_ = theme;
-    palette_ = MakePalette(theme);
+void DockWindow::SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& sample,
+                               bool animate) {
+    kind_ = kind;
+    system_tone_ = system_tone;
+    scene_ = sample;
+    const ThemeTokens dock =
+        ResolveTheme(kind_, system_tone_, SurfaceRole::Dock, scene_, preferred_tone_);
+    preferred_tone_ = dock.tone;
+    SetThemeTokens(dock, animate);
+    // 菜单、提示与预览都是同一任务栏的浮层：色调继承已解析的任务栏结果。
     if (menu_ != nullptr) {
-        menu_->SetPalette(palette_);
+        menu_->SetThemeTokens(ResolveTheme(kind_, system_tone_, SurfaceRole::Menu, scene_,
+                                           dock.tone),
+                              animate);
     }
-    Refresh();
+    if (tooltip_ != nullptr) {
+        tooltip_->SetThemeTokens(ResolveTheme(kind_, system_tone_, SurfaceRole::Tooltip,
+                                              scene_, dock.tone),
+                                 animate);
+    }
+    if (preview_ != nullptr) {
+        preview_->SetThemeTokens(ResolveTheme(kind_, system_tone_, SurfaceRole::Preview,
+                                              scene_, dock.tone),
+                                 animate);
+    }
+}
+
+void DockWindow::SetSceneSample(const SceneSample& sample) {
+    SetAppearance(kind_, system_tone_, sample, true);
+}
+
+bool DockWindow::ProbePaused() const {
+    // 预览、菜单或提示打开时会覆盖任务栏外沿环带，暂停采样以保留上一次真实环境。
+    if (preview_ != nullptr && preview_->occupying()) {
+        return true;
+    }
+    if (menu_ != nullptr && menu_->open()) {
+        return true;
+    }
+    return tooltip_ != nullptr && tooltip_->presented();
+}
+
+void DockWindow::OnThemeApplied(const ThemeTokens& tokens) {
+    palette_ = MakeWindowPalette(tokens);
 }
 
 float DockWindow::DpiScale() const {
@@ -237,22 +326,50 @@ void DockWindow::SetModel(DockModel model) {
     if (SameModel(model_, model) && width_current_ > 0.0f) {
         return;
     }
-    const DockLayout next_layout = ComputeDockLayout(model, MaxWidthDip());
+    const DockLayout next_layout = ComputeDockLayout(model, MaxWidthDip(), scroll_offset_);
+    // 模型变化可能同时改变滚动上限：采用布局回写的实际位移
+    scroll_offset_ = next_layout.scroll_offset;
     const float previous_width = width_current_ > 0.0f ? width_current_ : next_layout.width_dip;
+    // 视图状态按稳定键迁移：重排或后台快照重建后，
+    // 运行指示、放大倍率与位移动画不会错位到相邻图标
+    std::vector<std::wstring> old_keys;
+    old_keys.reserve(model_.apps.size());
+    for (const auto& app : model_.apps) {
+        old_keys.push_back(app.key);
+    }
+    const std::vector<float> old_magnify = magnify_;
+    const std::vector<float> old_magnify_velocity = magnify_velocity_;
+    const std::vector<float> old_shifts = shifts_;
     model_ = std::move(model);
     layout_ = next_layout;
-    // 新模型默认不带激活态，必须立即按当前前台窗口补齐，避免运行指示闪回短横线
-    ApplyForegroundActive();
-    indicator_.resize(model_.apps.size(), 0.0f);
-    for (size_t i = 0; i < model_.apps.size() && i < indicator_.size(); ++i) {
-        if (model_.apps[i].running) {
-            indicator_[i] = std::max(indicator_[i], model_.apps[i].active ? 1.0f : 0.0f);
+    const auto remap = [&](std::vector<float>& values, const std::vector<float>& previous,
+                           float fallback) {
+        values.assign(model_.apps.size(), fallback);
+        for (size_t i = 0; i < model_.apps.size(); ++i) {
+            for (size_t j = 0; j < old_keys.size(); ++j) {
+                if (old_keys[j] == model_.apps[i].key) {
+                    values[i] = previous[j];
+                    break;
+                }
+            }
         }
+    };
+    remap(magnify_, old_magnify, 1.0f);
+    remap(magnify_velocity_, old_magnify_velocity, 0.0f);
+    remap(shifts_, old_shifts, 0.0f);
+    std::vector<std::wstring> new_keys;
+    new_keys.reserve(model_.apps.size());
+    for (const auto& app : model_.apps) {
+        new_keys.push_back(app.key);
     }
+    indicators_.Remap(old_keys, new_keys);
+    // 拖拽释放引发的模型更新：把释放瞬间的视觉位置换算成新格位上的位移，
+    // 随后由 UpdateReorderShifts 的松手分支缓动归零，完成落位动画
+    ApplySettleOffsets();
+    // 新模型默认不带激活态，必须立即按当前前台窗口补齐；
+    // 指示线的生长与淡入由帧循环推进，不在模型更新时直接落位
+    ApplyForegroundActive();
 
-    shifts_.resize(model_.apps.size(), 0.0f);
-    magnify_.resize(model_.apps.size(), 1.0f);
-    magnify_velocity_.resize(model_.apps.size(), 0.0f);
     if (pressed_model_ >= static_cast<int>(model_.apps.size())) {
         pressed_model_ = -1;
         pressed_ = false;
@@ -285,16 +402,28 @@ void DockWindow::SetModel(DockModel model) {
         hover_key_.clear();
         hover_.Set(-1);
         HideTooltip();
+        if (preview_ != nullptr) {
+            preview_->OnHoverChanged(nullptr);
+        }
     }
-    if (launch_model_ >= 0 && launch_model_ < static_cast<int>(model_.apps.size()) &&
-        model_.apps[static_cast<size_t>(launch_model_)].running) {
-        launch_animating_ = false;
+    if (launch_model_ >= 0) {
+        // 启动跳动按稳定键重新解析：模型重建后动画继续跟随被点击的应用
+        const int index = FindModelIndexByKey(launch_key_);
+        const DockApp* launched = index >= 0 ? AppAt(index) : nullptr;
+        if (launched == nullptr || launched->running) {
+            launch_animating_ = false;
+            launch_model_ = -1;
+            launch_key_.clear();
+        } else {
+            launch_model_ = index;
+        }
     }
 
     width_from_ = previous_width;
     width_target_ = layout_.width_dip;
     width_started_ = AnimationClockSeconds();
-    width_animating_ = shown_ && AnimationsEnabled() &&
+    // 入场期间窗口正在滑入：宽度直接落位，避免宽度动画与壳体位移叠加抖动
+    width_animating_ = shown_ && !entrance_.active() && AnimationsEnabled() &&
                        std::abs(width_target_ - previous_width) > 0.5f;
     if (!width_animating_) {
         width_current_ = width_target_;
@@ -305,6 +434,8 @@ void DockWindow::SetModel(DockModel model) {
     if (shown_ && (width_animating_ || std::abs(width_target_ - previous_width) > 0.5f)) {
         ApplyWindowBounds();
     }
+    // 预览的卡片身份以窗口句柄为准：模型刷新只做增量同步，不重播入场
+    NotifyPreviewModel();
     RefreshHoverFromCursor();
     Refresh();
     StartFrames();
@@ -312,7 +443,8 @@ void DockWindow::SetModel(DockModel model) {
 
 void DockWindow::Reposition() {
     // 布局与可用宽度相关：DPI/工作区变化后必须按新上限重算，而不是沿用旧宽度
-    layout_ = ComputeDockLayout(model_, MaxWidthDip());
+    layout_ = ComputeDockLayout(model_, MaxWidthDip(), scroll_offset_);
+    scroll_offset_ = layout_.scroll_offset;
     width_animating_ = false;
     width_target_ = layout_.width_dip;
     width_current_ = width_target_;
@@ -368,10 +500,22 @@ void DockWindow::ArmTooltipTimer() {
     if (menu_ != nullptr && menu_->open()) {
         return;
     }
+    if (preview_ != nullptr && preview_->occupying()) {
+        return;
+    }
     if (hover_model_ < 0) {
         return;
     }
     if (tooltip_ != nullptr && tooltip_->presented()) {
+        return;
+    }
+    // 触摸抬起后光标可能已不在任务栏上，布防前以真实光标位置复核，
+    // 避免松手 420ms 后在指针所在处凭空弹出提示或预览。
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    RECT window{};
+    GetWindowRect(hwnd(), &window);
+    if (PtInRect(&window, cursor) == FALSE) {
         return;
     }
     SetTimer(hwnd(), kHoverTimer, 420, nullptr);
@@ -397,33 +541,20 @@ void DockWindow::SendToDesktopLayer() {
 
 void DockWindow::ApplyForegroundActive() {
     const HWND foreground = GetForegroundWindow();
+    const DWORD foreground_pid =
+        foreground != nullptr ? GetWindowThreadProcessId(foreground, nullptr) : 0;
     for (auto& app : model_.apps) {
-        bool active = false;
-        if (foreground != nullptr) {
-            for (const auto& window : app.windows) {
-                if (window.hwnd == foreground) {
-                    active = true;
-                    break;
-                }
-            }
-        }
-        app.active = active;
+        app.active = AppOwnsForeground(app, foreground, foreground_pid);
     }
 }
 
 void DockWindow::RefreshActiveFromForeground() {
     const HWND foreground = GetForegroundWindow();
+    const DWORD foreground_pid =
+        foreground != nullptr ? GetWindowThreadProcessId(foreground, nullptr) : 0;
     bool changed = false;
     for (auto& app : model_.apps) {
-        bool active = false;
-        if (foreground != nullptr) {
-            for (const auto& window : app.windows) {
-                if (window.hwnd == foreground) {
-                    active = true;
-                    break;
-                }
-            }
-        }
+        const bool active = AppOwnsForeground(app, foreground, foreground_pid);
         if (active != app.active) {
             app.active = active;
             changed = true;
@@ -435,6 +566,27 @@ void DockWindow::RefreshActiveFromForeground() {
     }
 }
 
+void DockWindow::OnForegroundChanged() {
+    // 前台变化由系统事件直接送达：不再依赖 250ms 轮询，
+    // 模态对话框等子窗口也能通过进程归属维持整组的激活指示
+    RefreshActiveFromForeground();
+    if (preview_ != nullptr) {
+        preview_->OnForegroundChanged();
+    }
+}
+
+EntranceSpec DockWindow::DockEntranceSpec() {
+    EntranceSpec spec;
+    spec.shell_ms = kDockEnterShellSeconds * 1000.0f;
+    spec.content_delay_ms = 120.0f;
+    spec.content_ms = 240.0f;
+    spec.content_exit_ms = 130.0f;
+    spec.item_stagger_ms = 20.0f;
+    spec.item_stagger_max = 10;
+    spec.shell_delay_ms = 40.0f;
+    return spec;
+}
+
 void DockWindow::ShowAnimated() {
     if (shown_) {
         return;
@@ -444,38 +596,66 @@ void DockWindow::ShowAnimated() {
         SetModel(DockModel{});
     }
     Reposition();
-    if (AnimationsEnabled()) {
-        const float scale = DpiScale();
-        SlideIn(static_cast<int>(std::lround(72.0f * scale)));
+    const bool animate = AnimationsEnabled();
+    const double now = AnimationClockSeconds();
+    // 退场途中重新显示：从当前进度反向接续，不回跳起点
+    if (entrance_.active() && entrance_.direction() == EntranceDirection::Exit) {
+        entrance_.Reverse(now, static_cast<int>(model_.apps.size()));
     } else {
+        entrance_.Start(EntranceDirection::Enter, now, animate);
+    }
+    exit_slide_pending_ = false;
+    entrance_pulse_done_ = false;
+    if (animate) {
+        const float scale = DpiScale();
+        SlideIn(static_cast<int>(std::lround(kDockEnterOffsetDip * scale)),
+                kDockEnterShellSeconds);
+        MarkShown();
+    } else {
+        // 禁用动画时直接收敛，不留下反向接续的中间透明度
+        entrance_.Stop();
         Show(SW_SHOWNOACTIVATE);
     }
     // ShowWindow 可能把窗口提到普通栈顶部，显示后重新压回桌面层
     SendToDesktopLayer();
+    // 前台归属由系统事件驱动更新，这里只需补齐当前状态
     RefreshActiveFromForeground();
-    // 原生任务栏的前台归属需要持续跟随，250ms 轮询只做 HWND 比较，开销极低
-    SetTimer(hwnd(), kActiveTimer, 250, nullptr);
 }
 
-void DockWindow::HideAnimated() {
+void DockWindow::HideAnimated(float time_scale) {
     if (!shown_) {
         return;
     }
     shown_ = false;
     width_animating_ = false;
     width_current_ = width_target_;
-    KillTimer(hwnd(), kActiveTimer);
     logo_motion_.Reset();
+    DismissPreview(true);
     CancelInteraction();
     HideTooltip();
     if (menu_ != nullptr && menu_->open()) {
         menu_->Close();
     }
-    if (AnimationsEnabled()) {
-        SlideOut();
+    const bool animate = AnimationsEnabled();
+    const double now = AnimationClockSeconds();
+    // 入场途中退场：从当前壳体进度与内容亮度反向接续，不回到完整形态重播
+    if (entrance_.active() && entrance_.direction() == EntranceDirection::Enter) {
+        entrance_.Reverse(now, static_cast<int>(model_.apps.size()));
     } else {
-        Hide();
+        entrance_.Start(EntranceDirection::Exit, now, animate, time_scale);
     }
+    entrance_pulse_done_ = true;
+    exit_slide_scale_ = time_scale > 0.05f ? time_scale : 1.0f;
+    exit_slide_pending_ = animate;
+    exit_frame_count_ = 0;
+    exit_max_delta_ms_ = 0.0f;
+    exit_last_frame_ = 0.0;
+    if (!animate) {
+        Hide();
+        return;
+    }
+    // 壳体收回由时间线在内容先隐之后触发，帧循环先行启动
+    StartFrames();
 }
 
 void DockWindow::ExternalDragEnter(std::vector<std::wstring> paths) {
@@ -484,6 +664,7 @@ void DockWindow::ExternalDragEnter(std::vector<std::wstring> paths) {
     external_acceptable_ = false;
     external_insert_ = 0;
     HideTooltip();
+    DismissPreview(true);
     if (menu_ != nullptr && menu_->open()) {
         menu_->Close();
     }
@@ -537,6 +718,9 @@ void DockWindow::ShowTooltipForHover() {
         (menu_ != nullptr && menu_->open()) || tooltip_ == nullptr) {
         return;
     }
+    if (preview_ != nullptr && preview_->occupying()) {
+        return;
+    }
     if (hover_model_ < 0) {
         return;
     }
@@ -588,13 +772,14 @@ RECT DockWindow::IconScreenRect(const DockCell& cell) const {
     return rect;
 }
 
-void DockWindow::OpenMenuFor(int model_index, POINT screen_point) {
-    const DockApp* app = AppAt(model_index);
-    if (app == nullptr || menu_ == nullptr) {
+void DockWindow::OpenMenuForApp(const DockApp& app, POINT screen_point) {
+    if (menu_ == nullptr) {
         return;
     }
+    // 菜单与预览同为置顶浮层：先撤下预览，避免菜单展开时仍有一层缩略图悬在下方
+    DismissPreview(true);
     HideTooltip();
-    DockApp target = *app;
+    DockApp target = app;
     std::vector<HWND> windows;
     std::vector<MenuItem> items;
     MenuItem header;
@@ -603,13 +788,21 @@ void DockWindow::OpenMenuFor(int model_index, POINT screen_point) {
     items.push_back(header);
 
     if (target.running && target.windows.size() > 1) {
-        const size_t count = std::min<size_t>(target.windows.size(), 4);
+        // 完整窗口列表：窗口过多时显式标注被省略的数量，不再静默截断为 4 个
+        constexpr size_t kMaxMenuWindows = 20;
+        const size_t count = std::min(target.windows.size(), kMaxMenuWindows);
         for (size_t i = 0; i < count; ++i) {
             MenuItem entry;
             entry.label = L"切换到「" + target.windows[i].title + L"」";
             entry.command = 100 + static_cast<int>(i);
             items.push_back(entry);
             windows.push_back(target.windows[i].hwnd);
+        }
+        if (target.windows.size() > count) {
+            MenuItem more;
+            more.kind = MenuItem::Kind::Header;
+            more.label = L"还有 " + std::to_wstring(target.windows.size() - count) + L" 个窗口";
+            items.push_back(more);
         }
         MenuItem separator;
         separator.kind = MenuItem::Kind::Separator;
@@ -620,6 +813,13 @@ void DockWindow::OpenMenuFor(int model_index, POINT screen_point) {
     pin.label = target.pinned ? L"从任务栏移除" : L"固定到任务栏";
     pin.command = 2;
     items.push_back(pin);
+
+    if (!target.target.empty() || !target.aumid.empty()) {
+        MenuItem create;
+        create.label = L"新建窗口";
+        create.command = 5;
+        items.push_back(create);
+    }
 
     if (!target.target.empty()) {
         MenuItem reveal;
@@ -648,6 +848,9 @@ void DockWindow::OpenMenuFor(int model_index, POINT screen_point) {
             }
         } else if (command == 3) {
             host_.DockReveal(target.target);
+        } else if (command == 5) {
+            // 新建窗口即再次启动该应用：单实例应用会自己开新窗口
+            host_.DockLaunch(target);
         } else if (command == 4) {
             host_.DockCloseWindows(target.windows);
         } else if (command >= 100 && command < 100 + static_cast<int>(windows.size())) {
@@ -657,23 +860,66 @@ void DockWindow::OpenMenuFor(int model_index, POINT screen_point) {
 }
 
 void DockWindow::OnTimer(UINT timer_id) {
-    if (timer_id == kActiveTimer) {
-        RefreshActiveFromForeground();
-        return;
-    }
     if (timer_id == kHoverTimer) {
         KillTimer(hwnd(), kHoverTimer);
         tooltip_armed_ = false;
-        ShowTooltipForHover();
+        ShowHoverContent();
+        return;
+    }
+    if (preview_ != nullptr && preview_->OnTimer(timer_id)) {
+        return;
     }
 }
 
 bool DockWindow::OnFrame(float delta_seconds) {
     bool busy = false;
+    // 入场/退场时间线与壳体滑动共用同一时钟：内容先隐后才触发壳体收回
+    if (exit_slide_pending_) {
+        const EntrancePhases phases = entrance_.Sample(AnimationClockSeconds());
+        if (phases.shell < 0.999f) {
+            const float scale = DpiScale();
+            SlideOut(kDockExitShellSeconds * exit_slide_scale_,
+                     static_cast<int>(std::lround(kDockExitOffsetDip * scale)));
+            exit_slide_pending_ = false;
+        }
+    }
+    if (entrance_.active()) {
+        const EntrancePhases phases = entrance_.Sample(AnimationClockSeconds());
+        // 退场帧统计：帧间隔是判断「掉帧」与「节奏」的唯一可靠依据
+        if (entrance_.direction() == EntranceDirection::Exit) {
+            const double now = AnimationClockSeconds();
+            if (exit_last_frame_ > 0.0) {
+                const float delta_ms = static_cast<float>((now - exit_last_frame_) * 1000.0);
+                exit_max_delta_ms_ = std::max(exit_max_delta_ms_, delta_ms);
+                ++exit_frame_count_;
+            }
+            exit_last_frame_ = now;
+        }
+        if (!entrance_pulse_done_ && entrance_.direction() == EntranceDirection::Enter &&
+            phases.elapsed_seconds >= 0.24f) {
+            // 徽记随内容落位轻振一次：与点击脉冲同源，振幅收敛
+            entrance_pulse_done_ = true;
+            logo_motion_.Pulse(AnimationClockSeconds(), kLogoClickPulse * 0.7f);
+        }
+        if (phases.finished) {
+            if (entrance_.direction() == EntranceDirection::Exit && exit_frame_count_ > 0) {
+                Log::Info("任务栏退场帧统计 frames=" + std::to_string(exit_frame_count_) +
+                          " max_delta_ms=" +
+                          std::to_string(static_cast<int>(std::lround(exit_max_delta_ms_))));
+            }
+            entrance_.Stop();
+            exit_frame_count_ = 0;
+            exit_max_delta_ms_ = 0.0f;
+            exit_last_frame_ = 0.0;
+        }
+        busy = true;
+    }
     if (launch_animating_) {
         const double elapsed = AnimationClockSeconds() - launch_started_;
         if (elapsed >= 0.45) {
             launch_animating_ = false;
+            launch_model_ = -1;
+            launch_key_.clear();
         } else {
             busy = true;
         }
@@ -729,7 +975,17 @@ bool DockWindow::UpdateMagnify(float delta_seconds) {
         return false;
     }
     const float dt = std::clamp(delta_seconds, 0.0f, 1.0f / 30.0f);
-    const bool active = cursor_inside_ && !dragging_ && !external_drag_;
+    // 指针进入预览面板后，锚定图标保持抬起：以该格中心作为虚拟指针位置，
+    // 其余图标按距离正常回落，任务栏与预览之间的归属关系不会断开。
+    const bool holding = preview_ != nullptr && preview_->holding(hover_key_);
+    const bool active = (cursor_inside_ || holding) && !dragging_ && !external_drag_;
+    float pointer_x = cursor_x_;
+    if (!cursor_inside_) {
+        const DockCell* anchor_cell = CellForModel(hover_model_);
+        if (anchor_cell != nullptr) {
+            pointer_x = (anchor_cell->cell.left + anchor_cell->cell.right) * 0.5f;
+        }
+    }
     // 邻域高斯衰减：只让光标下的图标明显放大，紧邻图标仅有约 4% 的跟随，
     // 再远一格几乎不受影响，避免整排被一起撑起来。
     constexpr float kAmplitude = 0.26f;
@@ -742,7 +998,7 @@ bool DockWindow::UpdateMagnify(float delta_seconds) {
         float target = 1.0f;
         if (active) {
             const RectF& cell = layout_.cells[i].cell;
-            const float dx = cursor_x_ - (cell.left + cell.right) * 0.5f;
+            const float dx = pointer_x - (cell.left + cell.right) * 0.5f;
             target = 1.0f + kAmplitude * std::exp(-(dx * dx) / (2.0f * kSigma * kSigma));
         }
         float& value = magnify_[i];
@@ -762,25 +1018,16 @@ bool DockWindow::UpdateMagnify(float delta_seconds) {
 }
 
 bool DockWindow::UpdateIndicators(float delta_seconds) {
-    if (indicator_.size() != model_.apps.size()) {
-        indicator_.assign(model_.apps.size(), 0.0f);
+    indicator_targets_.clear();
+    indicator_targets_.reserve(model_.apps.size());
+    for (size_t i = 0; i < model_.apps.size(); ++i) {
+        DockIndicator::Target target;
+        target.running = model_.apps[i].running;
+        target.active = model_.apps[i].active;
+        target.hover = hover_.Alpha(static_cast<int>(i) + 1);
+        indicator_targets_.push_back(target);
     }
-    bool busy = false;
-    for (size_t i = 0; i < indicator_.size(); ++i) {
-        const DockApp& app = model_.apps[i];
-        // 只运行未激活时保持短横线；前台激活或悬停时过渡到完整横线。
-        float target = 0.0f;
-        if (app.running) {
-            const float hover = hover_.Alpha(static_cast<int>(i) + 1);
-            target = std::max(app.active ? 1.0f : 0.0f, hover);
-        }
-        const float next = motion::Approach(indicator_[i], target, delta_seconds, 0.05f);
-        if (std::abs(next - indicator_[i]) > 0.0005f) {
-            busy = true;
-        }
-        indicator_[i] = std::abs(next - target) < 0.002f ? target : next;
-    }
-    return busy;
+    return indicators_.Step(indicator_targets_, delta_seconds, AnimationsEnabled());
 }
 
 bool DockWindow::UpdateReorderShifts(float delta_seconds) {
@@ -833,16 +1080,19 @@ bool DockWindow::UpdateReorderShifts(float delta_seconds) {
 void DockWindow::OnDpiChanged(unsigned) {
     environment_.Invalidate();
     Reposition();
+    ReanchorPreview();
 }
 
 void DockWindow::OnDisplayChange() {
     environment_.Invalidate();
     Reposition();
+    ReanchorPreview();
 }
 
 void DockWindow::OnSettingChange() {
     environment_.Invalidate();
     Reposition();
+    ReanchorPreview();
 }
 
 }  // namespace gw

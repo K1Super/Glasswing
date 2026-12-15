@@ -1,19 +1,32 @@
 #include "platform/icon_cache.h"
 #include "platform/app_identity.h"
+#include "platform/backdrop_stats.h"
+#include "platform/catalog_events.h"
+#include "platform/clipboard_index.h"
+#include "platform/media_timeline.h"
+#include "platform/persistence.h"
 #include "platform/pinned_store.h"
+#include "platform/preferences.h"
+#include "platform/screenshot_index.h"
 #include "platform/staging_store.h"
 #include "platform/store_format.h"
 #include "platform/window_catalog.h"
 #include "ui/core/geometry.h"
+#include "ui/core/contrast.h"
+#include "ui/core/entrance_timeline.h"
 #include "ui/core/logo_motion.h"
 #include "ui/core/motion.h"
 #include "ui/core/theme.h"
+#include "ui/core/theme_transition.h"
 #include "ui/island/island_layout.h"
+#include "ui/taskbar/dock_indicator.h"
 #include "ui/taskbar/dock_layout.h"
 #include "ui/taskbar/dock_model.h"
+#include "ui/taskbar/preview_layout.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -56,7 +69,31 @@ void TestStoreFormat(const std::filesystem::path& root) {
     const std::vector<std::wstring> lines = {L"one", L"two\tthree", L"雨"};
     Check(gw::store::WriteLines(path, lines), "行式存储写入成功");
     const auto read = gw::store::ReadLines(path);
-    Check(read == lines, "行式存储读取一致");
+    Check(read.status == gw::store::ReadStatus::Ok && read.lines == lines,
+          "行式存储读取一致");
+    const auto missing = gw::store::ReadLines((root / L"absent.txt").wstring());
+    Check(missing.status == gw::store::ReadStatus::Missing, "缺失文件区分为首次运行");
+    const std::wstring empty_path = (root / L"empty.txt").wstring();
+    {
+        HANDLE empty = CreateFileW(empty_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(empty != INVALID_HANDLE_VALUE, "空文件创建成功");
+        if (empty != INVALID_HANDLE_VALUE) {
+            CloseHandle(empty);
+        }
+    }
+    const auto empty = gw::store::ReadLines(empty_path);
+    Check(empty.status == gw::store::ReadStatus::Malformed, "空文件判定为格式损坏");
+    const std::wstring locked_path = (root / L"locked.txt").wstring();
+    Check(gw::store::WriteLines(locked_path, {L"line"}), "锁定用例准备成功");
+    HANDLE exclusive = CreateFileW(locked_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(exclusive != INVALID_HANDLE_VALUE, "独占句柄打开成功");
+    const auto locked = gw::store::ReadLines(locked_path);
+    Check(locked.status == gw::store::ReadStatus::Unreadable, "被占用文件区分读取失败");
+    if (exclusive != INVALID_HANDLE_VALUE) {
+        CloseHandle(exclusive);
+    }
 }
 
 void TestPinnedStore(const std::filesystem::path& root) {
@@ -78,7 +115,7 @@ void TestPinnedStore(const std::filesystem::path& root) {
     Check(store.Save(), "固定项保存成功");
 
     gw::PinnedStore loaded;
-    Check(loaded.Load(path), "固定项加载成功");
+    Check(loaded.Load(path) == gw::store::ReadStatus::Ok, "固定项加载成功");
     Check(loaded.items() == store.items(), "固定项往返一致");
     Check(loaded.Remove(second.key), "移除固定项");
     Check(loaded.Insert(second, 0), "按位置插入固定项");
@@ -104,9 +141,15 @@ void TestAppIdentity() {
     Check(gw::SameAppIdentity(L"Chat.App", L"D:\\Software\\Chat\\Chat.exe", L"CHAT.APP",
                               L"D:\\Other\\Chat.exe"),
           "AUMID 相同即为同一应用");
-    Check(!gw::SameAppIdentity(L"Chat.App", L"D:\\Software\\Chat\\Chat.exe", L"Mail.App",
-                               L"D:\\Software\\Chat\\Chat.exe"),
-          "不同 AUMID 不按宿主 exe 合并");
+    Check(gw::SameAppIdentity(L"Valve.Steam.Client", L"D:\\Steam\\steam.exe", L"Steam",
+                              L"D:\\Steam\\steam.exe"),
+          "同一可执行文件不因 AUMID 不同而拆成两条");
+    Check(!gw::SameAppIdentity(L"App.One",
+                               L"C:\\Windows\\System32\\ApplicationFrameHost.exe", L"App.Two",
+                               L"C:\\Windows\\System32\\ApplicationFrameHost.exe"),
+          "宿主进程承载的打包应用按 AUMID 区分");
+    Check(gw::IsSharedHostExecutable(L"C:\\Windows\\System32\\WWAHost.exe"),
+          "多应用宿主进程识别");
     Check(gw::SameAppIdentity(L"", L"D:\\Software\\Chat\\Chat.exe", L"Chat.App",
                               L"D:\\Software\\Chat\\Chat.exe"),
           "一侧缺 AUMID 时按可执行文件身份合并");
@@ -123,10 +166,157 @@ void TestStagingStore(const std::filesystem::path& root) {
     Check(store.Add(L"D:\\图片\\雨.png"), "新增中文路径");
     Check(store.Save(), "暂存保存成功");
     gw::StagingStore loaded;
-    Check(loaded.Load(path), "暂存加载成功");
+    Check(loaded.Load(path) == gw::store::ReadStatus::Ok, "暂存加载成功");
     Check(loaded.items() == store.items(), "暂存往返一致");
     Check(loaded.Remove(L"D:\\图片\\雨.png"), "移除暂存文件");
     Check(loaded.items().size() == 1, "移除后数量正确");
+}
+
+void TestScreenshotIndex() {
+    gw::ScreenshotMeta meta;
+    meta.id = 7;
+    meta.captured_ms = 1700000000000ull;
+    meta.pixel_hash = 0x1122334455667788ull;
+    meta.width = 2560;
+    meta.height = 1440;
+    meta.source = gw::ScreenshotSource::Folder;
+    meta.file_name = L"shot_1122334455667788.png";
+
+    const auto lines = gw::SerializeScreenshotIndex({meta});
+    Check(lines.size() == 2 && lines.front() == gw::kScreenshotIndexHeader,
+          "截图索引写入头与单条记录");
+    gw::ScreenshotMeta parsed;
+    Check(gw::ParseScreenshotIndexLine(lines[1], &parsed), "截图索引行可解析");
+    Check(parsed.id == meta.id && parsed.pixel_hash == meta.pixel_hash &&
+              parsed.width == meta.width && parsed.height == meta.height &&
+              parsed.source == gw::ScreenshotSource::Folder &&
+              parsed.file_name == meta.file_name,
+          "截图索引往返一致");
+
+    Check(!gw::ParseScreenshotIndexLine(L"shot\t0\t1\t2\t3\t4\tclipboard\tx.png", &parsed),
+          "零 id 行被拒绝");
+    Check(!gw::ParseScreenshotIndexLine(L"shot\t1\t2\t3\t4\t5\tclipboard\t..\\x.png",
+                                        &parsed),
+          "带目录成分的文件名被拒绝");
+    Check(!gw::ParseScreenshotIndexLine(L"entry\t1\t2\t3\t4\t5\tclipboard\tx.png", &parsed),
+          "非截图记录被拒绝");
+
+    Check(gw::IsScreenshotProducerName(L"SnippingTool.exe"), "截图工具进程识别：Snipping Tool");
+    Check(gw::IsScreenshotProducerName(L"ScreenSketch.EXE"), "截图工具进程识别不区分大小写");
+    Check(!gw::IsScreenshotProducerName(L"chrome.exe"), "普通图片复制进程不视为截图");
+    Check(gw::IsScreenshotProducerName(L"ms-screenclip.exe"),
+          "Windows 11 截图覆盖层进程被识别");
+    // 系统截图由剪贴板服务窗口写入：进程名是 svchost，只有窗口类能区分
+    Check(gw::IsScreenshotClipboardSource(L"svchost.exe", L"CLIPBRDWNDCLASS", false),
+          "剪贴板服务写入的图片视为系统截图");
+    Check(gw::IsScreenshotClipboardSource(L"", L"clipbrdwndclass", false),
+          "无进程名但来自剪贴板服务仍视为系统截图");
+    Check(gw::IsScreenshotClipboardSource(L"explorer.exe", L"", true),
+          "explorer 整屏尺寸视为系统截图");
+    Check(!gw::IsScreenshotClipboardSource(L"explorer.exe", L"", false),
+          "explorer 非整屏不视为系统截图");
+    Check(!gw::IsScreenshotClipboardSource(L"chrome.exe", L"Chrome_WidgetWin_1", true),
+          "普通应用复制图片不入截图库");
+    Check(!gw::IsScreenshotClipboardSource(L"svchost.exe", L"Shell_TrayWnd", false),
+          "非剪贴板服务窗口不误收");
+    Check(gw::IsScreenshotImageFile(L"Screenshot (1).PNG"), "截图目录候选文件识别");
+    Check(!gw::IsScreenshotImageFile(L"notes.txt"), "非位图扩展名被拒绝");
+
+    std::uint64_t hash = 0;
+    Check(gw::ParseHashFromFileName(L"shot_1122334455667788.png", &hash) &&
+              hash == 0x1122334455667788ull,
+          "截图文件名可解析出内容哈希");
+    Check(!gw::ParseHashFromFileName(L"shot_11223344556677.png", &hash),
+          "长度不足的文件名被拒绝");
+    Check(!gw::ParseHashFromFileName(L"shot_1122334455667788.jpg", &hash),
+          "非 PNG 文件名被拒绝");
+    Check(!gw::ParseHashFromFileName(L"../shot_1122334455667788.png", &hash),
+          "带目录成分的文件名被拒绝");
+}
+
+void TestClipboardIndex() {
+    gw::ClipIndexEntry entry;
+    entry.id = 11;
+    entry.kind = gw::ClipKind::Files;
+    entry.timestamp_ms = 1700000000123ull;
+    entry.content_hash = 0xABCDEF0123456789ull;
+    entry.payload_path = L"C:\\data\\payload-11.bin";
+    // 制表符与换行都必须经由转义往返，不能破坏行式结构
+    entry.preview = L"第一行\t第二行\n第三行";
+    entry.files = {L"C:\\a.txt", L"D:\\带 空格\\b.txt"};
+
+    const auto lines = gw::SerializeClipboardIndex({entry});
+    Check(lines.size() == 2 && lines.front() == gw::kClipboardIndexHeader,
+          "剪贴板索引写入头与单条记录");
+    gw::ClipIndexEntry parsed;
+    Check(gw::ParseClipboardIndexLine(lines[1], &parsed), "剪贴板索引行可解析");
+    Check(parsed.id == entry.id && parsed.kind == gw::ClipKind::Files &&
+              parsed.timestamp_ms == entry.timestamp_ms &&
+              parsed.content_hash == entry.content_hash &&
+              parsed.preview == entry.preview && parsed.files == entry.files &&
+              parsed.payload_path == entry.payload_path,
+          "剪贴板索引往返一致");
+
+    Check(!gw::ParseClipboardIndexLine(L"entry\t0\ttext\t1\t2\t\t\t", &parsed),
+          "零 id 的剪贴板行被拒绝");
+    Check(!gw::ParseClipboardIndexLine(L"entry\t1\ttext\t1\t2\t\t", &parsed),
+          "字段数不足的剪贴板行被拒绝");
+    Check(!gw::ParseClipboardIndexLine(L"note\t1\ttext\t1\t2\t\t\t", &parsed),
+          "非剪贴板记录被拒绝");
+    Check(!gw::ParseClipboardIndexLine(L"entry\tx\ttext\t1\t2\t\t\t", &parsed),
+          "非数字 id 的剪贴板行被拒绝");
+    Check(gw::ClipKindFromText(L"image") == gw::ClipKind::Image &&
+              gw::ClipKindFromText(L"files") == gw::ClipKind::Files &&
+              gw::ClipKindFromText(L"unknown") == gw::ClipKind::Text,
+          "剪贴板类型标记解析稳定");
+}
+
+void TestPersistence(const std::filesystem::path& root) {
+    const std::wstring path = (root / L"persist.txt").wstring();
+    {
+        gw::Persistence persistence;
+        persistence.Queue(path, {L"glasswing.test/1", L"first"});
+        // 同一路径的后提交覆盖先提交：落盘只保留最后一份快照
+        persistence.Queue(path, {L"glasswing.test/1", L"second"});
+        persistence.Flush();
+    }
+    const auto read = gw::store::ReadLines(path);
+    Check(read.status == gw::store::ReadStatus::Ok && read.lines.size() == 2 &&
+              read.lines[1] == L"second",
+          "持久化只落盘最后一份快照");
+
+    {
+        gw::Persistence persistence;
+        persistence.Queue(path, {L"glasswing.test/1", L"third"});
+    }
+    const auto destroyed = gw::store::ReadLines(path);
+    Check(destroyed.status == gw::store::ReadStatus::Ok && destroyed.lines.size() == 2 &&
+              destroyed.lines[1] == L"third",
+          "析构收尾会写完剩余快照");
+}
+
+void TestMediaTimeline() {
+    gw::MediaSnapshot snapshot;
+    snapshot.available = true;
+    snapshot.duration_seconds = 200.0;
+    snapshot.position_seconds = 10.0;
+    snapshot.playback_rate = 1.0;
+    snapshot.captured_ms = 1000;
+    CheckNear(static_cast<float>(gw::ProjectMediaPosition(snapshot, false, 9000)),
+              10.0f, 0.001f, "暂停时进度冻结在快照值");
+    CheckNear(static_cast<float>(gw::ProjectMediaPosition(snapshot, true, 5000)),
+              14.0f, 0.001f, "播放时按捕获时刻外推进度");
+    snapshot.playback_rate = 2.0;
+    CheckNear(static_cast<float>(gw::ProjectMediaPosition(snapshot, true, 5000)),
+              18.0f, 0.001f, "倍速播放按速率外推");
+    CheckNear(static_cast<float>(gw::ProjectMediaPosition(snapshot, true, 100000000)),
+              200.0f, 0.001f, "外推结果夹在曲目时长内");
+    snapshot.captured_ms = 10000;
+    CheckNear(static_cast<float>(gw::ProjectMediaPosition(snapshot, true, 5000)),
+              10.0f, 0.001f, "时钟回跳时不倒退进度");
+    snapshot.duration_seconds = 0.0;
+    CheckNear(static_cast<float>(gw::ProjectMediaPosition(snapshot, true, 5000)),
+              0.0f, 0.001f, "无时长时不产生越界进度");
 }
 
 void TestIslandLayout() {
@@ -146,17 +336,43 @@ void TestIslandLayout() {
               "形变圆角插值");
 
     const gw::IslandLayout media = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Media, expanded.width, expanded.height, 3, 2);
+        gw::IslandState::Expanded, gw::IslandTab::Media, expanded.width, expanded.height, 3, 2,
+        4);
     Check(media.play.width() > 0.0f && media.progress_track.width() > 0.0f, "媒体控件布局有效");
     const gw::IslandLayout clipboard = gw::ComputeLayout(
         gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 3,
-        2);
+        2, 4);
     Check(clipboard.visible_rows >= 3, "剪贴板至少可见三行");
     Check(clipboard.clear_button.width() > 0.0f, "非空剪贴板显示清空按钮");
     Check(clipboard.clear_button.top >= clipboard.segmented.bottom,
           "清空按钮与分段控件不重叠");
+    const gw::IslandLayout screenshots = gw::ComputeLayout(
+        gw::IslandState::Expanded, gw::IslandTab::Screenshots, expanded.width,
+        expanded.height, 3, 2, 4);
+    Check(screenshots.visible_rows >= 3, "截图至少可见三行");
+    Check(screenshots.clear_button.width() > 0.0f, "非空截图页显示清空按钮");
+    Check(screenshots.tab[3].right <= screenshots.content.right - 14.0f + 0.01f,
+          "四枚页签全部位于内容区内");
+    for (int i = 1; i < gw::kIslandTabCount; ++i) {
+        Check(screenshots.tab[i].left > screenshots.tab[i - 1].right,
+              "页签之间保持间隙且顺序递增");
+    }
+    const gw::RectF preview_image = gw::ScreenshotPreviewImageRect(screenshots);
+    const gw::RectF preview_meta = gw::ScreenshotPreviewMetaRect(screenshots);
+    const gw::RectF preview_copy = gw::ScreenshotPreviewActionRect(screenshots, 0);
+    const gw::RectF preview_open = gw::ScreenshotPreviewActionRect(screenshots, 1);
+    const gw::RectF preview_reveal = gw::ScreenshotPreviewActionRect(screenshots, 2);
+    const gw::RectF preview_remove = gw::ScreenshotPreviewActionRect(screenshots, 3);
+    Check(preview_image.bottom <= preview_meta.top, "预览图与元信息不重叠");
+    Check(preview_meta.bottom <= preview_copy.top, "元信息与动作按钮不重叠");
+    Check(preview_copy.right <= preview_open.left &&
+              preview_open.right <= preview_reveal.left &&
+              preview_reveal.right <= preview_remove.left,
+          "预览动作按钮互不重叠");
+    Check(preview_remove.right <= screenshots.list.right + 0.01f, "预览动作不越出列表区");
     const gw::IslandLayout files = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0, 0);
+        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0, 0,
+        0);
     Check(files.drop_zone.width() > 0.0f, "空暂存显示拖放区");
     Check(media.previous.right < media.play.left && media.next.left > media.play.right,
           "媒体控制按钮互不重叠");
@@ -199,11 +415,13 @@ void TestIslandInteractions() {
     input.tab = gw::IslandTab::Media;
     input.clipboard_count = 3;
     input.file_count = 3;
+    input.screenshot_count = 3;
     input.media_can_previous = false;
     input.media_can_next = false;
     input.media_can_seek = false;
     const gw::IslandLayout media = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Media, expanded.width, expanded.height, 3, 3);
+        gw::IslandState::Expanded, gw::IslandTab::Media, expanded.width, expanded.height, 3, 3,
+        3);
     input.x = (media.tab[1].left + media.tab[1].right) * 0.5f;
     input.y = (media.tab[1].top + media.tab[1].bottom) * 0.5f;
     gw::IslandHit hit = gw::HitTestIsland(input);
@@ -228,7 +446,7 @@ void TestIslandInteractions() {
     input.tab = gw::IslandTab::Clipboard;
     const gw::IslandLayout clipboard = gw::ComputeLayout(
         gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 3,
-        3);
+        3, 3);
     input.x = (clipboard.clear_button.left + clipboard.clear_button.right) * 0.5f;
     input.y = (clipboard.clear_button.top + clipboard.clear_button.bottom) * 0.5f;
     Check(gw::HitTestIsland(input).kind == Kind::Clear, "清空按钮命中");
@@ -243,15 +461,68 @@ void TestIslandInteractions() {
     input.y = (row1.top + row1.bottom) * 0.5f;
     Check(gw::HitTestIsland(input).index == 1, "第二行索引正确");
 
+    // 行内移除：只在悬停行上暴露，且与复制按钮互不重叠
+    input.hover_row = 0;
+    const gw::RectF clip_remove = gw::ClipboardRemoveRect(row0);
+    input.x = (clip_remove.left + clip_remove.right) * 0.5f;
+    input.y = (clip_remove.top + clip_remove.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ClipboardRemove, "剪贴板行移除命中");
+    const gw::RectF clip_copy = gw::ClipboardCopyRect(row0);
+    input.x = (clip_copy.left + clip_copy.right) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ClipboardRow, "复制按钮仍是复制动作");
+    input.hover_row = 1;
+    input.x = (clip_remove.left + clip_remove.right) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ClipboardRow, "未悬停行不暴露移除操作");
+    input.hover_row = -1;
+
     input.y = row0.bottom + 2.0f;
     Check(gw::HitTestIsland(input).kind == Kind::ListSurface, "行间隙归属列表空白");
 
     input.y = clipboard.list.top - 12.0f;
+    input.x = clipboard.list.left + 20.0f;
     Check(gw::HitTestIsland(input).kind == Kind::Blank, "标题空白区关闭面板");
+
+    input.tab = gw::IslandTab::Screenshots;
+    input.scroll = 0.0f;
+    const gw::IslandLayout screenshots = gw::ComputeLayout(
+        gw::IslandState::Expanded, gw::IslandTab::Screenshots, expanded.width,
+        expanded.height, 3, 3, 3);
+    const gw::RectF shot_row = gw::ListRowRect(screenshots, 0, 0.0f);
+    input.x = shot_row.left + 20.0f;
+    input.y = (shot_row.top + shot_row.bottom) * 0.5f;
+    hit = gw::HitTestIsland(input);
+    Check(hit.kind == Kind::ScreenshotRow && hit.index == 0, "截图行命中");
+    input.hover_row = 0;
+    const gw::RectF shot_copy = gw::ClipboardCopyRect(shot_row);
+    input.x = (shot_copy.left + shot_copy.right) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotCopy, "截图行复制命中");
+    const gw::RectF shot_remove = gw::ClipboardRemoveRect(shot_row);
+    input.x = (shot_remove.left + shot_remove.right) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotRemove, "截图行删除命中");
+    input.hover_row = -1;
+
+    input.screenshot_open = true;
+    const gw::RectF preview_copy = gw::ScreenshotPreviewActionRect(screenshots, 0);
+    input.x = (preview_copy.left + preview_copy.right) * 0.5f;
+    input.y = (preview_copy.top + preview_copy.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotPreviewCopy, "预览复制命中");
+    const gw::RectF preview_reveal = gw::ScreenshotPreviewActionRect(screenshots, 2);
+    input.x = (preview_reveal.left + preview_reveal.right) * 0.5f;
+    input.y = (preview_reveal.top + preview_reveal.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotPreviewReveal,
+          "预览打开所在文件夹命中");
+    const gw::RectF preview_remove = gw::ScreenshotPreviewActionRect(screenshots, 3);
+    input.x = (preview_remove.left + preview_remove.right) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotPreviewRemove, "预览删除命中");
+    input.x = (screenshots.list.left + screenshots.list.right) * 0.5f;
+    input.y = (screenshots.list.top + screenshots.list.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotPreview, "预览空白区返回");
+    input.screenshot_open = false;
 
     input.tab = gw::IslandTab::Files;
     const gw::IslandLayout files = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 3, 3);
+        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 3, 3,
+        3);
     const gw::RectF file_row = gw::ListRowRect(files, 1, 0.0f);    input.hover_row = 1;
     const gw::RectF show = gw::FileShowRect(file_row);
     input.x = (show.left + show.right) * 0.5f;
@@ -270,7 +541,8 @@ void TestIslandInteractions() {
     Check(gw::HitTestIsland(input).kind == Kind::FileRow, "未悬停行不暴露行操作");
 
     const gw::IslandLayout empty_files = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0, 0);
+        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0, 0,
+        0);
     input.file_count = 0;
     input.x = (empty_files.drop_zone.left + empty_files.drop_zone.right) * 0.5f;
     input.y = (empty_files.drop_zone.top + empty_files.drop_zone.bottom) * 0.5f;
@@ -373,6 +645,37 @@ void TestDockLayoutOverflow() {
     const gw::DockLayout natural = gw::ComputeDockLayout(model);
     Check(natural.width_dip > max_width, "不限制宽度时按自然宽度展开");
     Check(natural.cells[0].cell.width() == gw::metric::kAppCell, "自然布局保持原格位尺寸");
+
+    // 超过最小格位可容纳的项数：改为横向滚动，而不是继续压窄导致超宽被裁切
+    gw::DockModel many;
+    for (int i = 0; i < 80; ++i) {
+        gw::DockApp app;
+        app.key = L"many-" + std::to_wstring(i);
+        app.name = L"应用";
+        app.pinned = true;
+        app.pinned_index = i;
+        many.apps.push_back(app);
+    }
+    many.pinned_count = 80;
+    const gw::DockLayout overflow = gw::ComputeDockLayout(many, max_width);
+    Check(overflow.width_dip <= max_width + 0.5f, "极多项数仍不超过可用宽度");
+    Check(overflow.scroll_max > 0.0f, "极多项数启用横向滚动");
+    Check(overflow.viewport.width() > 0.0f, "溢出时给出图标列可视区");
+    Check(overflow.cells.front().cell.width() >= 20.0f, "溢出时格位保持可点击下限");
+    Check(overflow.cells.back().cell.right > overflow.viewport.right,
+          "初始滚动位置看不到末尾图标");
+    Check(gw::HitDockCell(overflow, overflow.viewport.right + 8.0f,
+                          (overflow.cells.front().cell.top +
+                           overflow.cells.front().cell.bottom) * 0.5f) == -1,
+          "可视区之外不可命中");
+    const gw::DockLayout scrolled =
+        gw::ComputeDockLayout(many, max_width, overflow.scroll_max);
+    Check(scrolled.cells.back().cell.right <= scrolled.viewport.right + 0.5f,
+          "滚到末尾可完整看到最后一项");
+    Check(gw::HitDockCell(scrolled, scrolled.viewport.right - 4.0f,
+                          (scrolled.cells.back().cell.top +
+                           scrolled.cells.back().cell.bottom) * 0.5f) >= 0,
+          "滚动后末尾图标可命中");
 }
 
 void TestDockModel() {
@@ -465,6 +768,176 @@ void TestDockModel() {
     Check(gw::FindRunningApp(identity_snapshot, L"", L"") == nullptr, "空身份不命中任何运行项");
 }
 
+void TestDockIndicator() {
+    gw::DockIndicator indicator;
+    std::vector<gw::DockIndicator::Target> targets(2);
+    Check(!indicator.Step(targets, 1.0f / 60.0f, true), "无运行应用时指示线静止");
+    CheckNear(indicator.At(0).presence, 0.0f, 0.001f, "未运行应用没有指示线");
+
+    // 冷启动：运行指示必须逐帧淡入，不得在首帧直接完整出现
+    targets[0].running = true;
+    targets[0].active = true;
+    Check(indicator.Step(targets, 1.0f / 60.0f, true), "冷启动指示线进入过渡");
+    Check(indicator.At(0).presence > 0.0f && indicator.At(0).presence < 0.5f,
+          "冷启动首帧只出现部分指示线");
+    Check(indicator.At(0).level < 0.5f, "冷启动首帧未直接生长到完整横线");
+    for (int frame = 0; frame < 120; ++frame) {
+        indicator.Step(targets, 1.0f / 60.0f, true);
+    }
+    CheckNear(indicator.At(0).presence, 1.0f, 0.002f, "淡入完成后指示线完全存在");
+    CheckNear(indicator.At(0).level, 1.0f, 0.002f, "前台激活后生长为完整横线");
+
+    // 关闭最后一个窗口：存在度逐帧衰减，不得瞬间消失
+    targets[0].running = false;
+    targets[0].active = false;
+    Check(indicator.Step(targets, 1.0f / 60.0f, true), "关闭窗口后指示线进入退场");
+    Check(indicator.At(0).presence < 1.0f && indicator.At(0).presence > 0.5f,
+          "关闭首帧指示线仍在淡出而非消失");
+    for (int frame = 0; frame < 120; ++frame) {
+        indicator.Step(targets, 1.0f / 60.0f, true);
+    }
+    CheckNear(indicator.At(0).presence, 0.0f, 0.002f, "退场结束指示线完全消失");
+    CheckNear(indicator.At(0).level, 0.0f, 0.002f, "消失后生长程度归零");
+
+    // 后台运行：只有短横线，不生长
+    targets[1].running = true;
+    for (int frame = 0; frame < 120; ++frame) {
+        indicator.Step(targets, 1.0f / 60.0f, true);
+    }
+    CheckNear(indicator.At(1).presence, 1.0f, 0.002f, "后台运行应用显示运行指示");
+    CheckNear(indicator.At(1).level, 0.0f, 0.002f, "后台运行保持短横线");
+
+    // 悬停驱动生长，离开后平滑收缩
+    targets[1].hover = 1.0f;
+    indicator.Step(targets, 1.0f / 60.0f, true);
+    Check(indicator.At(1).level > 0.0f && indicator.At(1).level < 1.0f,
+          "悬停首帧开始生长");
+    for (int frame = 0; frame < 120; ++frame) {
+        indicator.Step(targets, 1.0f / 60.0f, true);
+    }
+    CheckNear(indicator.At(1).level, 1.0f, 0.002f, "悬停生长到完整横线");
+    targets[1].hover = 0.0f;
+    for (int frame = 0; frame < 120; ++frame) {
+        indicator.Step(targets, 1.0f / 60.0f, true);
+    }
+    CheckNear(indicator.At(1).level, 0.0f, 0.002f, "离开悬停后收缩回短横线");
+
+    // 重排：视觉状态跟随稳定键迁移，不跳到相邻图标
+    gw::DockIndicator reordered;
+    std::vector<gw::DockIndicator::Target> pair(2);
+    pair[0].running = true;
+    pair[0].active = true;
+    pair[1].running = true;
+    for (int frame = 0; frame < 120; ++frame) {
+        reordered.Step(pair, 1.0f / 60.0f, true);
+    }
+    reordered.Remap({L"a", L"b"}, {L"b", L"a"});
+    CheckNear(reordered.At(0).level, 0.0f, 0.002f, "重排后短横线不跳到完整横线");
+    CheckNear(reordered.At(1).level, 1.0f, 0.002f, "重排后完整横线跟随原应用");
+
+    // 禁用动画：立即收敛且不占用帧循环
+    gw::DockIndicator instant;
+    std::vector<gw::DockIndicator::Target> single(1);
+    single[0].running = true;
+    single[0].active = true;
+    Check(!instant.Step(single, 1.0f / 60.0f, false), "禁用动画时指示线立即静止");
+    CheckNear(instant.At(0).presence, 1.0f, 0.001f, "禁用动画时指示线直接存在");
+    CheckNear(instant.At(0).level, 1.0f, 0.001f, "禁用动画时直接使用完整横线");
+}
+
+void TestEntranceTimeline() {
+    gw::EntranceTimeline timeline;
+    const double start = 100.0;
+    timeline.Start(gw::EntranceDirection::Enter, start, true);
+    gw::EntrancePhases phases = timeline.Sample(start);
+    CheckNear(phases.shell, 0.0f, 0.001f, "入场起点壳体尚未滑入");
+    CheckNear(phases.content, 0.0f, 0.001f, "入场起点内容不可见");
+    Check(!phases.finished, "入场起点未完成");
+    phases = timeline.Sample(start + 0.05);
+    Check(phases.shell > 0.0f, "入场壳体先于内容推进");
+    CheckNear(phases.content, 0.0f, 0.001f, "入场内容按延迟启动");
+    const gw::EntrancePhases item_phases = timeline.Sample(start + 0.12);
+    Check(timeline.ItemProgress(0, item_phases) > timeline.ItemProgress(5, item_phases),
+          "入场图标按格错峰");
+    phases = timeline.Sample(start + 10.0);
+    CheckNear(phases.shell, 1.0f, 0.001f, "入场终点壳体落位");
+    CheckNear(phases.content, 1.0f, 0.001f, "入场终点内容完整");
+    Check(phases.finished, "入场终点标记完成");
+
+    timeline.Start(gw::EntranceDirection::Exit, start, true);
+    phases = timeline.Sample(start + 0.05);
+    Check(phases.content < 1.0f, "退场内容先行淡出");
+    CheckNear(phases.shell, 1.0f, 0.001f, "退场壳体按延迟保持落位");
+    phases = timeline.Sample(start + 0.12);
+    CheckNear(phases.content, 0.0f, 0.001f, "退场内容按独立时长先行隐去");
+    Check(!phases.finished, "退场壳体仍在收回");
+    phases = timeline.Sample(start + 0.15);
+    Check(phases.content < 0.5f, "退场中段内容已大部分隐去");
+    phases = timeline.Sample(start + 10.0);
+    CheckNear(phases.shell, 0.0f, 0.001f, "退场终点壳体收回");
+    CheckNear(phases.content, 0.0f, 0.001f, "退场终点内容不可见");
+    Check(phases.finished, "退场终点标记完成");
+
+    // 反向：入场被打断时从当前值接续，不退回到端点
+    timeline.Start(gw::EntranceDirection::Enter, start, true);
+    phases = timeline.Sample(start + 0.10);
+    const float shell_before = phases.shell;
+    const float content_before = phases.content;
+    timeline.Reverse(start + 0.10, 6);
+    const gw::EntrancePhases reversed = timeline.Sample(start + 0.10);
+    CheckNear(reversed.shell, shell_before, 0.001f, "反向退场壳体从当前进度接续");
+    CheckNear(reversed.content, content_before, 0.001f, "反向退场内容从当前亮度接续");
+    Check(timeline.ItemProgress(0, reversed) <= content_before + 0.001f,
+          "反向退场图标亮度不超过当前内容");
+    Check(timeline.Sample(start + 0.70).finished, "反向退场在剩余行程内完成");
+
+    // 禁用动画：立即终态，不占用帧循环
+    gw::EntranceTimeline instant;
+    instant.Start(gw::EntranceDirection::Enter, start, false);
+    phases = instant.Sample(start);
+    Check(phases.finished && phases.shell == 1.0f && phases.content == 1.0f,
+          "禁用动画时入场直接完整");
+    Check(!instant.active(), "禁用动画时时间线不处于活动态");
+
+    // 压缩时长：关机退场在缩短时长内完成
+    gw::EntranceTimeline compressed;
+    compressed.Start(gw::EntranceDirection::Exit, start, true, 0.5f);
+    phases = compressed.Sample(start + 0.30);
+    Check(phases.finished, "压缩退场在缩短时长内完成");
+    CheckNear(phases.shell, 0.0f, 0.001f, "压缩退场壳体完全收回");
+}
+
+void TestCatalogEvents() {
+    using gw::CatalogEventAction;
+    using gw::ClassifyCatalogEvent;
+    const HWND window = reinterpret_cast<HWND>(static_cast<INT_PTR>(0x1));
+    for (const DWORD event : {EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW,
+                              EVENT_OBJECT_HIDE, EVENT_OBJECT_CLOAKED,
+                              EVENT_OBJECT_UNCLOAKED}) {
+        Check(ClassifyCatalogEvent(event, OBJID_WINDOW, 0, window) ==
+                  CatalogEventAction::RefreshNow,
+              "窗口生命周期事件立即刷新目录");
+    }
+    Check(ClassifyCatalogEvent(EVENT_OBJECT_NAMECHANGE, OBJID_WINDOW, 0, window) ==
+              CatalogEventAction::RefreshSettled,
+          "窗口标题变化只做去抖复核");
+    Check(ClassifyCatalogEvent(EVENT_OBJECT_CREATE, OBJID_CLIENT, 0, window) ==
+              CatalogEventAction::Ignore,
+          "非顶层对象事件忽略");
+    Check(ClassifyCatalogEvent(EVENT_OBJECT_CREATE, OBJID_WINDOW, 1, window) ==
+              CatalogEventAction::Ignore,
+          "子元素事件忽略");
+    Check(ClassifyCatalogEvent(EVENT_OBJECT_CREATE, OBJID_WINDOW, 0, nullptr) ==
+              CatalogEventAction::Ignore,
+          "空窗口事件忽略");
+    Check(ClassifyCatalogEvent(EVENT_OBJECT_LOCATIONCHANGE, OBJID_WINDOW, 0, window) ==
+              CatalogEventAction::Ignore,
+          "位置变化等无关事件忽略");
+    Check(ClassifyCatalogEvent(EVENT_OBJECT_VALUECHANGE, OBJID_WINDOW, 0, window) ==
+              CatalogEventAction::Ignore,
+          "值变化等无关事件忽略");
+}
+
 void TestLogoMotion() {
     gw::LogoMotion motion;
     CheckNear(motion.energy(), 0.0f, 0.001f, "徽记初始为静止收拢态");
@@ -509,44 +982,377 @@ void TestGeometryAndMotion() {
 }
 
 float Luminance(const D2D1_COLOR_F& color) {
-    return 0.2126f * color.r + 0.7152f * color.g + 0.0722f * color.b;
+    return gw::contrast::RelativeLuminance(color);
 }
 
-void TestThemeMaterial() {
-    for (const gw::Theme theme : {gw::Theme::Dark, gw::Theme::Light}) {
-        const gw::Palette palette = gw::MakePalette(theme);
-        Check(palette.glass.a > 0.0f && palette.glass.a < 0.01f,
-              "任务栏与灵动岛透明玻璃不得铺底色");
-        Check(palette.glass.a < palette.glass_overlay.a,
-              "内容密度高的浮层必须比主界面更实以保持可读");
-        Check(palette.glass.r == palette.glass.g && palette.glass.g == palette.glass.b,
-              "主界面玻璃必须是无色中性灰");
-        Check(palette.glass_overlay.r == palette.glass_overlay.g &&
-                  palette.glass_overlay.g == palette.glass_overlay.b,
-              "浮层玻璃必须是无色中性灰");
-        Check(palette.glass_border.a > 0.1f, "玻璃边缘必须可见");
-        Check(palette.glass_top_hairline.a > 0.05f, "顶部受光发丝线必须存在");
-        Check(Luminance(palette.text_primary) > 0.8f,
-              "玻璃文字必须保持冷白高对比");
-        Check(palette.hover.a < palette.selected.a &&
-                  palette.selected.a < palette.pressed.a,
-              "悬停、选中与按压反馈必须逐级增强");
-
-        const gw::IslandPalette island = gw::MakeIslandPalette(theme);
-        Check(island.surface.a > 0.2f && island.surface.a < 0.5f,
-              "灵动岛表面必须在任意应用窗口之上可辨识");
-        Check(island.surface.r == island.surface.g &&
-                  island.surface.g == island.surface.b,
-              "灵动岛表面必须是无色中性灰");
-        Check(island.glass.a == palette.glass.a &&
-                  island.border.a == palette.glass_border.a,
-              "灵动岛与任务栏必须共用同一玻璃材质");
-        Check(island.fill.a == palette.hover.a &&
-                  island.fill_strong.a == palette.selected.a,
-              "灵动岛交互底色必须与任务栏同源");
-        Check(Luminance(island.text_primary) > 0.8f,
-              "灵动岛文字必须与任务栏保持同一冷白层级");
+void TestContrastMath() {
+    using namespace gw::contrast;
+    CheckNear(ContrastRatio(1.0f, 0.0f), 21.0f, 0.01f, "黑与白对比度为 21:1");
+    CheckNear(ContrastRatio(RelativeLuminance(D2D1_COLOR_F{0.4627f, 0.4627f, 0.4627f, 1.0f}),
+                            1.0f),
+              4.54f, 0.05f, "中灰对白对比度符合已知值");
+    for (float value = 0.0f; value <= 1.0f; value += 0.05f) {
+        CheckNear(LinearToSrgb(SrgbToLinear(value)), value, 0.0005f, "线性化往返一致");
     }
+    for (float background = 0.0f; background <= 1.0f; background += 0.05f) {
+        for (const bool light_ink : {true, false}) {
+            const float required = RequiredInkLuminance(background, 4.5f, light_ink);
+            const D2D1_COLOR_F nominal = light_ink
+                                             ? D2D1_COLOR_F{0.55f, 0.55f, 0.55f, 1.0f}
+                                             : D2D1_COLOR_F{0.55f, 0.55f, 0.55f, 1.0f};
+            const D2D1_COLOR_F lifted = LiftTowardLuminance(nominal, required, light_ink);
+            const float ratio = ContrastRatio(RelativeLuminance(lifted), background);
+            // 只有黑白极限本身都无法达标时才允许低于目标；治理器不得在可行区间失效。
+            const bool feasible = light_ink ? ContrastRatio(1.0f, background) >= 4.5f
+                                            : ContrastRatio(0.0f, background) >= 4.5f;
+            if (feasible) {
+                Check(ratio >= 4.49f, "抬墨后必须达到目标对比度");
+            }
+        }
+    }
+}
+
+void TestThemeBaseline() {
+    for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
+        const gw::ThemeTokens dock =
+            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::Dock,
+                             gw::SceneSample{}, tone);
+        Check(dock.surface.glass.a > 0.0f && dock.surface.glass.a < 0.01f,
+              "光感任务栏保持近乎全透");
+        Check(dock.surface.glass.r == dock.surface.glass.g &&
+                  dock.surface.glass.g == dock.surface.glass.b,
+              "光感玻璃必须无色中性");
+        Check(dock.surface.border.a > 0.1f, "光感边缘必须可见");
+        Check(dock.surface.specular.a > 0.05f, "光感顶部受光必须存在");
+        Check(Luminance(dock.ink.primary) > 0.8f, "光感文字保持冷白层级");
+        Check(dock.interaction.hover.a < dock.interaction.selected.a &&
+                  dock.interaction.selected.a < dock.interaction.pressed.a,
+              "悬停、选中与按压反馈逐级增强");
+
+        const gw::ThemeTokens island =
+            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::IslandCapsule,
+                             gw::SceneSample{}, tone);
+        Check(island.island.surface.a > 0.2f && island.island.surface.a < 0.5f,
+              "光感灵动岛表面必须可辨识");
+        Check(island.island.surface.r == island.island.surface.g &&
+                  island.island.surface.g == island.island.surface.b,
+              "光感灵动岛表面必须中性");
+
+        const gw::ThemeTokens menu =
+            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::Menu,
+                             gw::SceneSample{}, tone);
+        Check(menu.surface.glass.a >= 0.45f, "光感浮层必须比主界面更实");
+        const gw::Palette menu_palette = gw::MakeWindowPalette(menu);
+        Check(menu_palette.glass_overlay.a == menu.surface.glass.a,
+              "绘制视图必须忠实映射令牌");
+    }
+}
+
+void TestFrostMaterial() {
+    for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
+        for (const gw::SurfaceRole role :
+             {gw::SurfaceRole::Dock, gw::SurfaceRole::IslandCapsule,
+              gw::SurfaceRole::IslandPanel, gw::SurfaceRole::Menu,
+              gw::SurfaceRole::Tooltip, gw::SurfaceRole::Preview}) {
+            const gw::ThemeTokens tokens =
+                gw::ResolveTheme(gw::ThemeKind::Frost, tone, role, gw::SceneSample{}, tone);
+            Check(tokens.surface.blur, "磨砂主题必须启用背板模糊");
+            Check(tokens.surface.grain_alpha > 0.0f, "磨砂主题必须有静态颗粒");
+            const float fill = gw::contrast::RelativeLuminance(tokens.surface.glass);
+            const float worst = tone == gw::Tone::Dark
+                                    ? gw::contrast::EffectiveLuminance(
+                                          1.0f, fill, tokens.surface.glass.a)
+                                    : gw::contrast::EffectiveLuminance(
+                                          0.0f, fill, tokens.surface.glass.a);
+            Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.primary), worst) >= 4.5f,
+                  "磨砂主文字必须在最坏背景下达标");
+            Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.secondary), worst) >=
+                      3.5f,
+                  "磨砂副文字必须在最坏背景下达标");
+            Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.tertiary), worst) >=
+                      3.0f,
+                  "磨砂三级文字必须在最坏背景下达标");
+            Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.danger), worst) >= 3.0f,
+                  "磨砂危险色必须在最坏背景下达标");
+            Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.success), worst) >= 3.0f,
+                  "磨砂成功色必须在最坏背景下达标");
+        }
+    }
+}
+
+void TestAdaptiveGovernor() {
+    for (const float center : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+        for (const float spread : {0.0f, 0.2f, 0.5f}) {
+            gw::SceneSample sample;
+            sample.p10 = std::max(0.0f, center - spread * 0.5f);
+            sample.p50 = center;
+            sample.p90 = std::min(1.0f, center + spread * 0.5f);
+            sample.spread = sample.p90 - sample.p10;
+            sample.valid = true;
+            for (const gw::SurfaceRole role :
+                 {gw::SurfaceRole::Dock, gw::SurfaceRole::IslandCapsule,
+                  gw::SurfaceRole::IslandPanel}) {
+                const gw::ThemeTokens tokens = gw::ResolveTheme(
+                    gw::ThemeKind::Adaptive, gw::Tone::Dark, role, sample, gw::Tone::Dark);
+                const float background = tokens.surface.luminance;
+                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.primary), background) >=
+                          4.5f,
+                      "自适应主文字必须达标");
+                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.secondary),
+                                                  background) >= 4.5f,
+                      "自适应副文字必须达标");
+                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.tertiary),
+                                                  background) >= 3.2f,
+                      "自适应三级文字必须达标");
+                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.danger), background) >=
+                          3.0f,
+                      "自适应危险色必须达标");
+                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.success), background) >=
+                          3.0f,
+                      "自适应成功色必须达标");
+                Check(tokens.surface.glass.a <= 0.53f, "自适应遮盖不得超过角色上限");
+            }
+        }
+    }
+}
+
+void TestToneHysteresis() {
+    gw::SceneSample bright;
+    bright.p10 = 0.9f;
+    bright.p50 = 0.95f;
+    bright.p90 = 1.0f;
+    bright.spread = 0.1f;
+    bright.valid = true;
+    const gw::ThemeTokens forced_dark = gw::ResolveTheme(
+        gw::ThemeKind::Adaptive, gw::Tone::Light, gw::SurfaceRole::Dock, bright,
+        gw::Tone::Light);
+    Check(forced_dark.tone == gw::Tone::Dark, "亮背景即使偏好浅色也必须改判深墨");
+
+    gw::SceneSample dark;
+    dark.p10 = 0.0f;
+    dark.p50 = 0.05f;
+    dark.p90 = 0.1f;
+    dark.spread = 0.1f;
+    dark.valid = true;
+    const gw::ThemeTokens forced_light = gw::ResolveTheme(
+        gw::ThemeKind::Adaptive, gw::Tone::Dark, gw::SurfaceRole::Dock, dark,
+        gw::Tone::Dark);
+    Check(forced_light.tone == gw::Tone::Light, "暗背景即使偏好深墨也必须改判浅墨");
+
+    const gw::ThemeTokens again = gw::ResolveTheme(
+        gw::ThemeKind::Adaptive, gw::Tone::Dark, gw::SurfaceRole::Dock, bright,
+        forced_dark.tone);
+    Check(again.tone == forced_dark.tone, "连续解析必须稳定在同一色调");
+}
+
+void TestMatteFallback() {
+    const gw::ThemeTokens frost =
+        gw::ResolveTheme(gw::ThemeKind::Frost, gw::Tone::Dark, gw::SurfaceRole::Dock,
+                         gw::SceneSample{}, gw::Tone::Dark);
+    const gw::ThemeTokens matte = gw::MatteFallback(frost);
+    Check(!matte.surface.blur, "哑光回退必须关闭模糊开关");
+    CheckNear(matte.surface.glass.a, frost.surface.glass.a + 0.04f, 0.001f,
+              "哑光回退必须提高材质密度");
+    CheckNear(matte.surface.grain_alpha, frost.surface.grain_alpha + 0.008f, 0.001f,
+              "哑光回退必须略增颗粒");
+}
+
+void TestIconLuminance() {
+    std::vector<std::uint8_t> white(2 * 2 * 4, 0xFF);
+    const gw::ImageRef white_image = gw::MakeImageRef(2, 2, std::move(white));
+    Check(white_image && white_image->luminance > 0.99f, "纯白图标亮度接近 1");
+
+    std::vector<std::uint8_t> mixed(2 * 2 * 4, 0xFF);
+    for (int index = 0; index < 2; ++index) {
+        std::uint8_t* pixel = mixed.data() + index * 4;
+        pixel[0] = 0;
+        pixel[1] = 0;
+        pixel[2] = 0;
+    }
+    const gw::ImageRef mixed_image = gw::MakeImageRef(2, 2, std::move(mixed));
+    Check(mixed_image && mixed_image->luminance > 0.45f &&
+              mixed_image->luminance < 0.55f,
+          "半黑半白图标亮度接近中值");
+}
+
+void TestThemeTransition() {
+    const gw::ThemeTokens glass =
+        gw::ResolveTheme(gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Menu,
+                         gw::SceneSample{}, gw::Tone::Dark);
+    const gw::ThemeTokens frost =
+        gw::ResolveTheme(gw::ThemeKind::Frost, gw::Tone::Dark, gw::SurfaceRole::Menu,
+                         gw::SceneSample{}, gw::Tone::Dark);
+    gw::ThemeTransition transition;
+    transition.Snap(glass);
+    transition.Start(frost, 1.0, true);
+    Check(transition.active(1.05), "过渡开始后必须处于活动状态");
+    const gw::ThemeTokens middle = transition.Sample(1.13);
+    Check(middle.surface.blur, "过渡期间模糊先挂后摘");
+    const auto quantized = [](float value) {
+        return std::abs(value * 255.0f - std::round(value * 255.0f)) < 0.001f;
+    };
+    Check(quantized(middle.surface.glass.a) && quantized(middle.ink.primary.r),
+          "过渡采样必须量化到 8bit");
+    Check(!transition.active(2.0), "过渡结束后必须停止");
+    const gw::ThemeTokens finished = transition.Sample(2.0);
+    Check(gw::SameTokens(finished, frost), "过渡终点必须精确等于目标令牌");
+
+    transition.Start(glass, 3.0, true);
+    const gw::ThemeTokens before = transition.Sample(3.1);
+    transition.Start(glass, 3.1, true);
+    const gw::ThemeTokens after = transition.Sample(3.1);
+    Check(gw::SameTokens(before, after), "反向过渡必须从当前值接续");
+}
+
+void TestPreferencesAppearance(const std::filesystem::path& root) {
+    const std::wstring path = (root / L"appearance.txt").wstring();
+    {
+        gw::Preferences preferences;
+        preferences.appearance = L"frost";
+        Check(preferences.Save(path), "主题偏好写入成功");
+    }
+    {
+        gw::Preferences preferences;
+        Check(preferences.Load(path) == gw::store::ReadStatus::Ok, "主题偏好读取成功");
+        Check(preferences.appearance == L"frost", "主题偏好往返一致");
+    }
+    {
+        const std::wstring invalid = (root / L"appearance-invalid.txt").wstring();
+        Check(gw::store::WriteLines(invalid, {L"glasswing.preferences/1",
+                                              L"appearance=neon"}),
+              "非法主题值写入成功");
+        gw::Preferences preferences;
+        Check(preferences.Load(invalid) == gw::store::ReadStatus::Ok, "非法主题值仍可读取");
+        Check(preferences.appearance == L"adaptive", "非法主题值必须回退默认");
+    }
+}
+
+void TestBackdropStats() {
+    constexpr int kSize = 32;
+    std::vector<std::uint8_t> white(static_cast<size_t>(kSize) * kSize * 4, 0xFF);
+    const auto white_stats = gw::ComputeLuminanceStats(white.data(), kSize, kSize, kSize * 4, 4,
+                                                       false, {}, 1);
+    Check(white_stats.valid, "纯白缓冲统计有效");
+    CheckNear(white_stats.p10, 1.0f, 0.01f, "纯白 p10");
+    CheckNear(white_stats.p90, 1.0f, 0.01f, "纯白 p90");
+
+    std::vector<std::uint8_t> split(static_cast<size_t>(kSize) * kSize * 4, 0xFF);
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize / 2; ++x) {
+            std::uint8_t* pixel = split.data() + (static_cast<size_t>(y) * kSize + x) * 4;
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+        }
+    }
+    const auto split_stats = gw::ComputeLuminanceStats(split.data(), kSize, kSize, kSize * 4,
+                                                       4, false, {}, 1);
+    CheckNear(split_stats.p10, 0.0f, 0.01f, "半黑半白 p10 为黑");
+    CheckNear(split_stats.p90, 1.0f, 0.01f, "半黑半白 p90 为白");
+    CheckNear(split_stats.spread, 1.0f, 0.02f, "半黑半白离散度接近 1");
+
+    const std::vector<gw::PixelRect> excluded = {
+        gw::PixelRect{0, 0, kSize, kSize}};
+    const auto excluded_stats = gw::ComputeLuminanceStats(
+        split.data(), kSize, kSize, kSize * 4, 4, false, excluded, 1);
+    Check(!excluded_stats.valid, "全部剔除后必须返回无效样本");
+
+    std::vector<std::uint8_t> fp16(static_cast<size_t>(kSize) * kSize * 8, 0);
+    for (size_t index = 0; index < static_cast<size_t>(kSize) * kSize; ++index) {
+        std::uint16_t* pixel = reinterpret_cast<std::uint16_t*>(
+            fp16.data() + index * 8);
+        pixel[0] = 0x3C00;  // 1.0
+        pixel[1] = 0x3C00;
+        pixel[2] = 0x3C00;
+        pixel[3] = 0x3C00;
+    }
+    const auto fp16_stats = gw::ComputeLuminanceStats(fp16.data(), kSize, kSize, kSize * 8,
+                                                      8, true, {}, 1);
+    Check(fp16_stats.valid, "FP16 缓冲统计有效");
+    CheckNear(fp16_stats.p50, 1.0f, 0.01f, "FP16 纯白亮度正确");
+}
+
+void TestPreviewLayout() {
+    using gw::ComputePreviewLayout;
+    using gw::FitPreviewThumb;
+    using gw::HitPreviewCard;
+    using gw::HitPreviewClose;
+    using gw::PreviewRectToPixels;
+    using gw::PreviewVisibleCards;
+    using gw::ReconcilePreviewWindows;
+
+    Check(PreviewVisibleCards(1920.0f) == 4, "1920 宽工作区最多显示四张卡片");
+    Check(PreviewVisibleCards(1366.0f) == 4, "1366 宽工作区显示四张卡片");
+    Check(PreviewVisibleCards(1024.0f) == 3, "1024 宽工作区显示三张卡片");
+    Check(PreviewVisibleCards(360.0f) == 1, "极窄工作区至少保留一张卡片");
+
+    const auto single = ComputePreviewLayout(1, 0, 1920.0f);
+    Check(single.cards.size() == 1 && single.visible_count == 1, "单窗口只有一张卡片");
+    CheckNear(single.width_dip, 264.0f, 0.01f, "单窗口面板宽度等于抗锯齿边、内边距与一张卡片");
+    CheckNear(single.height_dip, 208.0f, 0.01f, "面板高度由抗锯齿边、内边距、标题行与缩略图组成");
+    Check(!single.scrollable && single.scroll_max == 0, "单窗口不可滚动");
+
+    const auto three = ComputePreviewLayout(3, 0, 1920.0f);
+    CheckNear(three.width_dip, 8.0f + 16.0f + 3.0f * 240.0f + 2.0f * 8.0f, 0.01f,
+              "三张卡片的面板宽度按固定间距展开");
+    Check(three.cards.size() == 3 && three.cards[2].window_index == 2,
+          "卡片按窗口下标顺序排布");
+
+    const auto many = ComputePreviewLayout(12, 0, 1366.0f);
+    Check(many.visible_count == 4 && many.scroll_max == 8 && many.scrollable,
+          "窗口数超出可视数时进入横向滚动");
+    Check(many.cards.front().window_index == 0 && many.cards.back().window_index == 3,
+          "滚动起点决定首个与末尾可见窗口");
+
+    const auto scrolled = ComputePreviewLayout(12, 8, 1366.0f);
+    Check(scrolled.scroll_offset == 8 && scrolled.cards.front().window_index == 8,
+          "滚动位移直接映射到可见窗口起点");
+    const auto clamped = ComputePreviewLayout(12, 99, 1366.0f);
+    Check(clamped.scroll_offset == 8, "滚动位移钳制到上限");
+
+    const auto& middle = three.cards[1];
+    const float center_x = (middle.card.left + middle.card.right) * 0.5f;
+    const float center_y = (middle.card.top + middle.card.bottom) * 0.5f;
+    Check(HitPreviewCard(three, center_x, center_y) == 1, "卡片中心命中对应窗口");
+    Check(HitPreviewClose(three, (middle.close.left + middle.close.right) * 0.5f,
+                          (middle.close.top + middle.close.bottom) * 0.5f) == 1,
+          "关闭区命中对应窗口");
+    Check(HitPreviewCard(three, (middle.close.left + middle.close.right) * 0.5f,
+                         (middle.close.top + middle.close.bottom) * 0.5f) == -1,
+          "关闭区不触发卡片切换");
+    Check(HitPreviewCard(three, three.cards[0].card.right + 5.0f,
+                         three.cards[0].card.top + 5.0f) == -1,
+          "卡片之间的间距不命中");
+    Check(HitPreviewCard(three, -1.0f, -1.0f) == -1, "面板之外不命中");
+
+    const gw::RectF well{0.0f, 0.0f, 212.0f, 126.0f};
+    const gw::RectF wide = FitPreviewThumb(well, 16.0f / 9.0f);
+    CheckNear(wide.width(), 210.0f, 0.01f, "宽画面按井宽适配");
+    CheckNear(wide.height(), 118.125f, 0.05f, "宽画面保持源宽高比");
+    CheckNear((wide.left + wide.right) * 0.5f, 106.0f, 0.01f, "适配结果水平居中");
+    const gw::RectF tall = FitPreviewThumb(well, 0.5f);
+    CheckNear(tall.height(), 124.0f, 0.01f, "竖画面按井高适配");
+    CheckNear(tall.width(), 62.0f, 0.05f, "竖画面保持源宽高比");
+    const gw::RectF invalid = FitPreviewThumb(well, 0.0f);
+    CheckNear(invalid.width(), 210.0f, 0.01f, "非法宽高比退回整井宽度");
+    CheckNear(invalid.height(), 124.0f, 0.01f, "非法宽高比退回整井高度");
+
+    const HWND first = reinterpret_cast<HWND>(static_cast<INT_PTR>(1));
+    const HWND second = reinterpret_cast<HWND>(static_cast<INT_PTR>(2));
+    const HWND third = reinterpret_cast<HWND>(static_cast<INT_PTR>(3));
+    std::vector<gw::PreviewWindowEntry> order{{first, L"A"}, {second, L"B"}};
+    const std::vector<gw::PreviewWindowEntry> incoming{
+        {second, L"B2"}, {third, L"C"}, {first, L"A2"}};
+    ReconcilePreviewWindows(order, incoming);
+    Check(order.size() == 3, "窗口增删后卡片数量正确");
+    Check(order[0].hwnd == first && order[0].title == L"A2", "既有卡片保持原序并更新标题");
+    Check(order[1].hwnd == second && order[1].title == L"B2", "第二张卡片身份不变");
+    Check(order[2].hwnd == third && order[2].title == L"C", "新窗口追加在末尾");
+
+    const RECT pixels = PreviewRectToPixels(gw::RectF{10.0f, 10.0f, 110.0f, 60.0f}, 5, 7, 144);
+    Check(pixels.left == 20 && pixels.top == 22 && pixels.right == 170 &&
+              pixels.bottom == 97,
+          "DIP 到像素换算包含原点偏移与 1.5 倍缩放");
 }
 
 }  // namespace
@@ -559,14 +1365,26 @@ int main() {
     TestPinnedIdentityDedupe();
     TestAppIdentity();
     TestStagingStore(root);
+    TestScreenshotIndex();
+    TestClipboardIndex();
+    TestMediaTimeline();
+    TestPersistence(root);
     TestIslandLayout();
     TestIslandInteractions();
     TestDockLayout();
     TestDockLayoutOverflow();
     TestDockModel();
+    TestDockIndicator();
+    TestEntranceTimeline();
+    TestPreviewLayout();
+    TestCatalogEvents();
     TestGeometryAndMotion();
     TestLogoMotion();
-    TestThemeMaterial();
+    TestThemeTransition();
+    TestPreferencesAppearance(root);
+    TestBackdropStats();
+    TestMatteFallback();
+    TestIconLuminance();
     std::error_code error;
     std::filesystem::remove_all(root, error);
     std::cout << "checks=" << g_checks << " failures=" << g_failures << "\n";

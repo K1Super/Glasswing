@@ -1,5 +1,7 @@
 #pragma once
 
+#include "platform/store_format.h"
+
 #include <string>
 #include <vector>
 
@@ -9,8 +11,10 @@ namespace gw {
 struct Preferences {
     bool dock_visible{true};
     bool island_visible{true};
+    // 主题以稳定的字符串键持久化，平台层不依赖界面层的枚举定义。
+    std::wstring appearance{L"adaptive"};
 
-    bool Load(const std::wstring& path);
+    store::ReadStatus Load(const std::wstring& path);
     bool Save(const std::wstring& path) const;
     std::vector<std::wstring> Serialize() const;
 };

@@ -19,9 +19,12 @@ std::wstring Trim(const std::wstring& value) {
 
 }  // namespace
 
-bool Preferences::Load(const std::wstring& path) {
-    const auto lines = store::ReadLines(path);
-    for (const auto& line : lines) {
+store::ReadStatus Preferences::Load(const std::wstring& path) {
+    const auto read = store::ReadLines(path);
+    if (read.status != store::ReadStatus::Ok) {
+        return read.status;
+    }
+    for (const auto& line : read.lines) {
         const size_t equals = line.find(L'=');
         if (equals == std::wstring::npos) {
             continue;
@@ -32,9 +35,14 @@ bool Preferences::Load(const std::wstring& path) {
             dock_visible = value != L"0";
         } else if (key == L"island_visible") {
             island_visible = value != L"0";
+        } else if (key == L"appearance") {
+            // 只接受已知主题键：损坏或旧值不得覆盖默认主题。
+            if (value == L"glass" || value == L"frost" || value == L"adaptive") {
+                appearance = value;
+            }
         }
     }
-    return !lines.empty();
+    return store::ReadStatus::Ok;
 }
 
 bool Preferences::Save(const std::wstring& path) const {
@@ -46,6 +54,7 @@ std::vector<std::wstring> Preferences::Serialize() const {
     lines.push_back(L"glasswing.preferences/1");
     lines.push_back(std::wstring(L"dock_visible=") + (dock_visible ? L"1" : L"0"));
     lines.push_back(std::wstring(L"island_visible=") + (island_visible ? L"1" : L"0"));
+    lines.push_back(std::wstring(L"appearance=") + appearance);
     return lines;
 }
 

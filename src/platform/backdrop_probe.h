@@ -1,0 +1,79 @@
+#pragma once
+
+#include "platform/backdrop_stats.h"
+
+#include <windows.h>
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace gw {
+
+enum class ProbeSurface { Dock, Island };
+
+struct ProbeRequest {
+    ProbeSurface surface{ProbeSurface::Dock};
+    // 窗口完整屏幕矩形；采样时向外扩出 ring_px，作为环境光读取带。
+    RECT rect{};
+    int ring_px{10};
+};
+
+struct ProbeResult {
+    ProbeSurface surface{ProbeSurface::Dock};
+    LuminanceStats stats;
+};
+
+// 环境光探针：DDA 工作线程只读取本应用窗口外沿环带，其余像素不复制、不落盘。
+// UI 线程只提交矩形并消费统计结果，任何采集失败都退化为无效样本。
+class BackdropProbe {
+public:
+    BackdropProbe() = default;
+    ~BackdropProbe();
+
+    BackdropProbe(const BackdropProbe&) = delete;
+    BackdropProbe& operator=(const BackdropProbe&) = delete;
+
+    void Start(HWND notify, UINT message);
+    void Stop();
+    void Request(std::vector<ProbeRequest> requests);
+    std::vector<ProbeResult> TakeResults();
+
+private:
+    struct DuplicationContext {
+        HMONITOR monitor{nullptr};
+        RECT output_rect{};
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+        Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+        int staging_width{0};
+        int staging_height{0};
+        DXGI_FORMAT staging_format{DXGI_FORMAT_UNKNOWN};
+    };
+
+    void Run();
+    bool EnsureDuplication(HMONITOR monitor);
+    ProbeResult Sample(const ProbeRequest& request);
+    void ResetDuplication();
+
+    HWND notify_{nullptr};
+    UINT message_{0};
+    std::thread thread_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::vector<ProbeRequest> pending_;
+    std::vector<ProbeResult> results_;
+    bool running_{false};
+    // 采集失败后的冷却时间：混合显卡、远程桌面与独占全屏下不反复重试。
+    uint64_t retry_after_ms_{0};
+    DuplicationContext duplication_{};
+};
+
+}  // namespace gw

@@ -14,6 +14,16 @@ inline constexpr UINT kPinDropReady = WM_APP + 208;
 inline constexpr UINT kTrayCallback = WM_APP + 210;
 inline constexpr UINT kOpenIsland = WM_APP + 211;
 inline constexpr UINT kFileStatusReady = WM_APP + 212;
+// 前台窗口变化：系统事件回调投递到宿主线程，任务栏据此更新激活指示
+inline constexpr UINT kForegroundChanged = WM_APP + 213;
+// 窗口生命周期事件：创建、销毁、显示、隐藏、cloak 与标题变化驱动目录刷新
+inline constexpr UINT kCatalogInvalidated = WM_APP + 216;
+// 剪贴板写回完成：携带真实成功/失败结果，界面据此给出真实反馈
+inline constexpr UINT kClipboardCopyDone = WM_APP + 214;
+// 截图库变化：新截图入库、缩略图或预览解码完成、复制回写完成
+inline constexpr UINT kScreenshotsChanged = WM_APP + 215;
+// 环境光采样完成：工作线程只投递无参数信号，结果由 UI 线程取走
+inline constexpr UINT kSceneSampleReady = WM_APP + 217;
 
 inline constexpr wchar_t kSingleInstanceMessage[] = L"Glasswing.SingleInstance.OpenIsland";
 

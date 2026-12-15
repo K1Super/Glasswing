@@ -13,7 +13,10 @@ namespace gw {
 // 灵动岛只有三种形态：静止胶囊、悬停速览、展开面板。
 // 状态名描述形态而不是触发方式，悬停只是进入速览的触发条件。
 enum class IslandState { Compact, Peek, Expanded };
-enum class IslandTab { Media, Clipboard, Files };
+// 页签顺序即视觉顺序：剪贴板紧跟媒体，日常最高频的两类内容排在最前。
+enum class IslandTab { Media, Clipboard, Screenshots, Files };
+
+inline constexpr int kIslandTabCount = 4;
 
 struct IslandMetrics {
     float width{0.0f};
@@ -30,7 +33,7 @@ struct IslandLayout {
     RectF content{};
     RectF header{};
     RectF segmented{};
-    RectF tab[3]{};
+    RectF tab[kIslandTabCount]{};
     RectF art{};
     RectF title{};
     RectF artist{};
@@ -52,12 +55,21 @@ IslandLayout ComputeLayout(IslandState state,
                            float content_width,
                            float content_height,
                            int clipboard_count,
-                           int file_count);
+                           int file_count,
+                           int screenshot_count);
 RectF ListRowRect(const IslandLayout& layout, int index, float scroll_offset);
 RectF HoverPlayButton(const IslandMetrics& metrics);
 // 文件行操作按钮几何：绘制与命中同源
 RectF FileShowRect(const RectF& row);
 RectF FileRemoveRect(const RectF& row);
+// 剪贴板行的行内动作按钮：复制与移除并排，几何与文件行完全同源，
+// 保证两类列表的操作区在同一视觉列上对齐。
+RectF ClipboardCopyRect(const RectF& row);
+RectF ClipboardRemoveRect(const RectF& row);
+// 截图预览：图像区、元信息行与四枚动作按钮共用同一几何契约。
+RectF ScreenshotPreviewImageRect(const IslandLayout& layout);
+RectF ScreenshotPreviewMetaRect(const IslandLayout& layout);
+RectF ScreenshotPreviewActionRect(const IslandLayout& layout, int index);
 
 // 交互命中：绘制层与输入层共用同一几何契约，避免三处各自推导命中区域。
 struct IslandHit {
@@ -72,6 +84,15 @@ struct IslandHit {
         Progress,
         Clear,
         ClipboardRow,
+        ClipboardRemove,
+        ScreenshotRow,
+        ScreenshotCopy,
+        ScreenshotRemove,
+        ScreenshotPreview,
+        ScreenshotPreviewCopy,
+        ScreenshotPreviewOpen,
+        ScreenshotPreviewReveal,
+        ScreenshotPreviewRemove,
         FileRow,
         FileShow,
         FileRemove,
@@ -92,6 +113,9 @@ struct IslandHit {
     bool scrollable() const;
 };
 
+// 预览动作索引到命中类型的唯一映射：绘制与命中不得各自维护一份
+IslandHit::Kind ScreenshotPreviewActionKind(int index);
+
 struct IslandHitInput {
     IslandState state{IslandState::Compact};
     IslandTab tab{IslandTab::Media};
@@ -99,9 +123,12 @@ struct IslandHitInput {
     float y{0.0f};
     int clipboard_count{0};
     int file_count{0};
+    int screenshot_count{0};
+    // 当前页的滚动偏移：命中只发生在单页上，无需按页分别传入
+    float scroll{0.0f};
     int hover_row{-1};
-    float clipboard_scroll{0.0f};
-    float files_scroll{0.0f};
+    // 截图预览打开时，整个列表区被预览界面接管
+    bool screenshot_open{false};
     bool media_available{false};
     bool media_can_toggle{false};
     bool media_can_previous{false};
@@ -145,6 +172,12 @@ constexpr int kPeekLeaveMs = 160;
 constexpr int kAutoHideMs = 5000;
 constexpr int kAutoHideMediaMs = 12000;
 constexpr float kDockStripDip = 8.0f;
+
+// 行内移除的二次确认窗口：期间再次点击同一按钮才真正删除条目
+constexpr float kConfirmRemoveSeconds = 2.4f;
+constexpr float kCopiedFeedbackSeconds = 1.2f;
+// 预览打开后的双击保护窗口：第二次点击不立即关闭刚展开的预览
+constexpr float kPreviewOpenGuardSeconds = 0.25f;
 
 }  // namespace island_timing
 

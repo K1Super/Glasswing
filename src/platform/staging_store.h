@@ -1,5 +1,7 @@
 #pragma once
 
+#include "platform/store_format.h"
+
 #include <string>
 #include <vector>
 
@@ -8,7 +10,7 @@ namespace gw {
 // 文件暂存只保存引用路径，不复制内容；文件被移动或删除时由界面显式呈现状态。
 class StagingStore {
 public:
-    bool Load(const std::wstring& path);
+    store::ReadStatus Load(const std::wstring& path);
     bool Save() const;
     std::vector<std::wstring> Serialize() const;
 

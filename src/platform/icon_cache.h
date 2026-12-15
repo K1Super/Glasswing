@@ -22,8 +22,16 @@ public:
 private:
     void PruneLocked();
 
+    struct Entry {
+        ImageRef image;
+        // 最近一次被读取时的使用计数：淘汰按它排序，而非哈希桶顺序
+        std::uint64_t used{0};
+    };
+
     std::mutex mutex_;
-    std::unordered_map<std::wstring, ImageRef> icons_;
+    std::unordered_map<std::wstring, Entry> icons_;
+    // 单调使用计数：命中即刷新，容量触顶时只淘汰最久未用的一半以下
+    std::uint64_t use_clock_{0};
     // 失败记录带时间戳：瞬时失败（安装升级、Shell 短暂不可用、网络盘未就绪）
     // 在冷却期后允许重试，而不是整个会话永久缺图标
     std::unordered_map<std::wstring, uint64_t> failed_;

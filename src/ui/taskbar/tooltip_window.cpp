@@ -32,7 +32,12 @@ float MeasureWidth(Graphics& graphics, const std::wstring& text) {
 }  // namespace
 
 TooltipWindow::TooltipWindow(Graphics& graphics)
-    : CompositedWindow(graphics, kTooltipClass), palette_(MakePalette(DetectSystemTheme())) {}
+    : CompositedWindow(graphics, kTooltipClass) {
+    SetThemeTokens(ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Tooltip,
+                                SceneSample{}, Tone::Dark),
+                   false);
+    palette_ = MakeWindowPalette(theme_tokens());
+}
 
 bool TooltipWindow::CreateInstance() {
     if (!Create(0, 0, 1, 1, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE)) {
@@ -94,11 +99,8 @@ void TooltipWindow::HideTip() {
     }
 }
 
-void TooltipWindow::SetPalette(const Palette& palette) {
-    palette_ = palette;
-    if (presented()) {
-        Refresh();
-    }
+void TooltipWindow::OnThemeApplied(const ThemeTokens& tokens) {
+    palette_ = MakeWindowPalette(tokens);
 }
 
 void TooltipWindow::Draw(Painter& painter, float width_dip, float height_dip) {
@@ -106,10 +108,19 @@ void TooltipWindow::Draw(Painter& painter, float width_dip, float height_dip) {
                         std::max(metric::kWindowPad, width_dip - metric::kWindowPad),
                         std::max(metric::kWindowPad, height_dip - metric::kWindowPad)};
     painter.FillRounded(content, metric::kTooltipRadius, palette_.glass_overlay);
+    if (palette_.grain_alpha > 0.0f) {
+        painter.FillGrain(content, metric::kTooltipRadius, palette_.grain_color,
+                          palette_.grain_alpha);
+    }
     painter.DrawRoundedHairline(content, metric::kTooltipRadius, palette_.glass_border);
     painter.DrawLine(content.left + metric::kTooltipRadius, content.top + 0.5f,
                      content.right - metric::kTooltipRadius, content.top + 0.5f,
                      palette_.glass_top_hairline, 1.0f);
+    if (palette_.inner_shade.a > 0.0f) {
+        painter.DrawLine(content.left + metric::kTooltipRadius, content.bottom - 0.5f,
+                         content.right - metric::kTooltipRadius, content.bottom - 0.5f,
+                         palette_.inner_shade, 1.0f);
+    }
     RectF text_rect = content;
     text_rect.left += metric::kTooltipPadX;
     text_rect.right -= metric::kTooltipPadX;

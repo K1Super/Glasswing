@@ -171,7 +171,7 @@ begin
 
     if not UninstallSilent then
     begin
-      if MsgBox('是否同时删除本地数据（剪贴板历史、暂存文件与设置）？',
+      if MsgBox('是否同时删除本地数据（截图、剪贴板历史、暂存文件与设置）？',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(ExpandConstant('{localappdata}\Glasswing'), True, True, True);
     end;

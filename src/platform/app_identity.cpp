@@ -49,16 +49,39 @@ std::wstring NormalizeAppKey(const std::wstring& aumid, const std::wstring& exe_
     return L"path:" + LowerInvariant(canonical);
 }
 
+bool IsSharedHostExecutable(const std::wstring& exe_path) {
+    if (exe_path.empty()) {
+        return false;
+    }
+    const std::wstring stem = LowerInvariant(FileStem(exe_path));
+    // 系统级多应用宿主：同一进程内运行多个彼此独立的界面
+    static constexpr const wchar_t* kHosts[] = {
+        L"applicationframehost", L"wwahost", L"runtimebroker", L"svchost"};
+    for (const wchar_t* host : kHosts) {
+        if (stem == host) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool SameAppIdentity(const std::wstring& left_aumid,
                      const std::wstring& left_exe,
                      const std::wstring& right_aumid,
                      const std::wstring& right_exe) {
+    const bool has_left_exe = !left_exe.empty();
+    const bool has_right_exe = !right_exe.empty();
+    const bool exe_equal = has_left_exe && has_right_exe &&
+                           _wcsicmp(left_exe.c_str(), right_exe.c_str()) == 0;
+    if (exe_equal && !IsSharedHostExecutable(left_exe)) {
+        // 桌面应用的可执行文件就是唯一身份：快捷方式 AUMID 与进程自设 AUMID
+        // 不一致只是命名差异，仍是同一个应用
+        return true;
+    }
     if (!left_aumid.empty() && !right_aumid.empty()) {
         return _wcsicmp(left_aumid.c_str(), right_aumid.c_str()) == 0;
     }
-    if (!left_exe.empty() && !right_exe.empty()) {
-        return _wcsicmp(left_exe.c_str(), right_exe.c_str()) == 0;
-    }
+    // 宿主进程且只有一侧带 AUMID，或证据不完整：不合并，宁可多一条
     return false;
 }
 

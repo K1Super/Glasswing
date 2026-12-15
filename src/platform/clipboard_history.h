@@ -1,18 +1,18 @@
 #pragma once
 
+#include "platform/clipboard_index.h"
 #include "ui/core/image.h"
 
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace gw {
-
-enum class ClipKind { Text, Image, Files };
 
 struct ClipEntry {
     std::uint64_t id{0};
@@ -26,6 +26,29 @@ struct ClipEntry {
     // 缩略图已尝试加载（成功或失败），不再重复请求
     bool thumbnail_loaded{false};
 };
+
+struct ClipCopyResult {
+    std::uint64_t id{0};
+    bool ok{false};
+};
+
+// 图片捕获观察：在剪贴板工作线程同步回调。
+// 返回后该条目随时可能被淘汰，观察者必须在回调内把负载固定到自有位置。
+struct ClipImageCapture {
+    std::wstring payload_path;
+    // 剪贴板所有者进程映像名，用于区分系统截屏与普通图片复制
+    std::wstring producer_exe;
+    // 剪贴板所有者窗口类名：系统截图经剪贴板服务（CLIPBRDWNDCLASS）写入，
+    // 普通应用复制图片时所有者是应用自己的窗口类
+    std::wstring owner_class;
+    ImageRef thumbnail;
+    std::uint64_t pixel_hash{0};
+    std::uint64_t captured_ms{0};
+    int width{0};
+    int height{0};
+};
+
+using ClipImageObserver = std::function<void(const ClipImageCapture&)>;
 
 constexpr UINT kClipboardRetryTimer = 0x51A1;
 
@@ -41,6 +64,8 @@ public:
     ClipboardHistory& operator=(const ClipboardHistory&) = delete;
 
     bool Start(HWND notify, const std::wstring& root);
+    // 图片捕获观察者必须在 Start 之前设置，之后不再变更
+    void SetImageObserver(ClipImageObserver observer);
     void Stop();
     // 退出协调：先发停止信号让各服务并行收尾，再在统一预算内等待
     void RequestStop();
@@ -54,6 +79,8 @@ public:
     const std::vector<ClipEntry>& entries() const { return entries_; }
     std::uint64_t revision() const { return revision_; }
     bool Copy(std::uint64_t id);
+    // 写回完成结果：界面线程取走后给出真实的复制成功或失败反馈
+    std::vector<ClipCopyResult> TakeCopyResults();
     bool Remove(std::uint64_t id);
     void Clear();
     // 打开剪贴板页时按需加载图片缩略图
@@ -66,6 +93,8 @@ private:
     bool CaptureFiles();
     bool CaptureText();
     bool CaptureImage();
+    // 部分截屏工具只提供 PNG 剪贴板格式：缺少可用 DIB 时按原样保存 PNG
+    bool CaptureImagePng();
     std::uint64_t NextId();
     void Prune();
     void CleanupOrphanPayloads();
@@ -84,6 +113,7 @@ private:
     std::uint64_t next_id_{1};
     bool started_{false};
     bool pending_retry_{false};
+    ClipImageObserver image_observer_;
     std::set<std::uint64_t> requested_thumbs_;
     // 清空后递增：丢弃清空之前提交、尚未完成的后台捕获结果
     std::uint64_t capture_generation_{0};

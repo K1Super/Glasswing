@@ -2,6 +2,7 @@
 
 #include "app/messages.h"
 #include "platform/async_job.h"
+#include "platform/clipboard_marker.h"
 #include "platform/image_decode.h"
 #include "platform/log.h"
 #include "platform/store_format.h"
@@ -23,7 +24,7 @@
 namespace gw {
 namespace {
 
-constexpr wchar_t kHeader[] = L"glasswing.clipboard/1";
+constexpr const wchar_t* kHeader = kClipboardIndexHeader;
 constexpr size_t kMaxEntries = 50;
 constexpr int kThumbnailMax = 320;
 constexpr int kPreviewLimit = 240;
@@ -104,6 +105,41 @@ std::wstring CollapsePreview(const std::wstring& text) {
 std::wstring BaseName(const std::wstring& path) {
     const size_t slash = path.find_last_of(L"\\/");
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+// 剪贴板所有者进程映像名：截屏工具（Snipping Tool / Snip & Sketch）据此被识别。
+// 只在首次捕获图片时查询一次，开销有界。
+std::wstring ClipboardOwnerProcessName() {
+    const HWND owner = GetClipboardOwner();
+    if (owner == nullptr) {
+        return {};
+    }
+    DWORD process_id = 0;
+    GetWindowThreadProcessId(owner, &process_id);
+    if (process_id == 0) {
+        return {};
+    }
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
+    if (process == nullptr) {
+        return {};
+    }
+    wchar_t buffer[MAX_PATH]{};
+    DWORD size = MAX_PATH;
+    const bool queried = QueryFullProcessImageNameW(process, 0, buffer, &size) != FALSE;
+    CloseHandle(process);
+    return queried ? BaseName(std::wstring(buffer, size)) : std::wstring();
+}
+
+// 剪贴板所有者窗口类名：系统截图经剪贴板服务窗口（CLIPBRDWNDCLASS）写入，
+// 普通应用复制图片时所有者是应用自己的窗口类。
+std::wstring ClipboardOwnerClassName() {
+    const HWND owner = GetClipboardOwner();
+    if (owner == nullptr) {
+        return {};
+    }
+    wchar_t buffer[128]{};
+    const int length = GetClassNameW(owner, buffer, 128);
+    return length > 0 ? std::wstring(buffer, static_cast<size_t>(length)) : std::wstring();
 }
 
 std::wstring FilesPreview(const std::vector<std::wstring>& files) {
@@ -217,56 +253,6 @@ void BackupUnreadableIndex(const std::wstring& path) {
     }
 }
 
-std::wstring KindToText(ClipKind kind) {
-    switch (kind) {
-        case ClipKind::Text:
-            return L"text";
-        case ClipKind::Image:
-            return L"image";
-        case ClipKind::Files:
-            return L"files";
-    }
-    return L"text";
-}
-
-ClipKind TextToKind(const std::wstring& value) {
-    if (value == L"image") {
-        return ClipKind::Image;
-    }
-    if (value == L"files") {
-        return ClipKind::Files;
-    }
-    return ClipKind::Text;
-}
-
-std::wstring JoinFiles(const std::vector<std::wstring>& files) {
-    std::wstring joined;
-    for (size_t i = 0; i < files.size(); ++i) {
-        if (i > 0) {
-            joined.push_back(L'\n');
-        }
-        joined += files[i];
-    }
-    return joined;
-}
-
-std::vector<std::wstring> SplitFiles(const std::wstring& value) {
-    std::vector<std::wstring> files;
-    size_t start = 0;
-    for (;;) {
-        const size_t newline = value.find(L'\n', start);
-        if (newline == std::wstring::npos) {
-            if (start < value.size()) {
-                files.push_back(value.substr(start));
-            }
-            break;
-        }
-        files.push_back(value.substr(start, newline - start));
-        start = newline + 1;
-    }
-    return files;
-}
-
 bool BuildDropFilesBuffer(const std::vector<std::wstring>& files,
                           std::vector<std::uint8_t>* out) {
     if (out == nullptr) {
@@ -368,24 +354,6 @@ bool PrepareClipboardBlocks(const ClipEntry& entry,
     return false;
 }
 
-void SetCopyMarker() {
-    const UINT format = ClipboardFormat(L"Glasswing.ClipboardCopy");
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, sizeof(std::uint8_t));
-    if (memory == nullptr) {
-        return;
-    }
-    void* target = GlobalLock(memory);
-    if (target == nullptr) {
-        GlobalFree(memory);
-        return;
-    }
-    *static_cast<std::uint8_t*>(target) = 1;
-    GlobalUnlock(memory);
-    if (SetClipboardData(format, memory) == nullptr) {
-        GlobalFree(memory);
-    }
-}
-
 bool WritePreparedClipboard(std::vector<ClipboardBlock>* blocks) {
     bool written = false;
     for (int attempt = 0; attempt < 3 && !written; ++attempt) {
@@ -396,7 +364,7 @@ bool WritePreparedClipboard(std::vector<ClipboardBlock>* blocks) {
         }
         EmptyClipboard();
         // 标记仅用于避免自身再次捕获，写入失败不影响正文
-        SetCopyMarker();
+        clipboard::MarkOwnCopy();
         written = true;
         for (auto& block : *blocks) {
             if (SetClipboardData(block.format, block.memory) == nullptr) {
@@ -442,6 +410,9 @@ struct ClipboardHistory::Impl {
     bool index_queued{false};
     // 界面线程持有：供本次会话直接复制文本，避免落盘与读取竞态
     std::map<std::uint64_t, std::wstring> text_cache;
+    // 复制写回的真实结果：工作线程写入并投递消息，界面线程取走后再给反馈
+    std::mutex result_mutex;
+    std::vector<ClipCopyResult> copy_results;
 
     void PushCapture(Captured capture) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -477,52 +448,41 @@ bool ClipboardHistory::Start(HWND notify, const std::wstring& root) {
         return false;
     }
 
-    const auto lines = store::ReadLines(index_path_);
-    if (!lines.empty() && lines.front() == kHeader) {
+    const auto index = store::ReadLines(index_path_);
+    const bool index_ok =
+        index.status == store::ReadStatus::Ok && index.lines.front() == kHeader;
+    if (index_ok) {
+        const auto& lines = index.lines;
         for (size_t i = 1; i < lines.size(); ++i) {
-            const auto fields = [&]() {
-                std::vector<std::wstring> parts;
-                size_t start = 0;
-                for (;;) {
-                    const size_t tab = lines[i].find(L'\t', start);
-                    if (tab == std::wstring::npos) {
-                        parts.push_back(lines[i].substr(start));
-                        break;
-                    }
-                    parts.push_back(lines[i].substr(start, tab - start));
-                    start = tab + 1;
-                }
-                return parts;
-            }();
-            if (fields.size() != 8 || fields[0] != L"entry") {
+            // 编解码由纯数据层统一负责：格式细节不在服务里重复实现
+            ClipIndexEntry parsed;
+            if (!ParseClipboardIndexLine(lines[i], &parsed)) {
                 continue;
             }
             ClipEntry entry;
-            try {
-                entry.id = std::stoull(fields[1]);
-                entry.kind = TextToKind(store::UnescapeField(fields[2]));
-                entry.timestamp_ms = std::stoull(fields[3]);
-                entry.content_hash = std::stoull(fields[4]);
-            } catch (...) {
-                continue;
-            }
-            entry.payload_path = store::UnescapeField(fields[5]);
-            entry.preview = store::UnescapeField(fields[6]);
-            entry.files = SplitFiles(store::UnescapeField(fields[7]));
-            if (entry.id == 0) {
-                continue;
-            }
+            entry.id = parsed.id;
+            entry.kind = parsed.kind;
+            entry.timestamp_ms = parsed.timestamp_ms;
+            entry.content_hash = parsed.content_hash;
+            entry.payload_path = std::move(parsed.payload_path);
+            entry.preview = std::move(parsed.preview);
+            entry.files = std::move(parsed.files);
             next_id_ = std::max(next_id_, entry.id + 1);
             entries_.push_back(std::move(entry));
         }
-    } else {
-        // 索引缺失属于首次运行；存在但无法解析则先备份现场
+    } else if (index.status == store::ReadStatus::Malformed ||
+               (index.status == store::ReadStatus::Ok && index.lines.front() != kHeader)) {
+        // 索引存在但内容损坏：先备份现场再重建；缺失与读取失败都不备份
         BackupUnreadableIndex(index_path_);
     }
 
     started_ = true;
-    Prune();
-    CleanupOrphanPayloads();
+    // 只有索引完整可用时才做修剪与孤儿回收：索引缺失或读取失败时条目集合未知，
+    // 此时删除“未被引用”的负载等于销毁用户数据。
+    if (index_ok) {
+        Prune();
+        CleanupOrphanPayloads();
+    }
     AddClipboardFormatListener(notify_);
     RequestThumbnails();
     Log::Info("剪贴板历史已启动 entries=" + std::to_string(entries_.size()));
@@ -532,6 +492,10 @@ bool ClipboardHistory::Start(HWND notify, const std::wstring& root) {
 void ClipboardHistory::Stop() {
     RequestStop();
     WaitStopped(2000);
+}
+
+void ClipboardHistory::SetImageObserver(ClipImageObserver observer) {
+    image_observer_ = std::move(observer);
 }
 
 void ClipboardHistory::RequestStop() {
@@ -589,8 +553,7 @@ void ClipboardHistory::Capture() {
             KillTimer(notify_, kClipboardRetryTimer);
         }
     }
-    if (!CanIncludeContent() ||
-        IsClipboardFormatAvailable(ClipboardFormat(L"Glasswing.ClipboardCopy"))) {
+    if (!CanIncludeContent() || clipboard::HasOwnCopyMarker()) {
         CloseClipboard();
         return;
     }
@@ -716,15 +679,15 @@ bool ClipboardHistory::CaptureImage() {
         format = CF_DIBV5;
     }
     if (!IsClipboardFormatAvailable(format)) {
-        return false;
+        return CaptureImagePng();
     }
     HANDLE handle = GetClipboardData(format);
     if (handle == nullptr) {
-        return false;
+        return CaptureImagePng();
     }
     const SIZE_T size = GlobalSize(handle);
     if (size <= sizeof(BITMAPINFOHEADER) || size > kMaxPayloadBytes) {
-        return false;
+        return CaptureImagePng();
     }
     const auto* data = static_cast<const std::uint8_t*>(GlobalLock(handle));
     if (data == nullptr) {
@@ -735,19 +698,25 @@ bool ClipboardHistory::CaptureImage() {
         (header->biBitCount != 24 && header->biBitCount != 32) || header->biWidth <= 0 ||
         header->biHeight == 0) {
         GlobalUnlock(handle);
-        return false;
+        // 无法直读的 DIB 交给 PNG 通道：截屏工具通常同时提供无损 PNG
+        return CaptureImagePng();
     }
     std::vector<std::uint8_t> dib(data, data + size);
     GlobalUnlock(handle);
+    // 所有者进程与窗口类只在真正读到图片时查询：文本与文件捕获不承担该开销
+    const std::wstring producer = ClipboardOwnerProcessName();
+    const std::wstring owner_class = ClipboardOwnerClassName();
 
     const std::uint64_t id = NextId();
     const std::wstring path = root_ + L"\\img_" + std::to_wstring(id) + L".png";
     const std::uint64_t captured_ms = NowUnixMs();
     const std::uint64_t generation = capture_generation_;
+    ClipImageObserver observer = image_observer_;
     auto impl = impl_;
     HWND notify = notify_;
     const bool submitted = impl->job->SubmitCommand(
-        [impl, notify, id, path, payload = std::move(dib), captured_ms, generation]() {
+        [impl, notify, id, path, payload = std::move(dib), captured_ms, generation, producer,
+         owner_class, observer]() {
             if (!image::SavePngFromDib(path, payload.data(), payload.size())) {
                 Log::Warn("剪贴板图片保存失败");
                 DeleteFileW(path.c_str());
@@ -766,6 +735,19 @@ bool ClipboardHistory::CaptureImage() {
             captured.preview = L"图片 " + std::to_wstring(width) + L" × " +
                                std::to_wstring(height);
             captured.thumbnail = image::DecodeFile(path, kThumbnailMax);
+            if (observer && captured.thumbnail) {
+                // 观察者在当前工作线程同步固定负载，之后剪贴板条目可被安全淘汰
+                ClipImageCapture observation;
+                observation.payload_path = path;
+                observation.producer_exe = producer;
+                observation.owner_class = owner_class;
+                observation.thumbnail = captured.thumbnail;
+                observation.pixel_hash = HashImagePixels(*captured.thumbnail);
+                observation.captured_ms = captured_ms;
+                observation.width = static_cast<int>(width);
+                observation.height = static_cast<int>(height);
+                observer(observation);
+            }
             impl->PushCapture(std::move(captured));
             if (notify != nullptr) {
                 PostMessageW(notify, msg::kClipboardChanged, 0, 0);
@@ -773,6 +755,86 @@ bool ClipboardHistory::CaptureImage() {
         });
     if (!submitted) {
         Log::Warn("剪贴板图片任务被丢弃（队列已满）");
+        return false;
+    }
+    return true;
+}
+
+bool ClipboardHistory::CaptureImagePng() {
+    const UINT format = ClipboardFormat(L"PNG");
+    if (format == 0 || !IsClipboardFormatAvailable(format)) {
+        return false;
+    }
+    HANDLE handle = GetClipboardData(format);
+    if (handle == nullptr) {
+        return false;
+    }
+    const SIZE_T size = GlobalSize(handle);
+    if (size == 0 || size > kMaxPayloadBytes) {
+        return false;
+    }
+    const auto* data = static_cast<const std::uint8_t*>(GlobalLock(handle));
+    if (data == nullptr) {
+        return false;
+    }
+    std::vector<std::uint8_t> bytes(data, data + size);
+    GlobalUnlock(handle);
+    const std::wstring producer = ClipboardOwnerProcessName();
+    const std::wstring owner_class = ClipboardOwnerClassName();
+
+    const std::uint64_t id = NextId();
+    const std::wstring path = root_ + L"\\img_" + std::to_wstring(id) + L".png";
+    const std::uint64_t captured_ms = NowUnixMs();
+    const std::uint64_t generation = capture_generation_;
+    ClipImageObserver observer = image_observer_;
+    auto impl = impl_;
+    HWND notify = notify_;
+    const bool submitted = impl->job->SubmitCommand(
+        [impl, notify, id, path, payload = std::move(bytes), captured_ms, generation, producer,
+         owner_class, observer]() {
+            if (!WriteAllBytes(path, payload.data(), payload.size())) {
+                Log::Warn("剪贴板 PNG 保存失败");
+                DeleteFileW(path.c_str());
+                return;
+            }
+            ImageRef thumbnail = image::DecodeFile(path, kThumbnailMax);
+            if (!thumbnail) {
+                Log::Warn("剪贴板 PNG 解码失败");
+                DeleteFileW(path.c_str());
+                return;
+            }
+            int width = thumbnail->width;
+            int height = thumbnail->height;
+            image::ReadFileSize(path, &width, &height);
+            Impl::Captured captured;
+            captured.id = id;
+            captured.hash = Fnv1a(payload.data(), payload.size());
+            captured.captured_ms = captured_ms;
+            captured.generation = generation;
+            captured.kind = ClipKind::Image;
+            captured.payload_path = path;
+            captured.preview = L"图片 " + std::to_wstring(width) + L" × " +
+                               std::to_wstring(height);
+            captured.thumbnail = thumbnail;
+            if (observer) {
+                ClipImageCapture observation;
+                observation.payload_path = path;
+                observation.producer_exe = producer;
+                observation.owner_class = owner_class;
+                observation.thumbnail = thumbnail;
+                observation.pixel_hash = HashImagePixels(*thumbnail);
+                observation.captured_ms = captured_ms;
+                observation.width = width;
+                observation.height = height;
+                observer(observation);
+            }
+            impl->PushCapture(std::move(captured));
+            if (notify != nullptr) {
+                PostMessageW(notify, msg::kClipboardChanged, 0, 0);
+            }
+        });
+    if (!submitted) {
+        Log::Warn("剪贴板 PNG 任务被丢弃（队列已满）");
         return false;
     }
     return true;
@@ -921,27 +983,21 @@ void ClipboardHistory::CleanupOrphanPayloads() {
 }
 
 std::vector<std::wstring> ClipboardHistory::BuildIndexLines() const {
-    std::vector<std::wstring> lines;
-    lines.reserve(entries_.size() + 1);
-    lines.emplace_back(kHeader);
+    // 编解码与索引头由纯数据层统一给出，服务只负责把运行期条目映射为持久化契约
+    std::vector<ClipIndexEntry> metas;
+    metas.reserve(entries_.size());
     for (const auto& entry : entries_) {
-        std::wstring line = L"entry\t";
-        line += std::to_wstring(entry.id);
-        line += L'\t';
-        line += KindToText(entry.kind);
-        line += L'\t';
-        line += std::to_wstring(entry.timestamp_ms);
-        line += L'\t';
-        line += std::to_wstring(entry.content_hash);
-        line += L'\t';
-        line += store::EscapeField(entry.payload_path);
-        line += L'\t';
-        line += store::EscapeField(entry.preview);
-        line += L'\t';
-        line += store::EscapeField(JoinFiles(entry.files));
-        lines.push_back(std::move(line));
+        ClipIndexEntry meta;
+        meta.id = entry.id;
+        meta.kind = entry.kind;
+        meta.timestamp_ms = entry.timestamp_ms;
+        meta.content_hash = entry.content_hash;
+        meta.payload_path = entry.payload_path;
+        meta.preview = entry.preview;
+        meta.files = entry.files;
+        metas.push_back(std::move(meta));
     }
-    return lines;
+    return SerializeClipboardIndex(metas);
 }
 
 void ClipboardHistory::SaveIndex() {
@@ -1030,16 +1086,39 @@ bool ClipboardHistory::Copy(std::uint64_t id) {
         }
     }
     auto impl = impl_;
-    return impl->job->SubmitCommand([entry, cached_text]() {
+    const HWND notify = notify_;
+    return impl->job->SubmitCommand([impl, entry, cached_text, notify]() {
+        bool ok = false;
         std::vector<ClipboardBlock> blocks;
         if (!PrepareClipboardBlocks(entry, cached_text, &blocks)) {
             Log::Warn("剪贴板写入准备失败 id=" + std::to_string(entry.id));
-            return;
-        }
-        if (!WritePreparedClipboard(&blocks)) {
+        } else if (!WritePreparedClipboard(&blocks)) {
             Log::Warn("写入剪贴板失败 id=" + std::to_string(entry.id));
+        } else {
+            ok = true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(impl->result_mutex);
+            impl->copy_results.push_back(ClipCopyResult{entry.id, ok});
+            // 界面未及取走时只保留最近结果，避免长期运行下无限增长
+            if (impl->copy_results.size() > 64) {
+                impl->copy_results.erase(impl->copy_results.begin());
+            }
+        }
+        if (notify != nullptr) {
+            PostMessageW(notify, msg::kClipboardCopyDone, 0, 0);
         }
     });
+}
+
+std::vector<ClipCopyResult> ClipboardHistory::TakeCopyResults() {
+    std::vector<ClipCopyResult> results;
+    if (!impl_) {
+        return results;
+    }
+    std::lock_guard<std::mutex> lock(impl_->result_mutex);
+    results.swap(impl_->copy_results);
+    return results;
 }
 
 bool ClipboardHistory::Remove(std::uint64_t id) {

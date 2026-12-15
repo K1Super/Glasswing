@@ -4,6 +4,7 @@
 
 #include "platform/file_status.h"
 #include "platform/shell_icon.h"
+#include "ui/core/frame_clock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +28,19 @@ void IslandWindow::RequestFileIcons() {
             actions_.ensure_file_icon(path);
         }
     }
+}
+
+void IslandWindow::PollFileStatus() {
+    if (!visible_ || state_ != IslandState::Expanded || tab_ != IslandTab::Files ||
+        dock_hidden_ > 0.5f || staging_.items().empty()) {
+        KillTimer(hwnd(), kFilePollTimer);
+        return;
+    }
+    // 缓存 TTL 为 5 秒：每 2 秒询问一次即可让外部删除在 5 秒内反映到列表
+    for (const auto& path : staging_.items()) {
+        file_status_.Query(path);
+    }
+    SetTimer(hwnd(), kFilePollTimer, 2000, nullptr);
 }
 
 void IslandWindow::OnMediaChanged() {
@@ -80,7 +94,8 @@ void IslandWindow::OnClipboardChanged() {
             copied_id_ = 0;
         }
     }
-    if (hover_row_ >= static_cast<int>(clipboard_.entries().size())) {
+    if (tab_ == IslandTab::Clipboard &&
+        hover_row_ >= static_cast<int>(clipboard_.entries().size())) {
         hover_row_ = -1;
         hover_id_ = -1;
         hover_.Set(-1);
@@ -88,18 +103,71 @@ void IslandWindow::OnClipboardChanged() {
     Refresh();
 }
 
+void IslandWindow::OnScreenshotsChanged() {
+    // 只有条目集合发生结构变化（新增、去重置顶、删除、清空）才会改变行索引，
+    // 此时必须撤销仍指向旧行的按下目标；缩略图与预览完成不应打断点击或拖动
+    const std::uint64_t structure = screenshots_.structureRevision();
+    if (structure != shot_structure_revision_) {
+        shot_structure_revision_ = structure;
+        CancelPress();
+    }
+    const auto results = screenshots_.TakeCopyResults();
+    if (!results.empty()) {
+        const double now = AnimationClockSeconds();
+        for (const auto& result : results) {
+            if (result.ok) {
+                copied_shot_id_ = result.id;
+                copied_shot_until_ = now + island_timing::kCopiedFeedbackSeconds;
+            } else {
+                if (copied_shot_id_ == result.id) {
+                    copied_shot_id_ = 0;
+                    copied_shot_until_ = 0.0;
+                }
+                ShowToast(L"复制失败", false);
+            }
+        }
+    }
+    if (shot_open_id_ != 0) {
+        const ScreenshotEntry* entry = ScreenshotNow(shot_open_id_);
+        if (entry == nullptr) {
+            // 条目已被删除或清空：预览必须立即退场，不能继续显示悬空引用
+            CloseScreenshotPreview();
+        } else {
+            screenshots_.RequestPreview(shot_open_id_);
+            if (entry->preview && shot_preview_identity_ != entry->preview->id) {
+                if (shot_preview_identity_ != 0) {
+                    ForgetImage(shot_preview_identity_);
+                }
+                shot_preview_identity_ = entry->preview->id;
+            }
+        }
+    }
+    if (state_ == IslandState::Expanded && tab_ == IslandTab::Screenshots) {
+        screenshots_.RequestThumbnails();
+    }
+    ClampScrolls();
+    if (tab_ == IslandTab::Screenshots &&
+        hover_row_ >= static_cast<int>(screenshots_.entries().size())) {
+        hover_row_ = -1;
+        hover_id_ = -1;
+        hover_.Set(-1);
+    }
+    ArmFeedbackTimer();
+    Refresh();
+}
+
 void IslandWindow::OnStagingChanged() {
     CancelPress();
     ClampScrolls();
-    for (const auto& path : staging_.items()) {
-        file_status_.Query(path);
-    }
+    // 状态探测只在暂存页可见时进行，进入页面后由周期定时器按 TTL 刷新
+    PollFileStatus();
     if (!selected_file_.empty() &&
         std::find(staging_.items().begin(), staging_.items().end(), selected_file_) ==
             staging_.items().end()) {
         selected_file_.clear();
     }
-    if (hover_row_ >= static_cast<int>(staging_.items().size())) {
+    if (tab_ == IslandTab::Files &&
+        hover_row_ >= static_cast<int>(staging_.items().size())) {
         hover_row_ = -1;
         hover_id_ = -1;
         hover_.Set(-1);
@@ -126,13 +194,35 @@ void IslandWindow::OnFileStatusChanged() {
     }
 }
 
-void IslandWindow::SetTheme(Theme theme) {
-    if (theme_ == theme) {
-        return;
-    }
-    theme_ = theme;
-    island_ = MakeIslandPalette(theme_);
-    Refresh();
+void IslandWindow::SetAppearance(ThemeKind kind, Tone system_tone,
+                                 const SceneSample& capsule_scene,
+                                 const SceneSample& panel_scene, bool animate) {
+    kind_ = kind;
+    system_tone_ = system_tone;
+    capsule_scene_ = capsule_scene;
+    panel_scene_ = panel_scene;
+    ApplyRoleTokens(animate);
+}
+
+void IslandWindow::SetSceneSample(const SceneSample& capsule_scene,
+                                  const SceneSample& panel_scene) {
+    capsule_scene_ = capsule_scene;
+    panel_scene_ = panel_scene;
+    ApplyRoleTokens(true);
+}
+
+void IslandWindow::ApplyRoleTokens(bool animate) {
+    const bool panel = state_ == IslandState::Expanded;
+    const SurfaceRole role = panel ? SurfaceRole::IslandPanel : SurfaceRole::IslandCapsule;
+    const SceneSample& sample = panel ? panel_scene_ : capsule_scene_;
+    const ThemeTokens tokens =
+        ResolveTheme(kind_, system_tone_, role, sample, preferred_tone_);
+    preferred_tone_ = tokens.tone;
+    SetThemeTokens(tokens, animate);
+}
+
+void IslandWindow::OnThemeApplied(const ThemeTokens& tokens) {
+    island_ = MakeIslandPaletteView(tokens);
 }
 
 }  // namespace gw

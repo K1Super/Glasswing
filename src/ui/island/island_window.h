@@ -4,8 +4,10 @@
 #include "platform/clipboard_history.h"
 #include "platform/icon_cache.h"
 #include "platform/media_session.h"
+#include "platform/screenshot_store.h"
 #include "platform/staging_store.h"
 #include "ui/core/composited_window.h"
+#include "ui/core/entrance_timeline.h"
 #include "ui/core/hover_fade.h"
 #include "ui/core/logo_motion.h"
 #include "ui/island/island_layout.h"
@@ -32,29 +34,37 @@ struct IslandActions {
 };
 
 // 灵动岛：胶囊、速览、面板三态形变。
-// 媒体、剪贴板与文件暂存共用同一无染色透明玻璃表面：不铺底色，
+// 媒体、截图、剪贴板与文件暂存共用同一无染色透明玻璃表面：不铺底色，
 // 桌面内容由合成器逐像素实时透出，材质本身不使用白色或黑色填充。
 class IslandWindow : public CompositedWindow {
 public:
     IslandWindow(Graphics& graphics,
                  MediaSession& media,
                  ClipboardHistory& clipboard,
+                 ScreenshotStore& screenshots,
                  StagingStore& staging,
                  IconCache& icons,
                  ShellEnvironmentCache& environment,
-                 FileStatusCache& file_status,
-                 Theme theme);
+                 FileStatusCache& file_status);
     ~IslandWindow() override;
 
     bool CreateInstance();
     void SetActions(IslandActions actions);
     void ShowIsland();
-    void HideIsland();
+    // time_scale 压缩全部退场时长：关机/注销使用更短的收回节奏
+    void HideIsland(float time_scale = 1.0f);
     void Expand();
-    void SetTheme(Theme theme);
+    // 应用层下发主题与环境光样本；胶囊与面板分别解析，形变时由基类过渡令牌。
+    void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& capsule_scene,
+                       const SceneSample& panel_scene, bool animate);
+    void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene);
 
     void OnMediaChanged();
     void OnClipboardChanged();
+    // 剪贴板写回完成：按真实成功/失败给出反馈，不再以入队成功冒充复制成功
+    void OnCopyCompleted();
+    // 截图库变化：合并入库结果、刷新缩略图与预览，并回传复制结果
+    void OnScreenshotsChanged();
     void OnStagingChanged();
     void OnImagesReady();
     void OnFileStatusChanged();
@@ -84,7 +94,7 @@ protected:
     void OnDisplayChange() override;
     void OnSettingChange() override;
     void OnCaptureChanged() override;
-    void OnRevealEnded() override;
+    void OnThemeApplied(const ThemeTokens& tokens) override;
 
 private:
     friend class IslandDropTarget;
@@ -97,6 +107,8 @@ private:
     void UpdateTimelineTimer();
     void UpdateOutsideWatch(bool enabled);
     IslandLayout CurrentLayout() const;
+    // 按当前形态解析胶囊/面板令牌；形态切换时由基类做颜色过渡。
+    void ApplyRoleTokens(bool animate);
     const MediaSnapshot* MediaNow() const;
     // 媒体常驻胶囊：快照可用即默认展示封面与曲目，无需悬浮或展开
     bool MediaPresent() const;
@@ -124,7 +136,18 @@ private:
     void ClearInteraction();
     void HandleTab(IslandTab tab);
     void HandleClipboardClick(std::uint64_t id);
-    void ClearList(bool files);
+    void HandleClipboardRemove(std::uint64_t id);
+    void HandleScreenshotCopy(std::uint64_t id);
+    void HandleScreenshotRemove(std::uint64_t id);
+    void OpenScreenshotPreview(std::uint64_t id);
+    void CloseScreenshotPreview();
+    const ScreenshotEntry* ScreenshotNow(std::uint64_t id) const;
+    // 列表页条目数：滚动边界与命中都以该入口为准
+    int ItemCountFor(IslandTab tab) const;
+    // 行内移除的二次确认是否仍在该条目的确认窗口内
+    bool ConfirmRemoveArmed(std::uint64_t id) const;
+    bool ConfirmScreenshotRemoveArmed(std::uint64_t id) const;
+    void ClearList(IslandTab tab);
     bool BeginScrollDrag(float y);
     void UpdateScrollDrag(float y);
     void EndScrollDrag();
@@ -134,12 +157,18 @@ private:
     void ClampScrolls();
     void CancelSeek();
     void ShowToast(std::wstring text, bool success);
+    // 反馈只有一个定时器：统一按最近到期的截止时间布防
+    void ArmFeedbackTimer();
     void ClearToast();
     float ToastAlpha() const;
     void StartFeedbackTimer(UINT milliseconds);
     void RequestFileIcons();
+    // 暂存页可见期间的周期状态探测：外部删除在缓存 TTL 内反映到列表
+    void PollFileStatus();
     void EnsureDropTarget();
     void ReleaseDropTarget();
+    // 拖入时临时切到暂存页，离开或落下后把用户原来的页签还回去
+    void RestoreTabAfterDrag();
 
     // 绘制
     void DrawShell(Painter& painter, float width, float height);
@@ -154,6 +183,8 @@ private:
     void DrawToast(Painter& painter, const IslandLayout& layout);
     void DrawMedia(Painter& painter, const IslandLayout& layout);
     void DrawClipboard(Painter& painter, const IslandLayout& layout);
+    void DrawScreenshots(Painter& painter, const IslandLayout& layout);
+    void DrawScreenshotPreview(Painter& painter, const IslandLayout& layout);
     void DrawFiles(Painter& painter, const IslandLayout& layout);
     void DrawPlayGlyph(Painter& painter, const RectF& rect, bool playing,
                        const D2D1_COLOR_F& color, float scale);
@@ -167,16 +198,23 @@ private:
     static constexpr UINT kOutsideTimer = 0x4953;
     static constexpr UINT kTimelineTimer = 0x4954;
     static constexpr UINT kFeedbackTimer = 0x4955;
+    // 暂存页可见期间的周期状态探测：外部删除文件后列表会在 TTL 内自行刷新
+    static constexpr UINT kFilePollTimer = 0x4956;
 
     MediaSession& media_;
     ClipboardHistory& clipboard_;
+    ScreenshotStore& screenshots_;
     StagingStore& staging_;
     IconCache& icons_;
     ShellEnvironmentCache& environment_;
     FileStatusCache& file_status_;
     IslandActions actions_{};
     MediaSnapshotRef media_snapshot_{};
-    Theme theme_{Theme::Dark};
+    ThemeKind kind_{ThemeKind::Adaptive};
+    Tone system_tone_{Tone::Dark};
+    Tone preferred_tone_{Tone::Dark};
+    SceneSample capsule_scene_{};
+    SceneSample panel_scene_{};
     IslandPalette island_{};
     // 徽记形态：悬浮振翅、按压收翅、点击脉冲与媒体播放律动
     LogoMotion logo_motion_;
@@ -192,13 +230,19 @@ private:
     bool morphing_{false};
 
     IslandTab tab_{IslandTab::Media};
-    float clipboard_scroll_{0.0f};
-    float clipboard_target_{0.0f};
-    float files_scroll_{0.0f};
-    float files_target_{0.0f};
+    // 各列表页共享同一套滚动模型，按页签索引分别保存
+    float scroll_[kIslandTabCount]{};
+    float scroll_target_[kIslandTabCount]{};
     float scroll_velocity_{0.0f};
     double tab_transition_started_{0.0};
     bool tab_transition_active_{false};
+    // 截图预览：非零表示当前以全幅预览接管截图列表区
+    std::uint64_t shot_open_id_{0};
+    double shot_opened_at_{0.0};
+    // 当前预览位图的永久身份：关闭预览时同步释放绘制器缓存
+    std::uint64_t shot_preview_identity_{0};
+    // 最近一次已消费的截图条目结构版本：仅在行索引变化时撤销按下目标
+    std::uint64_t shot_structure_revision_{0};
 
     HoverFade hover_;
     int hover_id_{-1};
@@ -210,6 +254,9 @@ private:
     bool hover_enter_armed_{false};
     bool hover_leave_armed_{false};
     bool peek_suppressed_{false};
+    // 顶端热区：壳体收进屏幕顶端后，光标落在边缘条上即视为与岛交互；
+    // 壳体下滑离开光标的那一瞬间不能判为离岛，否则速览会被吞掉。
+    bool top_hot_zone_{false};
     bool outside_watch_{false};
     bool outside_button_down_{false};
     bool outside_press_outside_{false};
@@ -222,6 +269,11 @@ private:
     double dock_anim_started_{0.0};
     // 最近一次与灵动岛的真实交互时刻：闲置满计时即自动收起
     double idle_from_{0.0};
+    // 入场/退场：自屏幕顶部滑入与向上收回，内容透明度按同一时间线推进
+    EntranceTimeline entrance_{IslandEntranceSpec()};
+    bool exit_slide_pending_{false};
+    float exit_slide_scale_{1.0f};
+    static EntranceSpec IslandEntranceSpec();
 
     // 按下-释放语义：动作在释放时执行，拖动越过后取消点击
     IslandHit pressed_hit_{};
@@ -252,6 +304,15 @@ private:
 
     std::uint64_t copied_id_{0};
     double copied_until_{0.0};
+    // 行内移除：先布防确认，同一条目在窗口内再次点击才执行删除
+    std::uint64_t confirm_remove_id_{0};
+    double confirm_remove_until_{0.0};
+    // 截图与剪贴板是两套独立 id 空间：反馈与确认状态必须分开保存，
+    // 否则同号条目会在另一页错误显示「已复制」或「确认」
+    std::uint64_t copied_shot_id_{0};
+    double copied_shot_until_{0.0};
+    std::uint64_t confirm_shot_id_{0};
+    double confirm_shot_until_{0.0};
 
     std::wstring toast_text_;
     bool toast_success_{false};
@@ -264,6 +325,9 @@ private:
     std::vector<std::wstring> requested_icons_;
     IslandDropTarget* drop_target_{nullptr};
     bool drop_registered_{false};
+    // 拖放临时切页：记录进入拖放前的页签，结束拖放时恢复
+    IslandTab drag_previous_tab_{IslandTab::Media};
+    bool drag_tab_switched_{false};
     bool visible_{false};
 };
 

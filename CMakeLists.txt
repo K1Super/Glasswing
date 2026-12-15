@@ -33,9 +33,14 @@ set(GW_SOURCES
     src/platform/app_identity.cpp
     src/platform/async_job.cpp
     src/platform/autostart.cpp
+    src/platform/backdrop_probe.cpp
+    src/platform/backdrop_stats.cpp
+    src/platform/clipboard_index.cpp
     src/platform/clipboard_history.cpp
+    src/platform/clipboard_marker.cpp
     src/platform/drop_paths.cpp
     src/platform/file_status.cpp
+    src/platform/folder_watch.cpp
     src/platform/icon_cache.cpp
     src/platform/image_decode.cpp
     src/platform/log.cpp
@@ -43,6 +48,8 @@ set(GW_SOURCES
     src/platform/persistence.cpp
     src/platform/pinned_store.cpp
     src/platform/preferences.cpp
+    src/platform/screenshot_index.cpp
+    src/platform/screenshot_store.cpp
     src/platform/shell_environment.cpp
     src/platform/shell_icon.cpp
     src/platform/shortcut.cpp
@@ -54,6 +61,8 @@ set(GW_SOURCES
     src/ui/core/composited_window.cpp
     src/ui/core/composited_window_animation.cpp
     src/ui/core/composited_window_device.cpp
+    src/ui/core/contrast.cpp
+    src/ui/core/entrance_timeline.cpp
     src/ui/core/frame_clock.cpp
     src/ui/core/geometry.cpp
     src/ui/core/graphics.cpp
@@ -63,6 +72,7 @@ set(GW_SOURCES
     src/ui/core/motion.cpp
     src/ui/core/painter.cpp
     src/ui/core/theme.cpp
+    src/ui/core/theme_transition.cpp
     src/ui/island/island_layout.cpp
     src/ui/island/island_window.cpp
     src/ui/island/island_window_actions.cpp
@@ -72,12 +82,19 @@ set(GW_SOURCES
     src/ui/island/island_window_input.cpp
     src/ui/island/island_window_lists.cpp
     src/ui/island/island_window_media.cpp
+    src/ui/taskbar/dock_indicator.cpp
     src/ui/taskbar/dock_layout.cpp
     src/ui/taskbar/dock_model.cpp
+    src/ui/taskbar/dock_preview.cpp
     src/ui/taskbar/dock_window.cpp
     src/ui/taskbar/dock_window_draw.cpp
     src/ui/taskbar/dock_window_input.cpp
+    src/ui/taskbar/dock_window_preview.cpp
     src/ui/taskbar/menu_window.cpp
+    src/ui/taskbar/preview_layout.cpp
+    src/ui/taskbar/preview_thumbnail_layer.cpp
+    src/ui/taskbar/preview_window.cpp
+    src/ui/taskbar/preview_window_draw.cpp
     src/ui/taskbar/tooltip_window.cpp
 )
 
@@ -101,28 +118,39 @@ target_include_directories(Glasswing PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}")
 set_target_properties(Glasswing PROPERTIES VS_DPI_AWARE "PerMonitor")
 target_link_libraries(Glasswing PRIVATE
-    d2d1 d3d11 dwrite windowscodecs dcomp dwmapi shlwapi shell32 ole32 oleaut32 propsys
+    d2d1 d3d11 dxgi dwrite windowscodecs dcomp dwmapi shlwapi shell32 ole32 oleaut32 propsys
     user32 gdi32 shcore WindowsApp gdiplus version uuid advapi32)
 
 add_executable(GlasswingTests
     src/tests/tests.cpp
     src/platform/app_identity.cpp
+    src/platform/async_job.cpp
+    src/platform/backdrop_stats.cpp
+    src/platform/clipboard_index.cpp
     src/platform/icon_cache.cpp
     src/platform/image_decode.cpp
     src/platform/log.cpp
+    src/platform/persistence.cpp
+    src/platform/preferences.cpp
     src/platform/pinned_store.cpp
+    src/platform/screenshot_index.cpp
     src/platform/shell_icon.cpp
     src/platform/staging_store.cpp
     src/platform/store_format.cpp
     src/platform/win_util.cpp
     src/ui/core/geometry.cpp
+    src/ui/core/entrance_timeline.cpp
     src/ui/core/image.cpp
     src/ui/core/logo_motion.cpp
     src/ui/core/motion.cpp
+    src/ui/core/contrast.cpp
     src/ui/core/theme.cpp
+    src/ui/core/theme_transition.cpp
     src/ui/island/island_layout.cpp
+    src/ui/taskbar/dock_indicator.cpp
     src/ui/taskbar/dock_layout.cpp
     src/ui/taskbar/dock_model.cpp
+    src/ui/taskbar/preview_layout.cpp
 )
 gw_common(GlasswingTests)
 target_link_libraries(GlasswingTests PRIVATE shell32 ole32 shlwapi shcore windowscodecs gdi32

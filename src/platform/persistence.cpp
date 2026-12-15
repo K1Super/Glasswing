@@ -68,7 +68,12 @@ void Persistence::Queue(const std::wstring& path, std::vector<std::wstring> line
 }
 
 void Persistence::Flush() {
-    impl_->job->CancelAndJoin();
+    // 线程未在预算内退出时不再由当前线程补写：两个写者共用同一目标文件时，
+    // 后到的一次替换会覆盖前一次的完整结果。宁可放弃最后一小批未落盘内容。
+    if (!impl_->job->CancelAndJoin()) {
+        Log::Warn("持久化线程未在预算内退出，跳过同步写入避免双写");
+        return;
+    }
     impl_->Pump();
 }
 

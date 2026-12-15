@@ -13,8 +13,19 @@ bool SameKey(const std::wstring& left, const std::wstring& right) {
 }
 
 bool SameRunningIdentity(const PinnedItem& item, const RunningApp& running) {
-    return SameKey(item.key, running.key) ||
-           SameAppIdentity(item.aumid, item.exe, running.aumid, running.exe_path);
+    if (SameKey(item.key, running.key)) {
+        return true;
+    }
+    // 旧版固定项可能只记录了目标路径：.exe 目标本身就是可执行文件身份
+    std::wstring exe = item.exe;
+    if (exe.empty()) {
+        const size_t dot = item.target.find_last_of(L'.');
+        if (dot != std::wstring::npos &&
+            _wcsicmp(item.target.c_str() + dot, L".exe") == 0) {
+            exe = CanonicalPath(item.target);
+        }
+    }
+    return SameAppIdentity(item.aumid, exe, running.aumid, running.exe_path);
 }
 
 }  // namespace
@@ -92,6 +103,9 @@ DockModel BuildDockModel(const PinnedStore& pinned,
         }
         model.apps.push_back(std::move(app));
         ++model.running_count;
+    }
+    for (auto& app : model.apps) {
+        app.icon_luminance = app.icon ? app.icon->luminance : 0.5f;
     }
     return model;
 }

@@ -11,7 +11,8 @@ constexpr float kEmptyHintWidth = 268.0f;
 
 }  // namespace
 
-DockLayout ComputeDockLayout(const DockModel& model, float max_width_dip) {
+DockLayout ComputeDockLayout(const DockModel& model, float max_width_dip,
+                             float scroll_offset) {
     DockLayout layout;
     const float pad_x = metric::kDockPadX;
     const float content_height = metric::kDockHeight;
@@ -40,6 +41,7 @@ DockLayout ComputeDockLayout(const DockModel& model, float max_width_dip) {
     constexpr float kMinCell = kMinIcon + 2.0f;
     float cell_size = metric::kAppCell;
     float gap = metric::kCellGap;
+    bool overflow = false;
     if (max_width_dip > 0.0f) {
         const float available = std::max(0.0f, max_width_dip - leading - tail);
         const float natural = static_cast<float>(count) * cell_size +
@@ -50,19 +52,41 @@ DockLayout ComputeDockLayout(const DockModel& model, float max_width_dip) {
                 // 仅压缩格间距即可容纳
                 gap = std::clamp((available - no_gap) / static_cast<float>(count - 1), 0.0f,
                                  metric::kCellGap);
-            } else {
+            } else if (available >= static_cast<float>(count) * kMinCell) {
                 // 间距归零后按可用宽度压缩格位，图标随之等比缩小但仍可读
                 gap = 0.0f;
                 cell_size = std::clamp(available / static_cast<float>(count), kMinCell,
                                        metric::kAppCell);
+            } else {
+                // 最小可读格位仍放不下：保持最小格位并改为横向滚动，
+                // 不再让格位继续缩小导致图标不可点击
+                gap = 0.0f;
+                cell_size = kMinCell;
+                overflow = true;
             }
         }
+    }
+
+    const float visible_width =
+        max_width_dip > 0.0f ? std::max(0.0f, max_width_dip - leading - tail)
+                             : static_cast<float>(count) * cell_size;
+    float offset = 0.0f;
+    if (overflow) {
+        const float content_width =
+            static_cast<float>(count) * cell_size +
+            static_cast<float>(count > 1 ? count - 1 : 0) * gap;
+        layout.scroll_max = std::max(0.0f, content_width - visible_width);
+        offset = std::clamp(scroll_offset, 0.0f, layout.scroll_max);
+        layout.scroll_offset = offset;
+        layout.viewport = {leading, center_y - content_height * 0.5f,
+                           leading + visible_width, center_y + content_height * 0.5f};
     }
 
     // G1 图标在 40 格内保持 28，四周留 6dip 视觉边距。
     const float icon_size =
         std::clamp(cell_size - 12.0f, kMinIcon, metric::kAppIcon);
-    float x = layout.brand.right + 8.0f;
+    // 溢出时整列随滚动位移左移：命中、绘制与插入位置共用同一坐标，无需各自补偿
+    float x = leading - offset;
 
     int pinned_seen = 0;
     for (size_t i = 0; i < model.apps.size(); ++i) {
@@ -87,8 +111,13 @@ DockLayout ComputeDockLayout(const DockModel& model, float max_width_dip) {
         }
     }
     layout.pinned_cells = model.pinned_count;
-    x += pad_x;
-    layout.width_dip = metric::kWindowPad + x;
+    if (overflow) {
+        // 溢出时窗口固定在上限宽度，内容由滚动位移访问
+        layout.width_dip = max_width_dip;
+    } else {
+        x += pad_x;
+        layout.width_dip = metric::kWindowPad + x;
+    }
     layout.height_dip = metric::kWindowPad * 2 + content_height;
     return layout;
 }
@@ -128,6 +157,11 @@ int PinnedInsertionIndex(const DockLayout& layout, float x) {
 }
 
 int HitDockCell(const DockLayout& layout, float x, float y) {
+    // 溢出滚动时滚动列被裁到视口内：视口之外的格位不可命中
+    if (layout.viewport.width() > 0.0f &&
+        (x < layout.viewport.left || x > layout.viewport.right)) {
+        return -1;
+    }
     for (const auto& cell : layout.cells) {
         if (x >= cell.cell.left && x <= cell.cell.right && y >= cell.cell.top &&
             y <= cell.cell.bottom) {

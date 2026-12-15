@@ -35,15 +35,18 @@ bool SameKey(const std::wstring& left, const std::wstring& right) {
 
 }  // namespace
 
-bool PinnedStore::Load(const std::wstring& path) {
+store::ReadStatus PinnedStore::Load(const std::wstring& path) {
     path_ = path;
     items_.clear();
-    const auto lines = store::ReadLines(path);
-    if (lines.empty() || lines.front() != kHeader) {
-        return false;
+    const auto read = store::ReadLines(path);
+    if (read.status != store::ReadStatus::Ok) {
+        return read.status;
     }
-    for (size_t i = 1; i < lines.size(); ++i) {
-        const auto fields = Split(lines[i]);
+    if (read.lines.front() != kHeader) {
+        return store::ReadStatus::Malformed;
+    }
+    for (size_t i = 1; i < read.lines.size(); ++i) {
+        const auto fields = Split(read.lines[i]);
         if (fields.size() != kFieldCount || fields[0] != L"item") {
             continue;
         }
@@ -61,7 +64,7 @@ bool PinnedStore::Load(const std::wstring& path) {
         }
         items_.push_back(std::move(item));
     }
-    return true;
+    return store::ReadStatus::Ok;
 }
 
 bool PinnedStore::Save() const {

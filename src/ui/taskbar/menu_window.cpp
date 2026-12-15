@@ -38,22 +38,25 @@ float ContentHeight(const std::vector<MenuItem>& items) {
 
 }  // namespace
 
-MenuWindow::MenuWindow(Graphics& graphics, Palette palette)
-    : CompositedWindow(graphics, kMenuClass), palette_(std::move(palette)) {}
+MenuWindow::MenuWindow(Graphics& graphics)
+    : CompositedWindow(graphics, kMenuClass) {
+    SetThemeTokens(ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Menu,
+                                SceneSample{}, Tone::Dark),
+                   false);
+    palette_ = MakeWindowPalette(theme_tokens());
+}
 
 bool MenuWindow::CreateInstance() {
-    if (!Create(0, 0, 1, 1, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE)) {
+    // 菜单需要键盘焦点才能支持方向键与回车：不再使用 NOACTIVATE
+    if (!Create(0, 0, 1, 1, WS_EX_TOOLWINDOW | WS_EX_TOPMOST)) {
         return false;
     }
     SetGlassFrameInset(metric::kWindowPad, metric::kMenuRadius);
     return true;
 }
 
-void MenuWindow::SetPalette(const Palette& palette) {
-    palette_ = palette;
-    if (open_) {
-        Refresh();
-    }
+void MenuWindow::OnThemeApplied(const ThemeTokens& tokens) {
+    palette_ = MakeWindowPalette(tokens);
 }
 
 void MenuWindow::Open(POINT anchor_screen, std::vector<MenuItem> items,
@@ -65,7 +68,6 @@ void MenuWindow::Open(POINT anchor_screen, std::vector<MenuItem> items,
     on_select_ = std::move(on_select);
     hover_row_ = -1;
     pressed_row_ = -1;
-    watch_button_down_ = false;
     closing_ = false;
     height_dip_ = ContentHeight(items_);
     RebuildRows();
@@ -99,8 +101,9 @@ void MenuWindow::Open(POINT anchor_screen, std::vector<MenuItem> items,
     } else {
         RevealFadeIn(anchor, 0.12f);
     }
-    SetCapture(hwnd());
-    SetTimer(hwnd(), kWatchTimer, 80, nullptr);
+    // 激活并取得焦点：方向键、回车与 Esc 直接由窗口消息驱动，不再轮询按键状态
+    SetForegroundWindow(hwnd());
+    SetFocus(hwnd());
 }
 
 void MenuWindow::Close() {
@@ -109,10 +112,6 @@ void MenuWindow::Close() {
     }
     open_ = false;
     closing_ = true;
-    KillTimer(hwnd(), kWatchTimer);
-    if (GetCapture() == hwnd()) {
-        ReleaseCapture();
-    }
     RevealOut();
     closing_ = false;
 }
@@ -176,11 +175,20 @@ void MenuWindow::Draw(Painter& painter, float width_dip, float height_dip) {
     const RectF content{metric::kWindowPad, metric::kWindowPad,
                         width_dip - metric::kWindowPad, height_dip - metric::kWindowPad};
     painter.FillRounded(content, metric::kMenuRadius, palette_.glass_overlay);
+    if (palette_.grain_alpha > 0.0f) {
+        painter.FillGrain(content, metric::kMenuRadius, palette_.grain_color,
+                          palette_.grain_alpha);
+    }
     painter.DrawRoundedHairline(content, metric::kMenuRadius, palette_.glass_border);
     // 顶部发丝高光只在圆角内收范围内绘制，形成玻璃边缘的受光面。
     painter.DrawLine(content.left + metric::kMenuRadius, content.top + 0.5f,
                      content.right - metric::kMenuRadius, content.top + 0.5f,
                      palette_.glass_top_hairline, 1.0f);
+    if (palette_.inner_shade.a > 0.0f) {
+        painter.DrawLine(content.left + metric::kMenuRadius, content.bottom - 0.5f,
+                         content.right - metric::kMenuRadius, content.bottom - 0.5f,
+                         palette_.inner_shade, 1.0f);
+    }
 
     for (const auto& row : rows_) {
         if (row.item_index < 0) {
@@ -291,25 +299,78 @@ void MenuWindow::OnMouseLeave() {
     }
 }
 
-void MenuWindow::OnTimer(UINT timer_id) {
-    if (timer_id != kWatchTimer || !open_) {
+void MenuWindow::MoveHover(int delta) {
+    if (rows_.empty()) {
         return;
     }
-    if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
-        Close();
-        return;
+    int index = hover_row_;
+    if (index < 0) {
+        index = delta > 0 ? -1 : static_cast<int>(rows_.size());
     }
-    const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-    if (down && !watch_button_down_) {
-        POINT cursor{};
-        GetCursorPos(&cursor);
-        RECT rect{};
-        GetWindowRect(hwnd(), &rect);
-        if (!PtInRect(&rect, cursor)) {
-            Close();
+    for (int step = 0; step < static_cast<int>(rows_.size()); ++step) {
+        index += delta;
+        if (index < 0 || index >= static_cast<int>(rows_.size())) {
+            return;
+        }
+        const Row& row = rows_[static_cast<size_t>(index)];
+        if (row.item_index >= 0 &&
+            items_[static_cast<size_t>(row.item_index)].kind == MenuItem::Kind::Item) {
+            if (hover_row_ != index) {
+                hover_row_ = index;
+                Refresh();
+            }
+            return;
         }
     }
-    watch_button_down_ = down;
+}
+
+void MenuWindow::ActivateHovered() {
+    if (hover_row_ < 0 || hover_row_ >= static_cast<int>(rows_.size())) {
+        return;
+    }
+    const int item_index = rows_[static_cast<size_t>(hover_row_)].item_index;
+    if (item_index < 0) {
+        return;
+    }
+    const int command = items_[static_cast<size_t>(item_index)].command;
+    auto callback = on_select_;
+    Close();
+    if (callback) {
+        callback(command);
+    }
+}
+
+bool MenuWindow::OnMessage(UINT message, WPARAM wparam, LPARAM, LRESULT& result) {
+    if (!open_) {
+        return false;
+    }
+    if (message == WM_ACTIVATE) {
+        // 焦点被其他窗口夺走即关闭：点击外部、切换应用都会通过该消息驱动
+        if (LOWORD(wparam) == WA_INACTIVE && !closing_) {
+            Close();
+        }
+        return true;
+    }
+    if (message == WM_KEYDOWN) {
+        switch (wparam) {
+            case VK_ESCAPE:
+                Close();
+                return true;
+            case VK_UP:
+                MoveHover(-1);
+                return true;
+            case VK_DOWN:
+                MoveHover(1);
+                return true;
+            case VK_RETURN:
+                ActivateHovered();
+                return true;
+            default:
+                break;
+        }
+    }
+    result = 0;
+    return false;
 }
 
 void MenuWindow::OnCaptureChanged() {

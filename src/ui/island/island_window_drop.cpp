@@ -137,8 +137,10 @@ void IslandWindow::ExternalDragEnter(std::vector<std::wstring> paths) {
     if (state_ != IslandState::Expanded) {
         SetState(IslandState::Expanded);
     }
-    // 拖放只对暂存页有意义，进入即切页，用户无需先手动切换
+    // 拖放只对暂存页有意义，进入即切页；离开或落下后恢复用户原来的页签
     if (tab_ != IslandTab::Files) {
+        drag_previous_tab_ = tab_;
+        drag_tab_switched_ = true;
         HandleTab(IslandTab::Files);
     }
     RequestFileIcons();
@@ -157,6 +159,7 @@ void IslandWindow::ExternalDragLeave() {
     drop_active_ = false;
     drop_acceptable_ = false;
     drop_paths_.clear();
+    RestoreTabAfterDrag();
     Refresh();
 }
 
@@ -165,12 +168,25 @@ void IslandWindow::ExternalDrop(POINT, bool acceptable) {
     drop_active_ = false;
     drop_acceptable_ = false;
     drop_paths_.clear();
+    RestoreTabAfterDrag();
     Refresh();
     if (!acceptable || paths.empty() || !actions_.add_files) {
         return;
     }
     actions_.add_files(paths);
     ShowToast(L"已暂存 " + std::to_wstring(paths.size()) + L" 个项目", true);
+}
+
+void IslandWindow::RestoreTabAfterDrag() {
+    if (!drag_tab_switched_) {
+        return;
+    }
+    drag_tab_switched_ = false;
+    if (tab_ != IslandTab::Files) {
+        // 用户在拖放期间自己切过页：尊重用户选择，不再回退
+        return;
+    }
+    HandleTab(drag_previous_tab_);
 }
 
 }  // namespace gw

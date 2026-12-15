@@ -202,6 +202,35 @@ ImageRef DecodeFile(const std::wstring& path, int max_dimension) {
     return image;
 }
 
+bool ReadFileSize(const std::wstring& path, int* width, int* height) {
+    if (width == nullptr || height == nullptr || path.empty()) {
+        return false;
+    }
+    auto factory = WicFactory();
+    if (!factory) {
+        return false;
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                  WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        !decoder) {
+        return false;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
+        return false;
+    }
+    UINT image_width = 0;
+    UINT image_height = 0;
+    if (FAILED(frame->GetSize(&image_width, &image_height)) || image_width == 0 ||
+        image_height == 0) {
+        return false;
+    }
+    *width = static_cast<int>(image_width);
+    *height = static_cast<int>(image_height);
+    return true;
+}
+
 ImageRef DecodeHBitmap(HBITMAP bitmap, int max_dimension) {
     if (bitmap == nullptr) {
         return nullptr;
@@ -375,6 +404,27 @@ bool PngFileToDibBytes(const std::wstring& path, std::vector<std::uint8_t>* out)
         return false;
     }
     return BuildDibBytes(pixels.data(), width, height, true, out);
+}
+
+bool ConvertFileToPng(const std::wstring& source, const std::wstring& destination) {
+    if (source.empty() || destination.empty()) {
+        return false;
+    }
+    auto factory = WicFactory();
+    if (!factory) {
+        return false;
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFilename(source.c_str(), nullptr, GENERIC_READ,
+                                                  WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        !decoder) {
+        return false;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
+        return false;
+    }
+    return SaveBitmapSourceToPng(factory.Get(), frame.Get(), destination);
 }
 
 }  // namespace gw::image

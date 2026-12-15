@@ -12,10 +12,34 @@
 namespace gw {
 namespace {
 
-constexpr size_t kMaxBrushes = 96;
+constexpr size_t kMaxBrushes = 256;
 constexpr size_t kMaxImages = 64;
 constexpr size_t kMaxLayouts = 128;
 constexpr wchar_t kKeySeparator = L'\x1f';
+
+// 最近使用淘汰：容量触顶时保留最新的约 7/8 条目，其余按使用时间从旧到新释放。
+// 相比整体清空，命中率不会在每次触顶时归零，也不会在同一帧重建全部资源。
+template <typename Cache>
+void TrimCache(Cache& cache, size_t capacity) {
+    if (cache.size() <= capacity) {
+        return;
+    }
+    std::vector<std::uint64_t> stamps;
+    stamps.reserve(cache.size());
+    for (const auto& item : cache) {
+        stamps.push_back(item.second.used);
+    }
+    std::sort(stamps.begin(), stamps.end());
+    const size_t keep = std::max<size_t>(1, capacity - capacity / 8);
+    const std::uint64_t threshold = stamps[stamps.size() - keep];
+    for (auto it = cache.begin(); it != cache.end();) {
+        if (it->second.used < threshold) {
+            it = cache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
 
 // 徽记 PNG 的内嵌资源标识与振翅切分参数，与 G1 的徽记动效保持一致。
 constexpr int kLogoPngResourceId = 201;
@@ -120,11 +144,13 @@ void Painter::ClearCaches() {
     brushes_.clear();
     layouts_.clear();
     images_.clear();
+    use_clock_ = 0;
     fade_layer_.Reset();
     fade_width_ = 0.0f;
     fade_height_ = 0.0f;
     clip_layers_.clear();
     clip_depth_ = 0;
+    rounded_geometries_.clear();
     opacity_layer_.Reset();
     opacity_width_ = 0.0f;
     opacity_height_ = 0.0f;
@@ -135,6 +161,10 @@ void Painter::ClearCaches() {
     brand_brush_.Reset();
     logo_.Reset();
     logo_attempted_ = false;
+    grain_bitmap_.Reset();
+    grain_brush_.Reset();
+    grain_key_ = {};
+    grain_valid_ = false;
 }
 
 void Painter::SetOffset(float x, float y) {
@@ -150,17 +180,20 @@ ID2D1SolidColorBrush* Painter::Brush(const D2D1_COLOR_F& color) {
     std::memcpy(key.bits.data(), &color, sizeof(color));
     const auto found = brushes_.find(key);
     if (found != brushes_.end()) {
-        return found->second.Get();
-    }
-    if (brushes_.size() >= kMaxBrushes) {
-        brushes_.clear();
+        found->second.used = ++use_clock_;
+        return found->second.brush.Get();
     }
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(target_->CreateSolidColorBrush(color, &brush)) || !brush) {
         return nullptr;
     }
-    auto inserted = brushes_.emplace(key, std::move(brush));
-    return inserted.first->second.Get();
+    BrushEntry entry;
+    entry.brush = std::move(brush);
+    entry.used = ++use_clock_;
+    auto inserted = brushes_.emplace(key, std::move(entry));
+    // 动态主题会在过渡期间产生更多颜色：按最近使用淘汰，而不是整体清空。
+    TrimCache(brushes_, kMaxBrushes);
+    return inserted.first->second.brush.Get();
 }
 
 void Painter::FillRounded(const RectF& rect, float radius, const D2D1_COLOR_F& color) {
@@ -188,6 +221,74 @@ void Painter::DrawRoundedHairline(const RectF& rect, float radius, const D2D1_CO
     // 1px 发丝线落在像素中心，避免高 DPI 下被放大成两像素灰边。
     RectF inset{rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f};
     StrokeRounded(inset, std::max(0.0f, radius - 0.5f), color, stroke_width);
+}
+
+bool Painter::EnsureGrain(const D2D1_COLOR_F& color) {
+    if (target_ == nullptr) {
+        return false;
+    }
+    const auto channel = [](float value) {
+        return static_cast<std::uint32_t>(
+            std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+    };
+    const std::array<std::uint32_t, 4> key{
+        channel(color.r), channel(color.g), channel(color.b), 0};
+    if (grain_valid_ && grain_brush_ && key == grain_key_) {
+        return true;
+    }
+    grain_bitmap_.Reset();
+    grain_brush_.Reset();
+    grain_valid_ = false;
+
+    // 确定性噪点瓦片：同色只生成一次，平铺时不产生可见图案或逐帧闪烁。
+    constexpr int kSize = 64;
+    std::vector<std::uint32_t> pixels(static_cast<size_t>(kSize) * kSize);
+    std::uint32_t state = 0x9E3779B9u;
+    for (auto& pixel : pixels) {
+        state = state * 1664525u + 1013904223u;
+        const std::uint32_t noise = (state >> 24) & 0xFFu;
+        const std::uint32_t alpha = 64u + (noise * 191u) / 255u;
+        const std::uint32_t red = (key[0] * alpha) / 255u;
+        const std::uint32_t green = (key[1] * alpha) / 255u;
+        const std::uint32_t blue = (key[2] * alpha) / 255u;
+        // 预乘 BGRA：低字节为 B，其后 G、R、A。
+        pixel = (alpha << 24) | (red << 16) | (green << 8) | blue;
+    }
+    const D2D1_BITMAP_PROPERTIES properties = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    HRESULT hr = target_->CreateBitmap(D2D1::SizeU(kSize, kSize), pixels.data(),
+                                       kSize * 4, properties, &grain_bitmap_);
+    if (FAILED(hr) || !grain_bitmap_) {
+        return false;
+    }
+    const D2D1_BITMAP_BRUSH_PROPERTIES brush_properties = D2D1::BitmapBrushProperties(
+        D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP,
+        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    hr = target_->CreateBitmapBrush(grain_bitmap_.Get(), brush_properties, &grain_brush_);
+    if (FAILED(hr) || !grain_brush_) {
+        grain_bitmap_.Reset();
+        return false;
+    }
+    grain_key_ = key;
+    grain_valid_ = true;
+    return true;
+}
+
+void Painter::FillGrain(const RectF& rect, float radius, const D2D1_COLOR_F& color,
+                        float alpha) {
+    if (target_ == nullptr || alpha <= 0.001f || rect.width() <= 0.0f ||
+        rect.height() <= 0.0f) {
+        return;
+    }
+    if (!EnsureGrain(color)) {
+        return;
+    }
+    if (!PushRoundedClip(rect, radius)) {
+        return;
+    }
+    grain_brush_->SetOpacity(std::clamp(alpha, 0.0f, 1.0f));
+    target_->FillRectangle(ToD2D(rect, offset_x_, offset_y_), grain_brush_.Get());
+    PopRoundedClip();
 }
 
 void Painter::FillRect(const RectF& rect, const D2D1_COLOR_F& color) {
@@ -286,10 +387,8 @@ IDWriteTextLayout* Painter::LayoutFor(const std::wstring& text, TextStyle style,
 
     const auto found = layouts_.find(key);
     if (found != layouts_.end()) {
-        return found->second.Get();
-    }
-    if (layouts_.size() >= kMaxLayouts) {
-        layouts_.clear();
+        found->second.used = ++use_clock_;
+        return found->second.layout.Get();
     }
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
     HRESULT hr = graphics_.dwrite()->CreateTextLayout(text.c_str(),
@@ -309,8 +408,9 @@ IDWriteTextLayout* Painter::LayoutFor(const std::wstring& text, TextStyle style,
             layout->SetTrimming(&trimming, sign);
         }
     }
-    auto inserted = layouts_.emplace(std::move(key), std::move(layout));
-    return inserted.first->second.Get();
+    auto inserted = layouts_.emplace(std::move(key), LayoutEntry{std::move(layout), ++use_clock_});
+    TrimCache(layouts_, kMaxLayouts);
+    return inserted.first->second.layout.Get();
 }
 
 void Painter::DrawText(const std::wstring& text, TextStyle style, const D2D1_COLOR_F& color,
@@ -332,16 +432,18 @@ void Painter::DrawText(const std::wstring& text, TextStyle style, const D2D1_COL
                             layout, brush);
 }
 
+void Painter::ForgetImage(std::uint64_t identity) {
+    images_.erase(identity);
+}
+
 ID2D1Bitmap* Painter::BitmapFor(const ImageRef& image) {
     if (!image || image->pixels.empty() || target_ == nullptr) {
         return nullptr;
     }
     const auto found = images_.find(image->id);
     if (found != images_.end()) {
-        return found->second.Get();
-    }
-    if (images_.size() >= kMaxImages) {
-        images_.clear();
+        found->second.used = ++use_clock_;
+        return found->second.bitmap.Get();
     }
     const D2D1_BITMAP_PROPERTIES properties = D2D1::BitmapProperties(
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
@@ -355,8 +457,9 @@ ID2D1Bitmap* Painter::BitmapFor(const ImageRef& image) {
         Log::Warn("图标位图创建失败");
         return nullptr;
     }
-    auto inserted = images_.emplace(image->id, std::move(bitmap));
-    return inserted.first->second.Get();
+    auto inserted = images_.emplace(image->id, BitmapEntry{std::move(bitmap), ++use_clock_});
+    TrimCache(images_, kMaxImages);
+    return inserted.first->second.bitmap.Get();
 }
 
 bool Painter::DrawImage(const ImageRef& image, const RectF& rect, float opacity, float radius) {
@@ -439,20 +542,52 @@ bool Painter::PushRoundedClip(const RectF& rect, float radius) {
         !EnsureClipLayer(clip_depth_)) {
         return false;
     }
-    auto& layer = clip_layers_[static_cast<size_t>(clip_depth_)];
-    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> geometry;
     const float r = std::clamp(radius, 0.0f, std::min(rect.width(), rect.height()) * 0.5f);
-    if (FAILED(graphics_.d2d_factory()->CreateRoundedRectangleGeometry(
-            D2D1::RoundedRect(ToD2D(rect, offset_x_, offset_y_), r, r), &geometry)) ||
-        !geometry) {
+    ID2D1RoundedRectangleGeometry* geometry = RoundedGeometryFor(rect, r);
+    if (geometry == nullptr) {
         return false;
     }
+    auto& layer = clip_layers_[static_cast<size_t>(clip_depth_)];
     D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters(
-        ToD2D(rect, offset_x_, offset_y_), geometry.Get(),
+        ToD2D(rect, offset_x_, offset_y_), geometry,
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     target_->PushLayer(parameters, layer.Get());
     ++clip_depth_;
     return true;
+}
+
+ID2D1RoundedRectangleGeometry* Painter::RoundedGeometryFor(const RectF& rect, float radius) {
+    for (auto& entry : rounded_geometries_) {
+        if (entry.radius == radius && entry.rect.left == rect.left &&
+            entry.rect.top == rect.top && entry.rect.right == rect.right &&
+            entry.rect.bottom == rect.bottom && entry.offset_x == offset_x_ &&
+            entry.offset_y == offset_y_) {
+            entry.used = ++use_clock_;
+            return entry.geometry.Get();
+        }
+    }
+    if (graphics_.d2d_factory() == nullptr) {
+        return nullptr;
+    }
+    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> geometry;
+    if (FAILED(graphics_.d2d_factory()->CreateRoundedRectangleGeometry(
+            D2D1::RoundedRect(ToD2D(rect, offset_x_, offset_y_), radius, radius), &geometry)) ||
+        !geometry) {
+        return nullptr;
+    }
+    constexpr size_t kMaxRoundedGeometries = 32;
+    if (rounded_geometries_.size() >= kMaxRoundedGeometries) {
+        auto oldest = std::min_element(
+            rounded_geometries_.begin(), rounded_geometries_.end(),
+            [](const RoundedGeometryEntry& left, const RoundedGeometryEntry& right) {
+                return left.used < right.used;
+            });
+        rounded_geometries_.erase(oldest);
+    }
+    rounded_geometries_.push_back(
+        RoundedGeometryEntry{rect, radius, offset_x_, offset_y_, std::move(geometry),
+                             ++use_clock_});
+    return rounded_geometries_.back().geometry.Get();
 }
 
 void Painter::PopRoundedClip() {

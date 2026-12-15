@@ -1,5 +1,7 @@
 #pragma once
 
+#include "platform/store_format.h"
+
 #include <string>
 #include <vector>
 
@@ -19,7 +21,7 @@ struct PinnedItem {
 // 任务栏固定项存储：顺序即呈现顺序，写入原子化，任何解析失败只丢弃损坏行。
 class PinnedStore {
 public:
-    bool Load(const std::wstring& path);
+    store::ReadStatus Load(const std::wstring& path);
     bool Save() const;
     // 序列化为行快照：持久化调度在工作线程只写快照，不读取界面线程状态
     std::vector<std::wstring> Serialize() const;

@@ -15,15 +15,18 @@ bool SamePath(const std::wstring& left, const std::wstring& right) {
 
 }  // namespace
 
-bool StagingStore::Load(const std::wstring& path) {
+store::ReadStatus StagingStore::Load(const std::wstring& path) {
     path_ = path;
     items_.clear();
-    const auto lines = store::ReadLines(path);
-    if (lines.empty() || lines.front() != kHeader) {
-        return false;
+    const auto read = store::ReadLines(path);
+    if (read.status != store::ReadStatus::Ok) {
+        return read.status;
     }
-    for (size_t i = 1; i < lines.size(); ++i) {
-        const std::wstring& line = lines[i];
+    if (read.lines.front() != kHeader) {
+        return store::ReadStatus::Malformed;
+    }
+    for (size_t i = 1; i < read.lines.size(); ++i) {
+        const std::wstring& line = read.lines[i];
         if (line.size() < 6 || line.compare(0, 5, L"item\t") != 0) {
             continue;
         }
@@ -32,7 +35,7 @@ bool StagingStore::Load(const std::wstring& path) {
             Add(value);
         }
     }
-    return true;
+    return store::ReadStatus::Ok;
 }
 
 bool StagingStore::Save() const {

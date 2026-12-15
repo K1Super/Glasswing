@@ -42,6 +42,9 @@ public:
                   const D2D1_COLOR_F& color, float stroke_width = 1.0f);
     void DrawRoundedHairline(const RectF& rect, float radius,
                              const D2D1_COLOR_F& color, float stroke_width = 1.0f);
+    // 静态颗粒：64×64 瓦片平铺，覆盖圆角区域；同色只生成一次位图。
+    void FillGrain(const RectF& rect, float radius, const D2D1_COLOR_F& color,
+                   float alpha);
 
     void DrawText(const std::wstring& text,
                   TextStyle style,
@@ -54,6 +57,8 @@ public:
     // 位图按 ImageData 永久身份缓存；圆角裁剪仅在非嵌套场景使用。
     bool DrawImage(const ImageRef& image, const RectF& rect, float opacity = 1.0f,
                    float radius = 0.0f);
+    // 释放一次性图像（例如截图全幅预览）占用的位图缓存，避免长期运行累积显存
+    void ForgetImage(std::uint64_t identity);
 
     // 纯文本宽度：滚动字幕按此判断是否需要轮播。
     float MeasureText(const std::wstring& text, TextStyle style);
@@ -89,6 +94,7 @@ private:
 
     void ClearCaches();
     ID2D1SolidColorBrush* Brush(const D2D1_COLOR_F& color);
+    bool EnsureGrain(const D2D1_COLOR_F& color);
     ID2D1Bitmap* BitmapFor(const ImageRef& image);
     IDWriteTextLayout* LayoutFor(const std::wstring& text,
                                  TextStyle style,
@@ -99,6 +105,9 @@ private:
                                  bool ellipsis);
     IDWriteInlineObject* EllipsisSign();
     bool EnsureClipLayer(int depth);
+    // 圆角裁剪几何按矩形缓存：滑动与静止期间图标矩形不变，
+    // 每帧重建几何会让每帧产生数十次几何分配
+    ID2D1RoundedRectangleGeometry* RoundedGeometryFor(const RectF& rect, float radius);
     bool EnsureBrandGeometry();
     bool EnsureBrandBrush();
     bool EnsureLogo();
@@ -110,9 +119,25 @@ private:
     std::uint64_t surface_epoch_{0};
     bool bound_{false};
 
-    std::map<ColorKey, Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>> brushes_;
-    std::unordered_map<std::uint64_t, Microsoft::WRL::ComPtr<ID2D1Bitmap>> images_;
-    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<IDWriteTextLayout>> layouts_;
+    struct BrushEntry {
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+        std::uint64_t used{0};
+    };
+    std::map<ColorKey, BrushEntry> brushes_;
+    // 位图与文本布局按最近使用淘汰：容量触顶时只释放最久未用的少量条目，
+    // 不再整体清空后逐帧重建。
+    struct BitmapEntry {
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+        std::uint64_t used{0};
+    };
+    struct LayoutEntry {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        std::uint64_t used{0};
+    };
+    std::unordered_map<std::uint64_t, BitmapEntry> images_;
+    std::unordered_map<std::wstring, LayoutEntry> layouts_;
+    // 单调使用计数：所有缓存共用一条时间线，命中即刷新，淘汰只看相对新旧
+    std::uint64_t use_clock_{0};
     Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis_;
     bool ellipsis_attempted_{false};
     Microsoft::WRL::ComPtr<ID2D1Layer> fade_layer_;
@@ -121,6 +146,15 @@ private:
     // 圆角裁剪层按深度缓存：嵌套裁剪各自持有独立层资源，弹出后可复用
     std::vector<Microsoft::WRL::ComPtr<ID2D1Layer>> clip_layers_;
     int clip_depth_{0};
+    struct RoundedGeometryEntry {
+        RectF rect;
+        float radius{0.0f};
+        float offset_x{0.0f};
+        float offset_y{0.0f};
+        Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> geometry;
+        std::uint64_t used{0};
+    };
+    std::vector<RoundedGeometryEntry> rounded_geometries_;
     Microsoft::WRL::ComPtr<ID2D1Layer> opacity_layer_;
     float opacity_width_{0.0f};
     float opacity_height_{0.0f};
@@ -132,6 +166,11 @@ private:
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brand_brush_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> logo_;
     bool logo_attempted_{false};
+    // 颗粒瓦片与画刷按颜色键复用：主题切换只重建一次，不参与逐帧生成。
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> grain_bitmap_;
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> grain_brush_;
+    std::array<std::uint32_t, 4> grain_key_{};
+    bool grain_valid_{false};
     float offset_x_{0.0f};
     float offset_y_{0.0f};
 };

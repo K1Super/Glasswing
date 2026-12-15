@@ -100,11 +100,13 @@ void CompositedWindow::RevealOutNow() {
     OnRevealEnded();
 }
 
-void CompositedWindow::SlideIn(int hide_offset_px) {
+void CompositedWindow::SlideIn(int hide_offset_px, float duration_seconds) {
     if (hwnd_ == nullptr) {
         return;
     }
     slide_hide_offset_ = hide_offset_px;
+    slide_duration_ = duration_seconds > 0.0f ? duration_seconds
+                                              : motion::timing::kSlideInSeconds;
     if (slide_ == Slide::Entering) {
         return;
     }
@@ -122,9 +124,15 @@ void CompositedWindow::SlideIn(int hide_offset_px) {
     StartFrames();
 }
 
-void CompositedWindow::SlideOut() {
+void CompositedWindow::SlideOut(float duration_seconds, int hide_offset_px) {
     if (hwnd_ == nullptr || slide_ == Slide::Leaving) {
         return;
+    }
+    slide_duration_ = duration_seconds > 0.0f ? duration_seconds
+                                              : motion::timing::kSlideOutSeconds;
+    if (hide_offset_px != 0) {
+        // 退场行程可以大于入场：任务栏必须完全滑出工作区，不能停在半隐位置
+        slide_hide_offset_ = hide_offset_px;
     }
     if (!IsWindowVisible(hwnd_)) {
         slide_ = Slide::Rest;
@@ -156,6 +164,9 @@ void CompositedWindow::StopFrames() {
     }
     frames_running_ = false;
     frame_last_ = 0.0;
+    // 停表后不再有统一渲染机会，未兑现的脏标记一并作废：
+    // 下一次 Refresh 在无帧状态下会立即渲染
+    render_pending_ = false;
     if (timer_frames_) {
         KillTimer(hwnd_, kFrameTimerId);
         timer_frames_ = false;
@@ -165,6 +176,12 @@ void CompositedWindow::StopFrames() {
 }
 
 void CompositedWindow::AdvanceFrame() {
+    if (hwnd_ == nullptr || !IsWindowVisible(hwnd_)) {
+        // 不可见的窗口不推进任何动画：帧循环只服务屏幕上的内容，隐藏即停表
+        render_pending_ = false;
+        StopFrames();
+        return;
+    }
     const double now = AnimationClockSeconds();
     // 单帧时间间隔设上限，界面线程长时间停顿后过渡不因累计时间突跳
     float delta = static_cast<float>(now - frame_last_);
@@ -172,7 +189,13 @@ void CompositedWindow::AdvanceFrame() {
     if (delta > 0.1f) {
         delta = 0.1f;
     }
-    const bool busy = StepReveal() | StepSlide() | OnFrame(delta);
+    const bool busy =
+        StepReveal() | StepSlide() | StepThemeTransition(now) | OnFrame(delta);
+    // 帧内累计的脏标记在此统一兑现：一帧最多一次整面绘制
+    if (render_pending_) {
+        render_pending_ = false;
+        Render();
+    }
     if (!busy) {
         StopFrames();
     }
@@ -261,12 +284,14 @@ bool CompositedWindow::StepSlide() {
     const float elapsed = static_cast<float>(AnimationClockSeconds() - slide_started_);
     bool finished;
     if (slide_ == Slide::Entering) {
-        const float unit = motion::ElapsedUnit(elapsed, motion::timing::kSlideInSeconds);
+        const float unit = motion::ElapsedUnit(elapsed, slide_duration_);
         slide_offset_ = slide_from_ * (1.0f - motion::EaseOutCubic(unit));
         finished = unit >= 1.0f;
     } else {
-        const float unit = motion::ElapsedUnit(elapsed, motion::timing::kSlideOutSeconds);
-        slide_offset_ = slide_from_ + (1.0f - slide_from_) * motion::EaseInCubic(unit);
+        const float unit = motion::ElapsedUnit(elapsed, slide_duration_);
+        // 退场用两端平滑曲线：EaseIn 末段速度峰值会让最后几帧一次跨十几像素，
+        // 观感是「先迟滞、后突跳」；两端导数都为零的曲线才连续
+        slide_offset_ = slide_from_ + (1.0f - slide_from_) * motion::SmoothStepUnit(unit);
         finished = unit >= 1.0f;
     }
     ApplySlide();

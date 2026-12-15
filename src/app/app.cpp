@@ -3,9 +3,11 @@
 #include "app/messages.h"
 #include "platform/app_identity.h"
 #include "platform/autostart.h"
+#include "platform/catalog_events.h"
 #include "platform/log.h"
 #include "platform/shell_icon.h"
 #include "platform/shortcut.h"
+#include "platform/store_format.h"
 #include "platform/win_util.h"
 #include "shell/single_instance.h"
 #include "ui/island/island_window.h"
@@ -13,11 +15,13 @@
 #include "ui/taskbar/tooltip_window.h"
 
 #include <gdiplus.h>
+#include <dwmapi.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <memory>
 #include <vector>
@@ -25,17 +29,52 @@
 namespace gw {
 namespace {
 
+// 事件回调发生在系统线程：只经由原子窗口句柄把信号投递给宿主线程
+std::atomic<HWND> g_foreground_host{nullptr};
+// 窗口对象事件同样跨线程：合并为单次刷新请求后投递，事件风暴不放大枚举次数
+std::atomic<HWND> g_catalog_host{nullptr};
+std::atomic<bool> g_catalog_event_posted{false};
+std::atomic<bool> g_catalog_lifecycle_event{false};
+
 constexpr UINT kPollTimer = 1;
+constexpr UINT kCatalogSettleTimer = 2;
+constexpr UINT kEntranceDockTimer = 3;
+constexpr UINT kIslandExitTimer = 4;
+// 开机入场编排：灵动岛先出现，任务栏错峰跟进
+constexpr UINT kEntranceDockDelayMs = 90;
+// 退出编排：任务栏先收回，灵动岛错峰跟进
+constexpr UINT kIslandExitDelayMs = 60;
+// 退出与关机的有界等待预算：预算内泵消息推进动画，超出直接放行
+// 退出退场为「任务栏 340ms + 灵动岛错峰 60ms 后 375ms」，预算取整加余量
+constexpr uint32_t kExitWaitBudgetMs = 460;
+constexpr uint32_t kShutdownWaitBudgetMs = 180;
+constexpr uint32_t kBootSettleMs = 120;
+constexpr uint32_t kBootSettleMaxMs = 1200;
+// 事件后的复核延迟：窗口显示、标题与可见性通常在事件后数十毫秒内稳定
+constexpr UINT kCatalogSettleDelayMs = 160;
+// 事件驱动立即刷新的最短间隔：同批事件合并成一次全量枚举
+constexpr uint64_t kCatalogRefreshMinGapMs = 80;
+// 事件订阅可用时的兜底轮询周期（以秒级定时器计数换算）
+constexpr int kCatalogFallbackTicks = 5;
 constexpr UINT kTrayIconId = 1;
 constexpr int kTrayCommandIsland = 1;
 constexpr int kTrayCommandDock = 2;
 constexpr int kTrayCommandAutostart = 3;
 constexpr int kTrayCommandExit = 4;
+constexpr int kTrayCommandThemeGlass = 5;
+constexpr int kTrayCommandThemeFrost = 6;
+constexpr int kTrayCommandThemeAdaptive = 7;
 constexpr uint64_t kIconRetryCooldownMs = 30000;
 
 unsigned RemainingMs(uint64_t deadline) {
     const uint64_t now = GetTickCount64();
     return now >= deadline ? 0u : static_cast<unsigned>(deadline - now);
+}
+
+// 环境光环带厚度按 DPI 换算：10dip 在 150% 缩放下仍保持同样的物理宽度。
+int RingPixels(unsigned dpi) {
+    const float scale = static_cast<float>(dpi > 0 ? dpi : 96) / 96.0f;
+    return std::max(6, static_cast<int>(std::lround(10.0f * scale)));
 }
 
 // 无法解析的存储文件先备份再继续：宁可让用户恢复旧数据，也不能被后续保存静默覆盖
@@ -184,11 +223,33 @@ void ActivateTopLevelWindow(HWND window) {
     }
 }
 
+// 事件层预过滤：工具窗口、带 owner 的辅助窗口不会成为任务栏条目，
+// 其创建与销毁事件直接丢弃，避免鼠标提示这类高频窗口引发目录枚举
+bool IsLikelyTaskbarWindow(HWND window) {
+    const LONG_PTR ex_style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if ((ex_style & WS_EX_APPWINDOW) != 0) {
+        return true;
+    }
+    if ((ex_style & WS_EX_TOOLWINDOW) != 0) {
+        return false;
+    }
+    return GetWindow(window, GW_OWNER) == nullptr;
+}
+
 }  // namespace
 
 struct App::PinDropResult {
     std::vector<LaunchEntry> entries;
     int insert_index{0};
+};
+
+// 拖入固定任务的全部跨线程状态：请求、结果与唤醒目标都在这里，
+// 工作线程只持有该状态的 shared_ptr，App 析构后也不会访问任何悬空对象。
+struct App::PinDropState {
+    std::mutex mutex;
+    std::vector<std::unique_ptr<PinDropResult>> results;
+    std::atomic<HWND> notify{nullptr};
+    std::atomic<bool> alive{true};
 };
 
 App::App() = default;
@@ -224,32 +285,37 @@ int App::Run(HINSTANCE instance) {
         }
         return 0;
     }
-    if (instance_state == SingleInstanceState::Failed) {
-        Log::Error("单实例互斥体创建失败 error=" + std::to_string(GetLastError()));
-        if (ole_initialized_) {
-            OleUninitialize();
-            ole_initialized_ = false;
-        }
-        return 1;
+    if (instance_state == SingleInstanceState::Failed ||
+        instance_state == SingleInstanceState::Unavailable) {
+        // 单实例保护不可用不阻断启动：以独立模式继续运行，日志保留证据
+        Log::Warn("单实例保护不可用，本次以独立模式启动");
     }
 
     Log::Info("Glasswing 启动");
     root_ = PathJoin(GetLocalAppDataDir(), kAppName);
     EnsureDirectory(root_);
 
-    if (!preferences_.Load(SettingsPath())) {
-        PreserveUnreadableStore(SettingsPath());
-    }
-    if (!pinned_.Load(PinnedPath())) {
-        PreserveUnreadableStore(PinnedPath());
-    }
-    if (!staging_.Load(StagingPath())) {
-        PreserveUnreadableStore(StagingPath());
-    }
+    // 只有格式损坏才备份重建；文件缺失是首次运行，读取失败是环境问题
+    const auto report_store = [](store::ReadStatus status, const std::wstring& path) {
+        if (status == store::ReadStatus::Malformed) {
+            PreserveUnreadableStore(path);
+        } else if (status == store::ReadStatus::Unreadable) {
+            Log::Warn("存储读取失败，暂以默认值运行: " + WideToUtf8(path));
+        }
+    };
+    report_store(preferences_.Load(SettingsPath()), SettingsPath());
+    report_store(pinned_.Load(PinnedPath()), PinnedPath());
+    report_store(staging_.Load(StagingPath()), StagingPath());
     persistence_ = std::make_unique<Persistence>();
     file_status_ = std::make_unique<FileStatusCache>();
-    theme_ = DetectSystemTheme();
-    palette_ = MakePalette(theme_);
+    ThemeKind stored_appearance = ThemeKind::Adaptive;
+    if (!ParseThemePreference(preferences_.appearance, &stored_appearance)) {
+        // 损坏或未知主题键回退默认，不阻断启动。
+        stored_appearance = ThemeKind::Adaptive;
+        preferences_.appearance = ThemePreferenceValue(stored_appearance);
+    }
+    appearance_ = stored_appearance;
+    system_tone_ = DetectSystemTone();
     single_instance_message_ = RegisterWindowMessageW(msg::kSingleInstanceMessage);
     taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
 
@@ -258,6 +324,9 @@ int App::Run(HINSTANCE instance) {
         Shutdown();
         return 1;
     }
+    // 拖入固定的共享状态在窗口就绪后建立：工作线程只依赖它，不依赖 App 自身
+    pin_drop_ = std::make_shared<PinDropState>();
+    pin_drop_->notify = host_;
     if (!graphics_.Initialize()) {
         Log::Error("图形初始化失败");
         Shutdown();
@@ -280,27 +349,67 @@ int App::Run(HINSTANCE instance) {
     if (file_status_) {
         file_status_->SetNotifyWindow(host_);
     }
+    // 前台归属改为系统事件驱动：任务栏不再以固定周期轮询窗口状态
+    g_foreground_host.store(host_);
+    foreground_hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+                                       nullptr, &App::ForegroundEventProc, 0, 0,
+                                       WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if (foreground_hook_ == nullptr) {
+        Log::Warn("前台窗口事件订阅失败，回退为低速轮询");
+    }
+    // 窗口生命周期改为系统事件驱动：应用启动、关闭、显示、隐藏与虚拟桌面切换
+    // 不再等待轮询周期，任务栏条目与运行指示在事件到达后立即刷新
+    g_catalog_host.store(host_);
+    constexpr DWORD kCatalogEvents[] = {
+        EVENT_OBJECT_CREATE,     EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW,
+        EVENT_OBJECT_HIDE,       EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED,
+        EVENT_OBJECT_NAMECHANGE};
+    for (const DWORD catalog_event : kCatalogEvents) {
+        const HWINEVENTHOOK hook =
+            SetWinEventHook(catalog_event, catalog_event, nullptr, &App::CatalogEventProc, 0, 0,
+                            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        if (hook != nullptr) {
+            catalog_hooks_.push_back(hook);
+        }
+    }
+    if (catalog_hooks_.empty()) {
+        Log::Warn("窗口生命周期事件订阅失败，任务栏回退为周期刷新");
+    }
     catalog_.Start(host_, icons_);
+    screenshots_.Start(host_, root_);
+    // 观察者运行在剪贴板工作线程：把系统截屏同步固定进截图库，
+    // 普通图片复制不会进入截图库，避免把用户复制的内容误当截图保存
+    clipboard_.SetImageObserver([this](const ClipImageCapture& capture) {
+        ClipboardImageObservation observation;
+        observation.payload_path = capture.payload_path;
+        observation.producer_exe = capture.producer_exe;
+        observation.owner_class = capture.owner_class;
+        observation.thumbnail = capture.thumbnail;
+        observation.pixel_hash = capture.pixel_hash;
+        observation.captured_ms = capture.captured_ms;
+        observation.width = capture.width;
+        observation.height = capture.height;
+        screenshots_.ObserveClipboardImage(observation);
+    });
     clipboard_.Start(host_, root_);
     island_->OnStagingChanged();
     media_.Refresh(true);
     RebuildDock();
     PreloadPinnedIcons();
-    ApplyTheme(true);
+    ApplyAppearance(true, false);
 
-    if (preferences_.dock_visible) {
-        dock_->ShowAnimated();
-    }
-    if (preferences_.island_visible) {
-        island_->ShowIsland();
-    }
     AddTrayIcon();
+    // 入场编排在托盘注册之后执行：就绪等待期间的消息由内部消息泵消化
+    PlayStartupEntrance();
     SetTimer(host_, kPollTimer, 1000, nullptr);
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
+    }
+    if (!system_shutdown_) {
+        PlayExitAndWait(kExitWaitBudgetMs, false);
     }
     Shutdown();
     return 0;
@@ -330,7 +439,7 @@ bool App::CreateHostWindow() {
 }
 
 bool App::CreateUi() {
-    menu_ = std::make_unique<MenuWindow>(graphics_, palette_);
+    menu_ = std::make_unique<MenuWindow>(graphics_);
     if (!menu_->CreateInstance()) {
         return false;
     }
@@ -338,15 +447,15 @@ bool App::CreateUi() {
     if (!tooltip_->CreateInstance()) {
         return false;
     }
-    dock_ = std::make_unique<DockWindow>(graphics_, *this, *icons_, theme_, environment_);
+    dock_ = std::make_unique<DockWindow>(graphics_, *this, *icons_, environment_);
     if (!dock_->CreateInstance()) {
         return false;
     }
     dock_->AttachMenu(menu_.get());
     dock_->AttachTooltip(tooltip_.get());
 
-    island_ = std::make_unique<IslandWindow>(graphics_, media_, clipboard_, staging_, *icons_,
-                                             environment_, *file_status_, theme_);
+    island_ = std::make_unique<IslandWindow>(graphics_, media_, clipboard_, screenshots_,
+                                             staging_, *icons_, environment_, *file_status_);
     if (!island_->CreateInstance()) {
         return false;
     }
@@ -373,14 +482,15 @@ bool App::CreateUi() {
         QueueStagingSave();
         island_->OnStagingChanged();
     };
-    actions.open_path = [this](const std::wstring& path) {
-        if (action_job_ && !action_job_->SubmitCommand([path]() { OpenPath(path); })) {
-            Log::Warn("打开文件任务被丢弃（队列已满）: " + WideToUtf8(path));
+    actions.open_path = [](const std::wstring& path) {
+        // 直接投递到独立后台线程：点击立即返回，不占用共享动作队列
+        if (!OpenPathAsync(path)) {
+            Log::Warn("打开任务投递失败: " + WideToUtf8(path));
         }
     };
-    actions.reveal_path = [this](const std::wstring& path) {
-        if (action_job_ && !action_job_->SubmitCommand([path]() { RevealPath(path); })) {
-            Log::Warn("定位文件任务被丢弃（队列已满）: " + WideToUtf8(path));
+    actions.reveal_path = [](const std::wstring& path) {
+        if (!RevealPathAsync(path)) {
+            Log::Warn("定位任务投递失败: " + WideToUtf8(path));
         }
     };
     actions.ensure_file_icon = [this](const std::wstring& path) { QueueFileIcon(path); };
@@ -395,12 +505,33 @@ void App::Shutdown() {
     shutting_down_ = true;
     if (host_ != nullptr) {
         KillTimer(host_, kPollTimer);
+        KillTimer(host_, kEntranceDockTimer);
+        KillTimer(host_, kIslandExitTimer);
+        island_exit_armed_ = false;
     }
     RemoveTrayIcon();
+    // 前台事件订阅随窗口注销：回调不再向即将销毁的宿主窗口投递
+    g_foreground_host.store(nullptr);
+    if (foreground_hook_ != nullptr) {
+        UnhookWinEvent(foreground_hook_);
+        foreground_hook_ = nullptr;
+    }
+    g_catalog_host.store(nullptr);
+    g_catalog_event_posted.store(false);
+    g_catalog_lifecycle_event.store(false);
+    for (HWINEVENTHOOK hook : catalog_hooks_) {
+        UnhookWinEvent(hook);
+    }
+    catalog_hooks_.clear();
+    if (host_ != nullptr && catalog_settle_armed_) {
+        KillTimer(host_, kCatalogSettleTimer);
+        catalog_settle_armed_ = false;
+    }
 
     // 先统一发出停止信号，让全部工作线程并行收尾，再在统一预算内等待。
     // 串行逐个等待 2 秒会把退出拖到十几秒，期间界面线程完全不响应。
     clipboard_.RequestStop();
+    screenshots_.RequestStop();
     catalog_.RequestStop();
     media_.RequestStop();
     if (file_status_) {
@@ -418,6 +549,8 @@ void App::Shutdown() {
 
     const uint64_t deadline = GetTickCount64() + 2000;
     clipboard_.WaitStopped(RemainingMs(deadline));
+    // 剪贴板工作线程先完全停下，截图库才收尾：观察者不会在截图库停止后继续入库
+    screenshots_.WaitStopped(RemainingMs(deadline));
     catalog_.WaitStopped(RemainingMs(deadline));
     media_.WaitStopped(RemainingMs(deadline));
     if (file_status_) {
@@ -439,9 +572,17 @@ void App::Shutdown() {
     icon_job_.reset();
     action_job_.reset();
     pin_job_.reset();
-    {
-        std::lock_guard<std::mutex> lock(pin_mutex_);
-        pin_results_.clear();
+    if (pin_drop_) {
+        // 共享状态与 App 解耦：置为不可用后，被分离的线程不会再投递结果
+        std::lock_guard<std::mutex> lock(pin_drop_->mutex);
+        pin_drop_->alive = false;
+        pin_drop_->notify = nullptr;
+        pin_drop_->results.clear();
+    }
+    if (probe_) {
+        probe_->Stop();
+        probe_.reset();
+        probe_started_ = false;
     }
     dock_.reset();
     island_.reset();
@@ -462,6 +603,75 @@ void App::Shutdown() {
     if (ole_initialized_) {
         OleUninitialize();
         ole_initialized_ = false;
+    }
+}
+
+void CALLBACK App::ForegroundEventProc(HWINEVENTHOOK hook,
+                                       DWORD event,
+                                       HWND window,
+                                       LONG object_id,
+                                       LONG child_id,
+                                       DWORD thread_id,
+                                       DWORD time) {
+    (void)hook;
+    (void)window;
+    (void)object_id;
+    (void)child_id;
+    (void)thread_id;
+    (void)time;
+    if (event != EVENT_SYSTEM_FOREGROUND) {
+        return;
+    }
+    const HWND host = g_foreground_host.load();
+    if (host != nullptr) {
+        PostMessageW(host, msg::kForegroundChanged, 0, 0);
+    }
+}
+
+void CALLBACK App::CatalogEventProc(HWINEVENTHOOK hook,
+                                    DWORD event,
+                                    HWND window,
+                                    LONG object_id,
+                                    LONG child_id,
+                                    DWORD thread_id,
+                                    DWORD time) {
+    (void)hook;
+    (void)thread_id;
+    (void)time;
+    if (ClassifyCatalogEvent(event, object_id, child_id, window) ==
+            CatalogEventAction::Ignore ||
+        !IsLikelyTaskbarWindow(window)) {
+        return;
+    }
+    if (event != EVENT_OBJECT_NAMECHANGE) {
+        g_catalog_lifecycle_event.store(true);
+    }
+    // 已有在途刷新请求时只补充事件语义，不再重复投递
+    if (g_catalog_event_posted.exchange(true)) {
+        return;
+    }
+    const HWND host = g_catalog_host.load();
+    if (host == nullptr || !PostMessageW(host, msg::kCatalogInvalidated, 0, 0)) {
+        g_catalog_event_posted.store(false);
+    }
+}
+
+void App::OnCatalogInvalidated() {
+    g_catalog_event_posted.store(false);
+    const bool lifecycle = g_catalog_lifecycle_event.exchange(false);
+    const uint64_t now = GetTickCount64();
+    // 生命周期事件立即刷新，同批事件按最短间隔合并；
+    // 仅标题变化时只做短延迟复核，避免浏览器切标签这类高频事件引发密集枚举
+    if (lifecycle && preferences_.dock_visible &&
+        now - last_catalog_refresh_ms_ >= kCatalogRefreshMinGapMs) {
+        last_catalog_refresh_ms_ = now;
+        catalog_.Refresh(true);
+    }
+    // 事件到达时窗口状态可能尚未稳定（显示后设置标题、异步 cloak 等）：
+    // 固定延迟后无条件复核一次，保证目录最终与桌面一致
+    if (preferences_.dock_visible && !catalog_settle_armed_ && host_ != nullptr) {
+        SetTimer(host_, kCatalogSettleTimer, kCatalogSettleDelayMs, nullptr);
+        catalog_settle_armed_ = true;
     }
 }
 
@@ -496,6 +706,24 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case WM_TIMER:
             if (wparam == kPollTimer) {
                 OnPollTimer();
+            } else if (wparam == kEntranceDockTimer) {
+                KillTimer(hwnd, kEntranceDockTimer);
+                if (dock_ != nullptr && preferences_.dock_visible) {
+                    dock_->ShowAnimated();
+                }
+            } else if (wparam == kIslandExitTimer) {
+                KillTimer(hwnd, kIslandExitTimer);
+                island_exit_armed_ = false;
+                if (island_ != nullptr && preferences_.island_visible) {
+                    island_->HideIsland();
+                }
+            } else if (wparam == kCatalogSettleTimer) {
+                KillTimer(hwnd, kCatalogSettleTimer);
+                catalog_settle_armed_ = false;
+                if (preferences_.dock_visible) {
+                    last_catalog_refresh_ms_ = GetTickCount64();
+                    catalog_.Refresh(true);
+                }
             } else if (wparam == kClipboardRetryTimer) {
                 clipboard_.RetryPending();
             }
@@ -507,12 +735,14 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             if (area == nullptr || lstrcmpiW(area, L"ImmersiveColorSet") == 0 ||
                 lstrcmpiW(area, L"HighContrast") == 0 ||
                 lstrcmpiW(area, L"Accessibility") == 0) {
-                ApplyTheme(true);
+                ApplyAppearance(true);
+                RequestSceneSample();
             }
             return 0;
         }
         case WM_DISPLAYCHANGE:
             environment_.Invalidate();
+            RequestSceneSample();
             return 0;
         case msg::kTrayCallback: {
             const UINT event = static_cast<UINT>(lparam);
@@ -525,6 +755,10 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         }
         case msg::kCatalogSnapshot:
             RebuildDock();
+            RequestSceneSample();
+            return 0;
+        case msg::kCatalogInvalidated:
+            OnCatalogInvalidated();
             return 0;
         case msg::kMediaSnapshot:
             if (island_) {
@@ -537,6 +771,18 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 island_->OnClipboardChanged();
             }
             return 0;
+        case msg::kClipboardCopyDone:
+            // 真实写回结果：只有工作线程确认写入成功才显示「已复制」
+            if (island_) {
+                island_->OnCopyCompleted();
+            }
+            return 0;
+        case msg::kScreenshotsChanged:
+            screenshots_.ApplyPendingResults();
+            if (island_) {
+                island_->OnScreenshotsChanged();
+            }
+            return 0;
         case msg::kImagesReady:
             pending_icons_.clear();
             PreloadPinnedIcons();
@@ -545,16 +791,29 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 island_->OnImagesReady();
             }
             return 0;
+        case msg::kForegroundChanged:
+            if (dock_) {
+                dock_->OnForegroundChanged();
+            }
+            // 前台应用变化意味着窗口背后的场景变化，环境光需要立即复核。
+            RequestSceneSample();
+            return 0;
+        case msg::kSceneSampleReady:
+            ApplySceneSamples();
+            return 0;
         case msg::kFileStatusReady:
             if (island_) {
                 island_->OnFileStatusChanged();
             }
             return 0;
         case msg::kPinDropReady: {
+            if (!pin_drop_) {
+                return 0;
+            }
             std::vector<std::unique_ptr<PinDropResult>> results;
             {
-                std::lock_guard<std::mutex> lock(pin_mutex_);
-                results.swap(pin_results_);
+                std::lock_guard<std::mutex> lock(pin_drop_->mutex);
+                results.swap(pin_drop_->results);
             }
             for (auto& result : results) {
                 if (result) {
@@ -564,9 +823,21 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             return 0;
         }
         case WM_QUERYENDSESSION:
+            // 关机/注销：压缩退场并在有界预算内泵消息，超时也立即放行
+            if (!shutting_down_) {
+                PlayExitAndWait(kShutdownWaitBudgetMs, true);
+            }
             return TRUE;
         case WM_ENDSESSION:
             if (wparam != 0) {
+                // 系统已进入关机流程：剩余动画直接收敛，不再占用关停时间
+                system_shutdown_ = true;
+                if (island_ != nullptr) {
+                    island_->Hide();
+                }
+                if (dock_ != nullptr) {
+                    dock_->Hide();
+                }
                 PostQuitMessage(0);
             }
             return 0;
@@ -583,6 +854,78 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+void App::PlayStartupEntrance() {
+    WaitForDesktopReady();
+    if (preferences_.island_visible && island_ != nullptr) {
+        island_->ShowIsland();
+    }
+    if (!preferences_.dock_visible || dock_ == nullptr) {
+        return;
+    }
+    // 开机编排：灵动岛先自顶部进入，任务栏错峰 90ms 自底部进入；
+    // 只显示一个界面时不预留空档
+    if (preferences_.island_visible && AnimationsEnabled() && host_ != nullptr) {
+        SetTimer(host_, kEntranceDockTimer, kEntranceDockDelayMs, nullptr);
+    } else {
+        dock_->ShowAnimated();
+    }
+}
+
+void App::WaitForDesktopReady() {
+    const uint64_t start = GetTickCount64();
+    for (;;) {
+        BOOL composition = FALSE;
+        if (SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition) {
+            break;
+        }
+        if (GetTickCount64() - start >= kBootSettleMaxMs) {
+            break;
+        }
+        PumpFor(4);
+    }
+    // 系统刚启动（就绪探测耗时明显）时追加稳定窗，吸收登录界面收尾；
+    // 手动启动通常立即满足，不额外推迟入场
+    if (GetTickCount64() - start > 200) {
+        PumpFor(kBootSettleMs);
+    }
+}
+
+void App::PlayExitAndWait(uint32_t budget_ms, bool shutdown) {
+    if (dock_ != nullptr && preferences_.dock_visible) {
+        dock_->HideAnimated(shutdown ? 0.47f : 1.0f);
+    }
+    if (island_ != nullptr && preferences_.island_visible) {
+        // 关机与禁用动画时同步收回；正常退出时灵动岛错峰 60ms
+        if (shutdown || !AnimationsEnabled() || host_ == nullptr) {
+            island_->HideIsland(shutdown ? 0.35f : 1.0f);
+        } else if (!island_exit_armed_) {
+            SetTimer(host_, kIslandExitTimer, kIslandExitDelayMs, nullptr);
+            island_exit_armed_ = true;
+        }
+    }
+    PumpFor(budget_ms);
+}
+
+void App::PumpFor(uint32_t duration_ms) {
+    const uint64_t deadline = GetTickCount64() + duration_ms;
+    for (;;) {
+        MSG message{};
+        bool quit = false;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) {
+                quit = true;
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (quit || GetTickCount64() >= deadline) {
+            return;
+        }
+        Sleep(1);
+    }
+}
+
 void App::OnPollTimer() {
     // 只刷新仍在显示的服务，隐藏的界面不产生后台轮询开销。
     if (preferences_.island_visible) {
@@ -593,29 +936,132 @@ void App::OnPollTimer() {
         }
     }
     if (preferences_.dock_visible) {
-        catalog_.Refresh();
+        // 窗口事件订阅可用时只做低频兜底，事件丢失也能在数秒内自愈；
+        // 订阅失败时恢复每秒刷新，保证任务栏不会永久停在旧状态
+        if (catalog_hooks_.empty() || ++catalog_poll_ticks_ >= kCatalogFallbackTicks) {
+            catalog_poll_ticks_ = 0;
+            catalog_.Refresh();
+        }
+        // 事件订阅不可用时以低频轮询兜底，保证激活指示不会永久停在旧状态
+        if (foreground_hook_ == nullptr && dock_) {
+            dock_->OnForegroundChanged();
+        }
+    }
+    // 环境光采样走事件驱动 + 两秒兜底：静态桌面不产生持续捕获开销。
+    if (appearance_ == ThemeKind::Adaptive) {
+        if (++scene_poll_ticks_ >= 2) {
+            scene_poll_ticks_ = 0;
+            RequestSceneSample();
+        }
+    } else {
+        scene_poll_ticks_ = 0;
     }
 }
 
-void App::ApplyTheme(bool force) {
-    const Theme next = DetectSystemTheme();
-    if (!force && theme_applied_ && next == theme_) {
+void App::ApplyAppearance(bool force, bool animate) {
+    const Tone next = DetectSystemTone();
+    if (!force && appearance_applied_ && next == system_tone_) {
         return;
     }
-    theme_ = next;
-    palette_ = MakePalette(theme_);
-    theme_applied_ = true;
+    system_tone_ = next;
+    appearance_applied_ = true;
+    UpdateProbeState();
     if (dock_) {
-        dock_->SetTheme(theme_);
-    }
-    if (menu_) {
-        menu_->SetPalette(palette_);
-    }
-    if (tooltip_) {
-        tooltip_->SetPalette(palette_);
+        dock_->SetAppearance(appearance_, system_tone_, dock_scene_, animate);
     }
     if (island_) {
-        island_->SetTheme(theme_);
+        island_->SetAppearance(appearance_, system_tone_, island_scene_, island_scene_,
+                               animate);
+    }
+    RequestSceneSample();
+}
+
+void App::SetAppearance(ThemeKind kind) {
+    if (appearance_ == kind) {
+        return;
+    }
+    appearance_ = kind;
+    preferences_.appearance = ThemePreferenceValue(kind);
+    QueuePreferencesSave();
+    ApplyAppearance(true, true);
+}
+
+void App::UpdateProbeState() {
+    const bool surfaces_visible =
+        (dock_ != nullptr && preferences_.dock_visible) ||
+        (island_ != nullptr && preferences_.island_visible);
+    const bool needed = appearance_ == ThemeKind::Adaptive && surfaces_visible;
+    if (needed) {
+        if (!probe_) {
+            probe_ = std::make_unique<BackdropProbe>();
+        }
+        if (!probe_started_) {
+            probe_->Start(host_, msg::kSceneSampleReady);
+            probe_started_ = true;
+        }
+        return;
+    }
+    if (probe_started_) {
+        probe_->Stop();
+        probe_started_ = false;
+    }
+}
+
+void App::RequestSceneSample() {
+    if (!probe_ || !probe_started_ || appearance_ != ThemeKind::Adaptive) {
+        return;
+    }
+    std::vector<ProbeRequest> requests;
+    if (dock_ != nullptr && preferences_.dock_visible && !dock_->ProbePaused()) {
+        const RECT rect = dock_->final_rect();
+        if (rect.right > rect.left && rect.bottom > rect.top) {
+            requests.push_back(
+                ProbeRequest{ProbeSurface::Dock, rect, RingPixels(dock_->dpi())});
+        }
+    }
+    if (island_ != nullptr && preferences_.island_visible) {
+        const RECT rect = island_->final_rect();
+        if (rect.right > rect.left && rect.bottom > rect.top) {
+            requests.push_back(
+                ProbeRequest{ProbeSurface::Island, rect, RingPixels(island_->dpi())});
+        }
+    }
+    if (!requests.empty()) {
+        probe_->Request(std::move(requests));
+    }
+}
+
+void App::ApplySceneSamples() {
+    if (!probe_) {
+        return;
+    }
+    if (appearance_ != ThemeKind::Adaptive) {
+        // 切回其它主题后迟到的样本直接丢弃，不能反向覆盖当前材质。
+        probe_->TakeResults();
+        return;
+    }
+    const std::vector<ProbeResult> results = probe_->TakeResults();
+    for (const ProbeResult& result : results) {
+        if (!result.stats.valid) {
+            continue;
+        }
+        SceneSample sample;
+        sample.p10 = result.stats.p10;
+        sample.p50 = result.stats.p50;
+        sample.p90 = result.stats.p90;
+        sample.spread = result.stats.spread;
+        sample.valid = true;
+        if (result.surface == ProbeSurface::Dock) {
+            dock_scene_ = sample;
+            if (dock_) {
+                dock_->SetSceneSample(dock_scene_);
+            }
+        } else {
+            island_scene_ = sample;
+            if (island_) {
+                island_->SetSceneSample(island_scene_, island_scene_);
+            }
+        }
     }
 }
 
@@ -626,6 +1072,8 @@ void App::RebuildDock() {
     const auto snapshot = catalog_.Current();
     DockModel model = BuildDockModel(pinned_, snapshot.get(), *icons_, 96);
     dock_->SetModel(std::move(model));
+    // 任务栏宽度随模型变化，外沿环带需要按新矩形重新取样。
+    RequestSceneSample();
 }
 
 bool App::ShouldAttemptIcon(const std::wstring& key) {
@@ -749,12 +1197,15 @@ void App::SetDockVisible(bool visible) {
     }
     preferences_.dock_visible = visible;
     QueuePreferencesSave();
+    UpdateProbeState();
+    RequestSceneSample();
     if (!dock_) {
         return;
     }
     if (visible) {
         dock_->ShowAnimated();
         catalog_.Refresh(true);
+        RequestSceneSample();
     } else {
         dock_->HideAnimated();
     }
@@ -766,12 +1217,15 @@ void App::SetIslandVisible(bool visible) {
     }
     preferences_.island_visible = visible;
     QueuePreferencesSave();
+    UpdateProbeState();
+    RequestSceneSample();
     if (!island_) {
         return;
     }
     if (visible) {
         island_->ShowIsland();
         media_.Refresh(true);
+        RequestSceneSample();
     } else {
         island_->HideIsland();
     }
@@ -833,6 +1287,23 @@ void App::ShowTrayMenu() {
     AppendMenuW(menu, MF_STRING | (preferences_.dock_visible ? MF_CHECKED : 0),
                 kTrayCommandDock, L"显示任务栏");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    // 主题入口只保留托盘一层：用户右键托盘即可在两套新主题与现有玻璃间切换。
+    HMENU themes = CreatePopupMenu();
+    if (themes != nullptr) {
+        AppendMenuW(themes, MF_STRING, kTrayCommandThemeGlass, L"光感");
+        AppendMenuW(themes, MF_STRING, kTrayCommandThemeFrost, L"磨砂");
+        AppendMenuW(themes, MF_STRING, kTrayCommandThemeAdaptive, L"自适应");
+        int selected = kTrayCommandThemeAdaptive;
+        if (appearance_ == ThemeKind::Glass) {
+            selected = kTrayCommandThemeGlass;
+        } else if (appearance_ == ThemeKind::Frost) {
+            selected = kTrayCommandThemeFrost;
+        }
+        CheckMenuRadioItem(themes, kTrayCommandThemeGlass, kTrayCommandThemeAdaptive,
+                           selected, MF_BYCOMMAND);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themes), L"切换主题");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
     AppendMenuW(menu, MF_STRING | (autostart::IsEnabled() ? MF_CHECKED : 0),
                 kTrayCommandAutostart, L"开机自启");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -849,6 +1320,12 @@ void App::ShowTrayMenu() {
         SetIslandVisible(!preferences_.island_visible);
     } else if (command == kTrayCommandDock) {
         SetDockVisible(!preferences_.dock_visible);
+    } else if (command == kTrayCommandThemeGlass) {
+        SetAppearance(ThemeKind::Glass);
+    } else if (command == kTrayCommandThemeFrost) {
+        SetAppearance(ThemeKind::Frost);
+    } else if (command == kTrayCommandThemeAdaptive) {
+        SetAppearance(ThemeKind::Adaptive);
     } else if (command == kTrayCommandAutostart) {
         if (!autostart::SetEnabled(!autostart::IsEnabled())) {
             MessageBoxW(host_, L"开机自启设置未能写入，请检查当前用户权限后重试。", kAppName,
@@ -903,6 +1380,16 @@ void App::DockActivate(const DockApp& app) {
 }
 
 void App::DockActivateWindow(HWND window) {
+    if (window == nullptr || !IsWindow(window)) {
+        return;
+    }
+    // 预览卡片点击已是前台窗口时不重复抢焦点：置顶浮层刚撤下，
+    // 再次 SetForegroundWindow 只会带来一次无意义的 z 序抖动
+    HWND foreground = GetForegroundWindow();
+    if (foreground != nullptr &&
+        GetAncestor(foreground, GA_ROOT) == GetAncestor(window, GA_ROOT)) {
+        return;
+    }
     ActivateTopLevelWindow(window);
 }
 
@@ -915,12 +1402,9 @@ void App::DockCloseWindows(const std::vector<RunningWindow>& windows) {
 }
 
 void App::DockReveal(const std::wstring& target) {
-    if (!action_job_) {
-        return;
-    }
-    const std::wstring path = target;
-    if (!action_job_->SubmitCommand([path]() { RevealPath(path); })) {
-        Log::Warn("定位任务被丢弃（队列已满）: " + WideToUtf8(target));
+    // 与文件页、截图页共用即时投递：不与任何串行任务排队
+    if (!RevealPathAsync(target)) {
+        Log::Warn("定位任务投递失败: " + WideToUtf8(target));
     }
 }
 
@@ -957,13 +1441,16 @@ void App::DockMovePinned(int from, int to) {
 }
 
 void App::DockAddDroppedPaths(const std::vector<std::wstring>& paths, int insert_index) {
-    if (!pin_job_ || paths.empty()) {
+    if (!pin_job_ || !pin_drop_ || paths.empty()) {
         return;
     }
     const std::vector<std::wstring> copy = paths;
     const int index = std::max(0, insert_index);
-    const HWND host = host_;
-    if (!pin_job_->SubmitCommand([this, host, copy, index]() {
+    const std::shared_ptr<PinDropState> state = pin_drop_;
+    if (!pin_job_->SubmitCommand([state, copy, index]() {
+            if (!state->alive.load()) {
+                return;
+            }
             auto result = std::make_unique<PinDropResult>();
             result->insert_index = index;
             if (!DescribeLaunchPaths(copy, &result->entries) || result->entries.empty()) {
@@ -971,13 +1458,17 @@ void App::DockAddDroppedPaths(const std::vector<std::wstring>& paths, int insert
                 return;
             }
             {
-                std::lock_guard<std::mutex> lock(pin_mutex_);
-                pin_results_.push_back(std::move(result));
+                std::lock_guard<std::mutex> lock(state->mutex);
+                if (!state->alive.load()) {
+                    return;
+                }
+                state->results.push_back(std::move(result));
             }
+            const HWND host = state->notify.load();
             if (host == nullptr || !PostMessageW(host, msg::kPinDropReady, 0, 0)) {
                 // 通知无法送达：结果永远不会被消费，立即回收避免泄漏
-                std::lock_guard<std::mutex> lock(pin_mutex_);
-                pin_results_.clear();
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->results.clear();
             }
         })) {
         Log::Warn("拖入固定任务被丢弃（队列已满）");
