@@ -6,6 +6,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# 版本资源由 project(VERSION) 生成，exe 文件属性、安装包与清单共用同一版本号。
+configure_file(resources/glasswing-version.rc.in
+    "${CMAKE_CURRENT_BINARY_DIR}/glasswing-version.rc" @ONLY)
+
 # C++/WinRT 头文件随 Windows SDK 安装；从 SDK 根目录解析 cppwinrt 目录。
 set(GW_CPPWINRT_INCLUDE "")
 execute_process(
@@ -90,9 +94,11 @@ endfunction()
 
 add_executable(Glasswing WIN32 ${GW_SOURCES} resources/glasswing.rc)
 set_source_files_properties(resources/glasswing.rc PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing.manifest;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing-logo-64.png;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing-logo-128.png")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing.manifest;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing-logo-64.png;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing-logo-128.png;${CMAKE_CURRENT_BINARY_DIR}/glasswing-version.rc")
 gw_common(Glasswing)
-target_include_directories(Glasswing PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/resources")
+target_include_directories(Glasswing PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+    "${CMAKE_CURRENT_BINARY_DIR}")
 set_target_properties(Glasswing PROPERTIES VS_DPI_AWARE "PerMonitor")
 target_link_libraries(Glasswing PRIVATE
     d2d1 d3d11 dwrite windowscodecs dcomp dwmapi shlwapi shell32 ole32 oleaut32 propsys

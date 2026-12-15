@@ -33,6 +33,10 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "==> Staging VC runtime"
 $cachePath = Join-Path $buildDir 'CMakeCache.txt'
 $cacheText = Get-Content -LiteralPath $cachePath -Raw
+if ($cacheText -notmatch '(?m)^CMAKE_PROJECT_VERSION:STATIC=(.+)$') {
+    throw 'Cannot resolve the project version from CMakeCache.txt.'
+}
+$appVersion = $Matches[1].Trim()
 if ($cacheText -notmatch '(?m)^CMAKE_GENERATOR_INSTANCE:INTERNAL=(.+)$') {
     throw 'Cannot resolve the Visual Studio instance from CMakeCache.txt.'
 }
@@ -73,7 +77,7 @@ if (-not $iscc) {
 }
 
 Write-Host "==> Compiling installer"
-& $iscc (Join-Path $root 'installer\Glasswing.iss')
+& $iscc "/DAppVersion=$appVersion" (Join-Path $root 'installer\Glasswing.iss')
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC failed with exit code $LASTEXITCODE"
 }

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Glasswing.Desktop" version="1.1.6.0" processorArchitecture="amd64"/>
+  <!-- 清单身份版本固定，不随产品版本变化；产品版本统一由 CMake project(VERSION) 提供 -->
+  <assemblyIdentity type="win32" name="Glasswing.Desktop" version="1.0.0.0" processorArchitecture="amd64"/>
   <description>Glasswing floating taskbar and dynamic island</description>
   <dependency>
     <dependentAssembly>

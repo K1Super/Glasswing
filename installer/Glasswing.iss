@@ -1,6 +1,9 @@
 ﻿#define AppName "Glasswing"
 #define AppExeName "Glasswing.exe"
-#define AppVersion "1.1.6"
+; 版本号由构建脚本从 CMake 项目版本传入，脚本内不保存副本
+#ifndef AppVersion
+  #error AppVersion is not defined; pass /DAppVersion=<version> to ISCC
+#endif
 
 [Setup]
 AppId={{8F3C1A62-5D7E-4B90-A2C4-7E19B3D05F28}

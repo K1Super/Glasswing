@@ -2,3 +2,6 @@
 1 RT_MANIFEST "glasswing.manifest"
 201 RCDATA "glasswing-logo-64.png"
 202 RCDATA "glasswing-logo-128.png"
+
+// 版本资源由 CMake 生成，与 project(VERSION) 保持同一来源。
+#include "glasswing-version.rc"
