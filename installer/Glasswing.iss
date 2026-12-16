@@ -43,7 +43,6 @@ Source: "..\build\Release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\Release\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\Release\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\Release\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Glasswing"; ValueData: """{app}\{#AppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
