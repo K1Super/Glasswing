@@ -314,6 +314,13 @@ ThemeTokens ResolveTheme(ThemeKind kind,
     return AdaptiveTokens(tone, role, sample);
 }
 
+bool SceneSampleFresh(const SceneSample& sample,
+                      std::uint64_t now_ms,
+                      std::uint64_t max_age_ms) {
+    return sample.valid && sample.stamp_ms != 0 && now_ms >= sample.stamp_ms &&
+           now_ms - sample.stamp_ms <= max_age_ms;
+}
+
 Tone DetectSystemTone() {
     DWORD light = 0;
     DWORD size = sizeof(light);

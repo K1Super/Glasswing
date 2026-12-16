@@ -166,6 +166,12 @@ constexpr float kDragThresholdDip = 6.0f;
 
 constexpr int kPeekIntentMs = 160;
 constexpr int kPeekLeaveMs = 160;
+// 指针抖动容差：意图计时内小于该位移不重置，避免持续微动饿死悬停展开
+constexpr float kHoverJitterDip = 3.0f;
+// 最长悬停兜底：持续在岛内移动超过该时长仍进入速览，避免抖动无限推迟
+constexpr int kHoverMaxDwellMs = 600;
+// 悬停巡检周期：胶囊期防止漏发离开导致抑制残留，速览期负责自愈收起
+constexpr int kHoverAuditMs = 120;
 
 // 自动隐藏：闲置后整体上移，只在屏幕顶端保留一条玻璃边缘条。
 // 有媒体播放时延长闲置判定，常驻信息不因短暂停顿立刻消失。

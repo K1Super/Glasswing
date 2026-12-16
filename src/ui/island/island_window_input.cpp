@@ -179,6 +179,25 @@ void IslandWindow::UpdateCursorHover(float x, float y) {
     }
 }
 
+void IslandWindow::StartHoverAudit() {
+    if (hover_audit_armed_ || hwnd() == nullptr) {
+        return;
+    }
+    if (SetTimer(hwnd(), kHoverAuditTimer, island_timing::kHoverAuditMs, nullptr) != 0) {
+        hover_audit_armed_ = true;
+    }
+}
+
+void IslandWindow::StopHoverAudit() {
+    if (!hover_audit_armed_) {
+        return;
+    }
+    hover_audit_armed_ = false;
+    if (hwnd() != nullptr) {
+        KillTimer(hwnd(), kHoverAuditTimer);
+    }
+}
+
 void IslandWindow::ArmPeekLeaveIfPointerOutside() {
     if (!visible_ || presence() != Presence::Shown || state_ != IslandState::Peek ||
         morphing_ || pressed_ || seeking_ || dragging_scroll_ || hover_leave_armed_) {
@@ -304,7 +323,7 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
     }
     if (morphing_) {
         // 胶囊正在长成速览时用户已经点击：直接把这次点击当成展开意图，
-        // 不让 220ms 的速览动画吞掉第一次点击
+        // 不让 320ms 的速览动画吞掉第一次点击
         if (to_state_ == IslandState::Peek) {
             SetState(IslandState::Expanded);
         }
@@ -437,6 +456,7 @@ void IslandWindow::OnMouseMove(POINT point) {
     // 否则拖出窗口后 cursor_inside_ 会一直为真，影响关闭后的悬停抑制
     RECT client{};
     GetClientRect(hwnd(), &client);
+    const bool was_inside = cursor_inside_;
     cursor_inside_ =
         point.x >= 0 && point.y >= 0 && point.x < client.right && point.y < client.bottom;
     // 光标落在顶端边缘条上：进入顶端热区，唤出过程中保持在交互态
@@ -453,13 +473,23 @@ void IslandWindow::OnMouseMove(POINT point) {
         cursor_inside_ = screen.y >= 0 && screen.y <= window.bottom &&
                          screen.x >= window.left && screen.x < window.right;
     }
+    if (!cursor_inside_) {
+        // 指针已离开：下一次进入必须从新的锚点与新的悬停起点计时
+        hover_intent_valid_ = false;
+        hover_inside_since_ = 0.0;
+    } else if (!was_inside) {
+        hover_inside_since_ = AnimationClockSeconds();
+    }
     if (cursor_inside_) {
         // 指针进入壳体即开始/延续交互：重置闲置起点，并在收起状态下立即唤出
         idle_from_ = AnimationClockSeconds();
         RevealFromTop();
     }
-    KillTimer(hwnd(), kHoverLeaveTimer);
-    hover_leave_armed_ = false;
+    if (cursor_inside_) {
+        // 只有指针确实在岛内才撤销离开计时；捕获期间窗口外的移动不能取消收起
+        KillTimer(hwnd(), kHoverLeaveTimer);
+        hover_leave_armed_ = false;
+    }
 
     if (seeking_) {
         const IslandLayout layout = CurrentLayout();
@@ -495,14 +525,27 @@ void IslandWindow::OnMouseMove(POINT point) {
     }
     UpdateCursorHover(x, y);
 
-    if (state_ == IslandState::Compact && HasPeekContent() && !peek_suppressed_) {
-        // 每次移动都重置意图计时：只有指针在胶囊上停稳 220ms 才进入速览，
-        // 路过岛面时不会被自动放大打断
-        hover_enter_armed_ = true;
-        SetTimer(hwnd(), kHoverEnterTimer, island_timing::kPeekIntentMs, nullptr);
+    if (cursor_inside_ && state_ == IslandState::Compact && HasPeekContent() &&
+        !peek_suppressed_) {
+        // 只有明显位移才重置意图计时：小幅抖动不应无限推迟展开，
+        // 明显移动仍会取消计时，保留路过岛面不展开的抑制
+        const float dx = x - hover_intent_x_;
+        const float dy = y - hover_intent_y_;
+        const float threshold = island_timing::kHoverJitterDip;
+        const bool moved =
+            !hover_intent_valid_ || dx * dx + dy * dy > threshold * threshold;
+        if (moved) {
+            hover_intent_x_ = x;
+            hover_intent_y_ = y;
+            hover_intent_valid_ = true;
+            hover_enter_armed_ = true;
+            SetTimer(hwnd(), kHoverEnterTimer, island_timing::kPeekIntentMs, nullptr);
+        }
     }
     // 指针位于胶囊/速览上时立即推进徽记振翅，不等速览意图计时结束
     if (state_ == IslandState::Compact || state_ == IslandState::Peek) {
+        // 重新布防悬停巡检：意图或离开消息在切换中丢失时由真实指针位置自愈
+        StartHoverAudit();
         StartFrames();
     }
     if (state_ == IslandState::Peek) {
@@ -526,6 +569,8 @@ void IslandWindow::OnMouseLeave() {
     }
     // 捕获期间也可能收到离开消息，先在事实层面记录指针已不在岛内
     cursor_inside_ = false;
+    hover_intent_valid_ = false;
+    hover_inside_since_ = 0.0;
     if (pressed_ || dragging_scroll_ || seeking_) {
         return;
     }
@@ -533,6 +578,7 @@ void IslandWindow::OnMouseLeave() {
     peek_suppressed_ = false;
     KillTimer(hwnd(), kHoverEnterTimer);
     hover_enter_armed_ = false;
+    StopHoverAudit();
     bool changed = false;
     if (hover_id_ != -1 || hover_row_ != -1) {
         hover_id_ = -1;
@@ -624,6 +670,78 @@ void IslandWindow::OnTimer(UINT timer_id) {
         hover_leave_armed_ = false;
         if (!cursor_inside_ && state_ == IslandState::Peek && !morphing_ && !pressed_) {
             SetState(IslandState::Compact);
+        }
+        return;
+    }
+    if (timer_id == kHoverAuditTimer) {
+        if (state_ != IslandState::Compact && state_ != IslandState::Peek) {
+            StopHoverAudit();
+            return;
+        }
+        if (presence() == Presence::Hidden || presence() == Presence::Leaving) {
+            StopHoverAudit();
+            return;
+        }
+        if (presence() != Presence::Shown) {
+            // 入场完成后再判定；巡检保留，接住呈现切换期间被吞掉的展开意图
+            return;
+        }
+        if (morphing_ || pressed_ || seeking_ || dragging_scroll_) {
+            return;
+        }
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        RECT rect{};
+        GetWindowRect(hwnd(), &rect);
+        const bool inside = PtInRect(&rect, cursor) != FALSE;
+        if (state_ == IslandState::Peek) {
+            if (inside) {
+                cursor_inside_ = true;
+                return;
+            }
+            // 窗口形变可能让系统漏发 WM_MOUSELEAVE，以真实指针位置为准补发离开处理，
+            // 并复位一次性跟踪位，保证下一次进入后离开仍能正常通知
+            ResetMouseTracking();
+            OnMouseLeave();
+            if (state_ == IslandState::Peek && !hover_leave_armed_) {
+                hover_leave_armed_ = true;
+                SetTimer(hwnd(), kHoverLeaveTimer, island_timing::kPeekLeaveMs, nullptr);
+            }
+            return;
+        }
+        // 胶囊态：兜住离开消息丢失后的抑制残留，以及形变/呈现切换吞掉的展开意图
+        if (!inside) {
+            ResetMouseTracking();
+            if (cursor_inside_) {
+                OnMouseLeave();
+            } else {
+                // 系统漏发离开时抑制标记会永久为真，导致再次悬浮永远不展开
+                peek_suppressed_ = false;
+            }
+            StopHoverAudit();
+            return;
+        }
+        cursor_inside_ = true;
+        const double now = AnimationClockSeconds();
+        if (hover_inside_since_ <= 0.0) {
+            hover_inside_since_ = now;
+        }
+        const bool long_hover =
+            now - hover_inside_since_ >=
+            static_cast<double>(island_timing::kHoverMaxDwellMs) / 1000.0;
+        if (!peek_suppressed_ && HasPeekContent() &&
+            (long_hover || !hover_enter_armed_)) {
+            if (long_hover) {
+                // 持续在岛内移动超过兜底时长：直接进入速览，避免抖动无限推迟
+                SetState(IslandState::Peek);
+            } else {
+                // 意图计时一旦被切换吞掉不会自行恢复，这里按真实悬停重新布防
+                hover_intent_x_ = cursor_x_;
+                hover_intent_y_ = cursor_y_;
+                hover_intent_valid_ = true;
+                hover_enter_armed_ = true;
+                SetTimer(hwnd(), kHoverEnterTimer, island_timing::kPeekIntentMs, nullptr);
+            }
         }
         return;
     }

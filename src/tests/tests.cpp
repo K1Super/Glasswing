@@ -157,6 +157,44 @@ void TestAppIdentity() {
           "缺少身份证据不合并");
 }
 
+void TouchFile(const std::filesystem::path& path) {
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(handle);
+    }
+}
+
+void TestSteamIdentityMerge(const std::filesystem::path& root) {
+    const auto steam = root / L"steam_case" / L"Steam";
+    const auto cef = steam / L"bin" / L"cef" / L"cef.win64";
+    std::filesystem::create_directories(cef);
+    TouchFile(steam / L"steam.exe");
+    TouchFile(cef / L"steamwebhelper.exe");
+
+    std::wstring helper = (cef / L"steamwebhelper.exe").wstring();
+    std::wstring helper_aumid = L"Valve.Steam.Client";
+    Check(gw::NormalizeWindowIdentity(&helper, &helper_aumid), "Steam 辅助进程归并到客户端");
+    Check(_wcsicmp(helper.c_str(), (steam / L"steam.exe").wstring().c_str()) == 0,
+          "归并后身份指向 steam.exe");
+    Check(helper_aumid.empty(), "归并后清除辅助进程窗口的 AUMID");
+
+    std::wstring editor = L"C:\\Tools\\Editor.exe";
+    std::wstring editor_aumid = L"Editor.App";
+    Check(!gw::NormalizeWindowIdentity(&editor, &editor_aumid), "普通进程不参与归并");
+    Check(editor == L"C:\\Tools\\Editor.exe" && editor_aumid == L"Editor.App",
+          "未归并时身份保持不变");
+
+    const auto orphan = root / L"steam_case" / L"Orphan" / L"bin" / L"cef" / L"cef.win64";
+    std::filesystem::create_directories(orphan);
+    TouchFile(orphan / L"steamwebhelper.exe");
+    std::wstring orphan_helper = (orphan / L"steamwebhelper.exe").wstring();
+    std::wstring orphan_aumid = L"Valve.Steam.Client";
+    Check(!gw::NormalizeWindowIdentity(&orphan_helper, &orphan_aumid),
+          "找不到客户端本体时不归并");
+    Check(orphan_aumid == L"Valve.Steam.Client", "不归并时保留原 AUMID");
+}
+
 void TestStagingStore(const std::filesystem::path& root) {
     gw::StagingStore store;
     const std::wstring path = (root / L"staging.txt").wstring();
@@ -1157,22 +1195,17 @@ void TestMatteFallback() {
               "哑光回退必须略增颗粒");
 }
 
-void TestIconLuminance() {
-    std::vector<std::uint8_t> white(2 * 2 * 4, 0xFF);
-    const gw::ImageRef white_image = gw::MakeImageRef(2, 2, std::move(white));
-    Check(white_image && white_image->luminance > 0.99f, "纯白图标亮度接近 1");
-
-    std::vector<std::uint8_t> mixed(2 * 2 * 4, 0xFF);
-    for (int index = 0; index < 2; ++index) {
-        std::uint8_t* pixel = mixed.data() + index * 4;
-        pixel[0] = 0;
-        pixel[1] = 0;
-        pixel[2] = 0;
-    }
-    const gw::ImageRef mixed_image = gw::MakeImageRef(2, 2, std::move(mixed));
-    Check(mixed_image && mixed_image->luminance > 0.45f &&
-              mixed_image->luminance < 0.55f,
-          "半黑半白图标亮度接近中值");
+void TestSceneSampleFresh() {
+    gw::SceneSample sample;
+    sample.valid = true;
+    sample.stamp_ms = 1000;
+    Check(gw::SceneSampleFresh(sample, 5000, 15000), "时限内的样本必须有效");
+    Check(!gw::SceneSampleFresh(sample, 20000, 15000), "超过时限的样本必须失效");
+    sample.valid = false;
+    Check(!gw::SceneSampleFresh(sample, 5000, 15000), "无效样本不得通过新鲜度检查");
+    sample.valid = true;
+    sample.stamp_ms = 0;
+    Check(!gw::SceneSampleFresh(sample, 5000, 15000), "缺少时间戳的样本必须失效");
 }
 
 void TestThemeTransition() {
@@ -1188,6 +1221,10 @@ void TestThemeTransition() {
     Check(transition.active(1.05), "过渡开始后必须处于活动状态");
     const gw::ThemeTokens middle = transition.Sample(1.13);
     Check(middle.surface.blur, "过渡期间模糊先挂后摘");
+    CheckNear(middle.surface.grain_color.r, frost.surface.grain_color.r, 0.001f,
+              "颗粒颜色必须直接跟随目标，避免逐帧重建瓦片");
+    CheckNear(middle.surface.grain_color.b, frost.surface.grain_color.b, 0.001f,
+              "颗粒颜色必须直接跟随目标，避免逐帧重建瓦片");
     const auto quantized = [](float value) {
         return std::abs(value * 255.0f - std::round(value * 255.0f)) < 0.001f;
     };
@@ -1333,6 +1370,9 @@ void TestPreviewLayout() {
     Check(tall.cx == 56 && tall.cy == 112, "竖画面按高度完整显示");
     const SIZE invalid = PreviewThumbSize(SIZE{0, 0});
     Check(invalid.cx == 192 && invalid.cy == 108, "非法源尺寸退回十六比九默认值");
+    Check(gw::IsIconicPlaceholderSize(SIZE{160, 28}), "最小化图标占位尺寸被识别");
+    Check(!gw::IsIconicPlaceholderSize(SIZE{1000, 500}), "正常缓存帧尺寸不被误判");
+    Check(!gw::IsIconicPlaceholderSize(SIZE{200, 113}), "小尺寸正常画面不被误判");
 
     const HWND first = reinterpret_cast<HWND>(static_cast<INT_PTR>(1));
     const HWND second = reinterpret_cast<HWND>(static_cast<INT_PTR>(2));
@@ -1345,6 +1385,13 @@ void TestPreviewLayout() {
     Check(order[0].hwnd == first && order[0].title == L"A2", "既有卡片保持原序并更新标题");
     Check(order[1].hwnd == second && order[1].title == L"B2", "第二张卡片身份不变");
     Check(order[2].hwnd == third && order[2].title == L"C", "新窗口追加在末尾");
+
+    const std::vector<gw::PreviewWindowEntry> reordered{{third, L"C"}, {first, L"A"}, {second, L"B"}};
+    Check(gw::PreviewWindowSetEquals(order, reordered), "同一窗口集合判定与顺序无关");
+    const std::vector<gw::PreviewWindowEntry> replaced{
+        {first, L"A"}, {second, L"B"}, {reinterpret_cast<HWND>(4), L"D"}};
+    Check(!gw::PreviewWindowSetEquals(order, replaced), "同数量但句柄替换判定为集合变化");
+    Check(!gw::PreviewWindowSetEquals(order, {{first, L"A"}}), "数量变化判定为集合变化");
 
     const RECT pixels = PreviewRectToPixels(gw::RectF{10.0f, 10.0f, 110.0f, 60.0f}, 5, 7, 144);
     Check(pixels.left == 20 && pixels.top == 22 && pixels.right == 170 &&
@@ -1361,6 +1408,7 @@ int main() {
     TestPinnedStore(root);
     TestPinnedIdentityDedupe();
     TestAppIdentity();
+    TestSteamIdentityMerge(root);
     TestStagingStore(root);
     TestScreenshotIndex();
     TestClipboardIndex();
@@ -1381,7 +1429,7 @@ int main() {
     TestPreferencesAppearance(root);
     TestBackdropStats();
     TestMatteFallback();
-    TestIconLuminance();
+    TestSceneSampleFresh();
     std::error_code error;
     std::filesystem::remove_all(root, error);
     std::cout << "checks=" << g_checks << " failures=" << g_failures << "\n";

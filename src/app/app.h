@@ -84,6 +84,7 @@ private:
     void UpdateProbeState();
     void RequestSceneSample();
     void ApplySceneSamples();
+    void ExpireSceneSamples();
     void RebuildDock();
     // 开机与启动入场：灵动岛先、任务栏后；系统刚启动时等待合成器就绪
     void PlayStartupEntrance();

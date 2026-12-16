@@ -104,9 +104,6 @@ DockModel BuildDockModel(const PinnedStore& pinned,
         model.apps.push_back(std::move(app));
         ++model.running_count;
     }
-    for (auto& app : model.apps) {
-        app.icon_luminance = app.icon ? app.icon->luminance : 0.5f;
-    }
     return model;
 }
 

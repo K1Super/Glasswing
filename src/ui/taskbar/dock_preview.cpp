@@ -103,9 +103,9 @@ void DockPreview::SetHiddenHandler(std::function<void()> handler) {
     hidden_handler_ = std::move(handler);
 }
 
-void DockPreview::Present(const DockApp& app, POINT anchor, const RECT& icon_rect) {
+bool DockPreview::Present(const DockApp& app, POINT anchor, const RECT& icon_rect) {
     if (!panel_ || app.windows.empty()) {
-        return;
+        return false;
     }
     if (panel_->occupying() && key_ == app.key && !panel_->leaving()) {
         icon_rect_ = icon_rect;
@@ -113,11 +113,17 @@ void DockPreview::Present(const DockApp& app, POINT anchor, const RECT& icon_rec
         // SyncApp 可能因最后一个窗口消失而触发收起，此时不能再布防驻留定时器
         if (panel_->occupying()) {
             StartWatch();
+            return true;
         }
-        return;
+        return false;
     }
     if (panel_->occupying()) {
         Dismiss(true);
+    }
+    if (!panel_->Present(app, anchor, environment_.Get())) {
+        // 所有窗口都无法提供画面：不打开预览，调用方回退到提示
+        key_.clear();
+        return false;
     }
     key_ = app.key;
     icon_rect_ = icon_rect;
@@ -125,8 +131,8 @@ void DockPreview::Present(const DockApp& app, POINT anchor, const RECT& icon_rec
     outside_since_ = 0.0;
     probe_ticks_ = 0;
     suppressed_key_.clear();
-    panel_->Present(app, anchor, environment_.Get());
     StartWatch();
+    return true;
 }
 
 void DockPreview::OnHoverChanged(const DockApp* app) {

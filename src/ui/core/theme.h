@@ -1,6 +1,8 @@
 #pragma once
 
 #include <d2d1.h>
+
+#include <cstdint>
 #include <string>
 
 namespace gw {
@@ -18,7 +20,13 @@ struct SceneSample {
     float p90{1.0f};
     float spread{0.0f};
     bool valid{false};
+    // 取得该样本的毫秒时钟；超过时限后必须按无效样本回退系统色调。
+    std::uint64_t stamp_ms{0};
 };
+
+bool SceneSampleFresh(const SceneSample& sample,
+                      std::uint64_t now_ms,
+                      std::uint64_t max_age_ms);
 
 struct SurfaceTokens {
     D2D1_COLOR_F glass;

@@ -73,6 +73,8 @@ private:
     bool running_{false};
     // 采集失败后的冷却时间：混合显卡、远程桌面与独占全屏下不反复重试。
     uint64_t retry_after_ms_{0};
+    // 每个表面的最近采样时刻：工作线程独占访问，用于 500ms 最小间隔。
+    uint64_t last_sample_ms_[2]{0, 0};
     DuplicationContext duplication_{};
 };
 

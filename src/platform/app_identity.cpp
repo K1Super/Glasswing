@@ -85,6 +85,53 @@ bool SameAppIdentity(const std::wstring& left_aumid,
     return false;
 }
 
+namespace {
+
+// Steam 客户端主界面由内嵌浏览器宿主进程承载：
+// <安装根>\bin\cef\cef.win*\steamwebhelper.exe
+bool IsSteamHelperExecutable(const std::wstring& exe_path) {
+    return _wcsicmp(FileStem(exe_path).c_str(), L"steamwebhelper") == 0;
+}
+
+// 从辅助进程逐级向上查找客户端本体：不写死 cef 目录层级，
+// 兼容 32/64 位宿主目录与 Steam 的目录布局调整。
+std::wstring FindSteamClientExecutable(const std::wstring& helper_path) {
+    constexpr int kMaxParentDepth = 8;
+    std::wstring directory = helper_path;
+    for (int depth = 0; depth < kMaxParentDepth; ++depth) {
+        const size_t slash = directory.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) {
+            break;
+        }
+        directory.erase(slash);
+        const std::wstring candidate = directory + L"\\steam.exe";
+        const DWORD attributes = GetFileAttributesW(candidate.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES &&
+            (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
+}  // namespace
+
+bool NormalizeWindowIdentity(std::wstring* exe_path, std::wstring* aumid) {
+    if (exe_path == nullptr || !IsSteamHelperExecutable(*exe_path)) {
+        return false;
+    }
+    const std::wstring client = FindSteamClientExecutable(*exe_path);
+    if (client.empty()) {
+        // 找不客户端本体时保持辅助进程身份，宁可多一条也不猜错应用
+        return false;
+    }
+    *exe_path = client;
+    if (aumid != nullptr) {
+        aumid->clear();
+    }
+    return true;
+}
+
 std::wstring FileStem(const std::wstring& path) {
     const size_t slash = path.find_last_of(L"\\/");
     std::wstring name = slash == std::wstring::npos ? path : path.substr(slash + 1);

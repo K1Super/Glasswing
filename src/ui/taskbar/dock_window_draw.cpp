@@ -135,19 +135,7 @@ void DockWindow::DrawCells(Painter& painter, const EntrancePhases& entrance) {
         }
         RectF icon_rect{center_x - icon_size * 0.5f, icon_bottom - icon_size,
                         center_x + icon_size * 0.5f, icon_bottom};
-        // 图标与表面亮度接近时补一层反向中性底片，只在新主题启用，玻璃主题保持原貌。
-        const ThemeTokens& tokens = theme_tokens();
-        if (app.icon && tokens.kind != ThemeKind::Glass &&
-            std::abs(app.icon_luminance - tokens.surface.luminance) < 0.18f) {
-            const D2D1_COLOR_F well =
-                app.icon_luminance > 0.5f ? D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.16f}
-                                          : D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.16f};
-            const RectF well_rect{icon_rect.left - 2.0f, icon_rect.top - 2.0f,
-                                  icon_rect.right + 2.0f, icon_rect.bottom + 2.0f};
-            const float well_radius =
-                std::min(metric::kAppIconRadius + 2.0f, well_rect.width() * 0.5f);
-            painter.FillRounded(well_rect, well_radius, ScaleAlpha(well, item_alpha));
-        }
+        // 图标不铺任何衬底：黑色或白色底片都会形成可见方块，破坏图标的纯净边界。
         DrawAppIcon(painter, app, icon_rect, item_alpha);
 
         // 原生式运行指示：运行中为 6×2.5 短胶囊，前台激活或悬停时平滑生长到

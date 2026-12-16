@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <array>
+#include <map>
 #include <vector>
 
 namespace gw {
@@ -60,8 +61,8 @@ private:
     bool Attach(Host& host, HWND source);
     // 先提交客户区标志与 1×1 目标：之后查询到的源尺寸才是客户区尺寸
     bool Prime(Host& host);
-    // 取可信源尺寸：DWM 查询与客户区交叉校验，最小化窗口用缓存帧尺寸
-    bool SourceSize(Host& host, SIZE* out) const;
+    // 取可信源尺寸：DWM 查询与客户区交叉校验；最小化窗口不能使用图标占位矩形
+    bool SourceSize(Host& host, SIZE* out);
     // 宿主等于卡片画面区，源画面完整铺满该区域（自适应布局保证比例一致）
     bool Apply(Host& host, bool force_update);
     // 先把宿主摆到可用区并显示
@@ -72,6 +73,8 @@ private:
     void RebuildBrush();
 
     std::array<Host, static_cast<std::size_t>(metric::kPreviewMaxVisible)> hosts_{};
+    // 每个窗口最近一次可信的画面尺寸：最小化且 DWM 缓存帧不可用时沿用
+    std::map<HWND, SIZE> last_sizes_;
     COLORREF background_{RGB(12, 12, 12)};
     HBRUSH brush_{nullptr};
     bool class_registered_{false};

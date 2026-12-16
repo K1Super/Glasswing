@@ -130,6 +130,10 @@ private:
     bool IsPressed(const IslandHit& hit) const;
     void UpdateCursorHover(float x, float y);
     void ArmPeekLeaveIfPointerOutside();
+    // 悬停巡检：胶囊期兜住漏发的进入/离开，速览期负责自愈收起。
+    // 巡检在悬停期间常驻，避免每次鼠标移动都重置系统计时器
+    void StartHoverAudit();
+    void StopHoverAudit();
     void BeginPress(const IslandHit& hit, float y);
     void ActivateHit(const IslandHit& hit);
     void CancelPress();
@@ -195,6 +199,7 @@ private:
 
     static constexpr UINT kHoverEnterTimer = 0x4951;
     static constexpr UINT kHoverLeaveTimer = 0x4952;
+    static constexpr UINT kHoverAuditTimer = 0x4957;
     static constexpr UINT kOutsideTimer = 0x4953;
     static constexpr UINT kTimelineTimer = 0x4954;
     static constexpr UINT kFeedbackTimer = 0x4955;
@@ -253,6 +258,13 @@ private:
     float cursor_y_{0.0f};
     bool hover_enter_armed_{false};
     bool hover_leave_armed_{false};
+    bool hover_audit_armed_{false};
+    // 悬停意图锚点：只有明显位移才重新计时，小幅抖动不打断展开
+    float hover_intent_x_{0.0f};
+    float hover_intent_y_{0.0f};
+    bool hover_intent_valid_{false};
+    // 连续在岛内的起点：用于抖动场景的最长悬停兜底
+    double hover_inside_since_{0.0};
     bool peek_suppressed_{false};
     // 顶端热区：壳体收进屏幕顶端后，光标落在边缘条上即视为与岛交互；
     // 壳体下滑离开光标的那一瞬间不能判为离岛，否则速览会被吞掉。

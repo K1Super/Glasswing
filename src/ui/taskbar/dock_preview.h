@@ -34,7 +34,8 @@ public:
     void SetHiddenHandler(std::function<void()> handler);
 
     // anchor.x 为图标中心，anchor.y 为任务栏玻璃上沿；icon_rect 为图标屏幕矩形，用于驻留判定。
-    void Present(const DockApp& app, POINT anchor, const RECT& icon_rect);
+    // 没有可渲染窗口时返回 false，调用方应回退到提示而不是隐藏提示。
+    bool Present(const DockApp& app, POINT anchor, const RECT& icon_rect);
     void OnHoverChanged(const DockApp* app);
     void OnModelChanged(const DockModel& model);
     void OnForegroundChanged();

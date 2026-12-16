@@ -43,6 +43,12 @@ SIZE PreviewThumbSize(const SIZE& source) {
     return SIZE{std::max(1, width), std::max(1, height)};
 }
 
+bool IsIconicPlaceholderSize(const SIZE& size) {
+    // 最小化窗口的 GetWindowRect 是任务栏图标占位矩形（约 160×28），
+    // 宽而极扁；DWM 对缺少缓存帧的最小化窗口也可能返回同样形态的尺寸。
+    return size.cx > 0 && size.cy > 0 && size.cx <= 200 && size.cy <= 60;
+}
+
 PreviewLayout ComputePreviewLayout(const std::vector<SIZE>& sources, int scroll_offset,
                                    float work_width_dip) {
     PreviewLayout layout;
@@ -186,6 +192,26 @@ void ReconcilePreviewWindows(std::vector<PreviewWindowEntry>& order,
         }
     }
     order = std::move(next);
+}
+
+bool PreviewWindowSetEquals(const std::vector<PreviewWindowEntry>& left,
+                            const std::vector<PreviewWindowEntry>& right) {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (const auto& entry : left) {
+        if (entry.hwnd == nullptr) {
+            return false;
+        }
+        const bool found =
+            std::any_of(right.begin(), right.end(), [&](const PreviewWindowEntry& other) {
+                return other.hwnd == entry.hwnd;
+            });
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
 }
 
 RECT PreviewRectToPixels(const RectF& rect, int origin_x, int origin_y, unsigned dpi) {

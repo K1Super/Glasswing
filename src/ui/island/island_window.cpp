@@ -122,6 +122,7 @@ void IslandWindow::HideIsland(float time_scale) {
     ClearInteraction();
     KillTimer(hwnd(), kHoverEnterTimer);
     KillTimer(hwnd(), kHoverLeaveTimer);
+    StopHoverAudit();
     KillTimer(hwnd(), kOutsideTimer);
     KillTimer(hwnd(), kTimelineTimer);
     KillTimer(hwnd(), kFeedbackTimer);
@@ -163,6 +164,9 @@ void IslandWindow::ResetToCompact() {
     to_state_ = IslandState::Compact;
     morphing_ = false;
     morph_t_ = 1.0f;
+    StopHoverAudit();
+    hover_intent_valid_ = false;
+    hover_inside_since_ = 0.0;
     metrics_ = MetricsFor(IslandState::Compact);
     metrics_from_ = metrics_;
     for (int i = 0; i < kIslandTabCount; ++i) {
@@ -282,6 +286,12 @@ void IslandWindow::SetState(IslandState next) {
         morphing_ = false;
         ApplyGeometry();
     }
+    // 胶囊与速览期开启低频指针巡检：不依赖可能被形变或呈现切换吃掉的一次性进入/离开消息
+    if (next == IslandState::Compact || next == IslandState::Peek) {
+        StartHoverAudit();
+    } else {
+        StopHoverAudit();
+    }
     // 胶囊与面板的内容密度不同，令牌随形态一起切换；基类负责颜色过渡。
     ApplyRoleTokens(animate);
     hover_id_ = -1;
@@ -291,6 +301,9 @@ void IslandWindow::SetState(IslandState next) {
     KillTimer(hwnd(), kHoverLeaveTimer);
     hover_enter_armed_ = false;
     hover_leave_armed_ = false;
+    hover_intent_valid_ = false;
+    hover_inside_since_ =
+        (next == IslandState::Compact && cursor_inside_) ? AnimationClockSeconds() : 0.0;
     tab_transition_active_ = false;
     if (next == IslandState::Expanded) {
         // 展开的面板绝不自动隐藏：立即把壳体带回完整位置并重置闲置起点

@@ -126,6 +126,9 @@ protected:
     void StartFrames();
     void StopFrames();
     bool frames_running() const { return frames_running_; }
+    // 复位一次性鼠标离开跟踪：几何变化或系统漏发 WM_MOUSELEAVE 后，
+    // 下一次 WM_MOUSEMOVE 会重新注册，避免悬停状态永久停留
+    void ResetMouseTracking() { tracking_mouse_ = false; }
     // 滑动式呈现不经过 Reveal 状态机，展示后仍需标记为已呈现：
     // 命中测试与输入守卫以 presence 判定当前窗口是否可交互
     void MarkShown() { presence_ = Presence::Shown; }

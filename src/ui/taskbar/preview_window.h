@@ -26,7 +26,8 @@ public:
     bool CreateInstance();
 
     // anchor.x 为任务栏图标中心，anchor.y 为任务栏玻璃上沿；面板在两者上方展开。
-    void Present(const DockApp& app, POINT anchor, const ShellEnvironment& environment);
+    // 没有可渲染窗口（cloaked 最小化窗口等）时返回 false，由调用方回退到提示。
+    bool Present(const DockApp& app, POINT anchor, const ShellEnvironment& environment);
     void SyncApp(const DockApp& app);
     void Reanchor(POINT anchor, const ShellEnvironment& environment);
     // immediate 为真时跳过退场动画，用于点击激活、任务栏隐藏等不能残留浮层的场景。
@@ -72,8 +73,8 @@ private:
     void ClearHover();
     void PruneClosing();
     bool Closing(HWND hwnd) const;
-    // 测量当前可见窗口的真实画面尺寸，供自适应卡片生成
-    void MeasureVisibleSources();
+    // 测量当前可见窗口的真实画面尺寸，供自适应卡片生成；返回尺寸是否发生变化
+    bool MeasureVisibleSources();
     float WorkWidthDip() const;
     // 面板关闭按钮的动作目标：优先指针进入关闭按钮前悬停的卡片，其次当前卡片，最后首张
     HWND CloseTarget() const;

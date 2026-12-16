@@ -13,7 +13,8 @@ constexpr int kMaxStoredResults = 8;
 constexpr uint64_t kRetryCooldownMs = 30000;
 
 struct FrameGuard {
-    IDXGIOutputDuplication* duplication{nullptr};
+    // 持有复制接口的独立引用：采样中途重置复制会话时，ReleaseFrame 仍然有效。
+    Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication;
     ~FrameGuard() {
         if (duplication != nullptr) {
             duplication->ReleaseFrame();
@@ -37,6 +38,8 @@ void BackdropProbe::Start(HWND notify, UINT message) {
         std::lock_guard<std::mutex> lock(mutex_);
         running_ = true;
         pending_.clear();
+        last_sample_ms_[0] = 0;
+        last_sample_ms_[1] = 0;
     }
     thread_ = std::thread(&BackdropProbe::Run, this);
 }
@@ -68,7 +71,16 @@ void BackdropProbe::Request(std::vector<ProbeRequest> requests) {
             return;
         }
         for (auto& request : requests) {
-            pending_.push_back(std::move(request));
+            // 同一表面只保留最新矩形：事件密集时不会让重复请求占满队列并挤掉另一表面。
+            const auto existing = std::find_if(
+                pending_.begin(), pending_.end(), [&request](const ProbeRequest& item) {
+                    return item.surface == request.surface;
+                });
+            if (existing != pending_.end()) {
+                *existing = std::move(request);
+            } else {
+                pending_.push_back(std::move(request));
+            }
         }
         if (pending_.size() > static_cast<size_t>(kMaxPendingRequests)) {
             pending_.erase(pending_.begin(),
@@ -104,8 +116,19 @@ void BackdropProbe::Run() {
         }
         std::vector<ProbeResult> results;
         results.reserve(batch.size());
+        const uint64_t now = GetTickCount64();
         for (const auto& request : batch) {
+            const int index =
+                request.surface == ProbeSurface::Dock ? 0 : 1;
+            // 同一表面最小采样间隔 500ms：事件密集时只保留最新请求，避免连续回读。
+            if (last_sample_ms_[index] != 0 && now - last_sample_ms_[index] < 500) {
+                continue;
+            }
+            last_sample_ms_[index] = now;
             results.push_back(Sample(request));
+        }
+        if (results.empty()) {
+            continue;
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -217,13 +240,12 @@ ProbeResult BackdropProbe::Sample(const ProbeRequest& request) {
         return result;
     }
     if (FAILED(acquired) || !resource) {
-        if (acquired == DXGI_ERROR_ACCESS_LOST || acquired == DXGI_ERROR_INVALID_CALL) {
-            ResetDuplication();
-            retry_after_ms_ = GetTickCount64() + 5000;
-        }
+        // 除超时外的取帧失败都可能是设备/会话级问题：重建下一次请求的复制会话。
+        ResetDuplication();
+        retry_after_ms_ = GetTickCount64() + 5000;
         return result;
     }
-    FrameGuard guard{duplication_.duplication.Get()};
+    FrameGuard guard{duplication_.duplication};
     Microsoft::WRL::ComPtr<ID3D11Texture2D> frame;
     if (FAILED(resource.As(&frame)) || !frame) {
         return result;
@@ -279,6 +301,9 @@ ProbeResult BackdropProbe::Sample(const ProbeRequest& request) {
         if (FAILED(duplication_.device->CreateTexture2D(&staging, nullptr,
                                                         &duplication_.staging)) ||
             !duplication_.staging) {
+            // 设备移除或资源失败：丢弃会话并冷却，避免在失效设备上反复采样。
+            ResetDuplication();
+            retry_after_ms_ = GetTickCount64() + 5000;
             return result;
         }
         duplication_.staging_width = width;
@@ -300,6 +325,9 @@ ProbeResult BackdropProbe::Sample(const ProbeRequest& request) {
     if (FAILED(duplication_.context->Map(duplication_.staging.Get(), 0, D3D11_MAP_READ, 0,
                                          &mapped)) ||
         mapped.pData == nullptr) {
+        // 映射失败常见于设备移除：FrameGuard 持有独立引用，先释放会话再返回。
+        ResetDuplication();
+        retry_after_ms_ = GetTickCount64() + 5000;
         return result;
     }
     std::vector<PixelRect> excluded;

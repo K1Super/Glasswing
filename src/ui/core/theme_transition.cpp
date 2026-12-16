@@ -26,7 +26,9 @@ ThemeTokens MixTokens(const ThemeTokens& from, const ThemeTokens& to, float unit
     tokens.surface.specular = MixColor(from.surface.specular, to.surface.specular, t);
     tokens.surface.inner_shade = MixColor(from.surface.inner_shade, to.surface.inner_shade, t);
     tokens.surface.well = MixColor(from.surface.well, to.surface.well, t);
-    tokens.surface.grain_color = MixColor(from.surface.grain_color, to.surface.grain_color, t);
+    // 颗粒颜色直接取目标值：颗粒是静态瓦片，逐帧插值会让缓存键失效并反复重建位图。
+    // 颗粒不透明度仍在过渡，极性跟随目标材质即可。
+    tokens.surface.grain_color = to.surface.grain_color;
     tokens.surface.grain_alpha =
         MixUnit(from.surface.grain_alpha, to.surface.grain_alpha, t);
     // 模糊是窗口级开关：切换时先挂后摘，避免材质淡入期间背板仍是实色。

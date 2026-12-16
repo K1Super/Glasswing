@@ -58,18 +58,26 @@ void PreviewWindow::OnThemeApplied(const ThemeTokens& tokens) {
     thumbs_.SetBackground(tokens.surface.well);
 }
 
-void PreviewWindow::Present(const DockApp& app,
+bool PreviewWindow::Present(const DockApp& app,
                             POINT anchor,
                             const ShellEnvironment& environment) {
     if (app.windows.empty()) {
-        return;
+        return false;
+    }
+    std::vector<PreviewWindowEntry> renderable;
+    renderable.reserve(app.windows.size());
+    for (const auto& window : app.windows) {
+        if (SourceEligible(window.hwnd)) {
+            renderable.push_back(PreviewWindowEntry{window.hwnd, window.title});
+        }
+    }
+    if (renderable.empty()) {
+        // 所有窗口都被 DWM cloak（如最小化 UWP）：没有可渲染画面，
+        // 由调用方回退到提示，不生成空画面卡片。
+        return false;
     }
     app_ = app;
-    windows_.clear();
-    windows_.reserve(app.windows.size());
-    for (const auto& window : app.windows) {
-        windows_.push_back(PreviewWindowEntry{window.hwnd, window.title});
-    }
+    windows_ = std::move(renderable);
     scroll_offset_ = 0;
     closing_until_.clear();
     panel_hover_.Reset();
@@ -88,33 +96,41 @@ void PreviewWindow::Present(const DockApp& app,
     environment_dpi_ = environment.dpi > 0 ? environment.dpi : 96;
     SetMonitorDpi(environment_dpi_);
     source_sizes_.clear();
+    // 先清理上一场会话的宿主，再测量：测量得到的宿主直接供展示复用，避免重复注册
+    thumbs_.ReleaseAll();
     MeasureVisibleSources();
     RebuildLayout();
     ApplyBounds();
     open_ = true;
     hosts_shown_ = false;
-    thumbs_.ReleaseAll();
     RevealFadeIn(POINT{anchor_.x, final_rect().bottom}, 0.30f);
+    return true;
 }
 
 void PreviewWindow::SyncApp(const DockApp& app) {
     if (leaving()) {
         return;
     }
-    const uint64_t previous_icon = app_.icon ? app_.icon->id : 0;
-    const uint64_t next_icon = app.icon ? app.icon->id : 0;
-    // 无关应用启动等模型变化也会触发同步：内容完全一致时不做任何重排与重绘
-    if (!windows_.empty() && app.key == app_.key && app.name == app_.name &&
-        app.windows == app_.windows && previous_icon == next_icon) {
-        return;
-    }
-    app_ = app;
+    // 先按真实可渲染性过滤：DWM cloak/恢复可见可能不改变句柄与标题，
+    // 只有把过滤后的集合一起纳入比较，资格变化才会收敛到卡片集合
     std::vector<PreviewWindowEntry> incoming;
     incoming.reserve(app.windows.size());
     for (const auto& window : app.windows) {
-        incoming.push_back(PreviewWindowEntry{window.hwnd, window.title});
+        // 不可渲染的窗口（cloaked 最小化 UWP 等）不进入卡片，避免空画面
+        if (SourceEligible(window.hwnd)) {
+            incoming.push_back(PreviewWindowEntry{window.hwnd, window.title});
+        }
     }
-    const size_t previous_count = windows_.size();
+    const uint64_t previous_icon = app_.icon ? app_.icon->id : 0;
+    const uint64_t next_icon = app.icon ? app.icon->id : 0;
+    // 无关应用启动等模型变化也会触发同步：原始窗口列表、可渲染集合与图标都一致时才跳过
+    if (!windows_.empty() && app.key == app_.key && app.name == app_.name &&
+        app.windows == app_.windows && previous_icon == next_icon &&
+        PreviewWindowSetEquals(windows_, incoming)) {
+        return;
+    }
+    app_ = app;
+    const bool set_changed = !PreviewWindowSetEquals(windows_, incoming);
     ReconcilePreviewWindows(windows_, incoming);
     PruneClosing();
     if (windows_.empty()) {
@@ -123,16 +139,14 @@ void PreviewWindow::SyncApp(const DockApp& app) {
         }
         return;
     }
-    if (windows_.size() != previous_count) {
-        // 窗口增删会让卡片下标整体位移，悬停渐变必须重置，否则旧高亮会
-        // 在新下标对应的另一张卡片上淡出，形成一次错位闪烁。
+    if (set_changed) {
+        // 窗口增删或同数量下的句柄替换会让卡片下标整体位移，悬停渐变必须重置；
+        // 同时重新测量新窗口的真实画面尺寸，避免沿用默认比例造成拉伸。
         hover_.Reset();
         hover_window_ = -1;
         hover_close_ = false;
         pressed_window_ = -1;
         pressed_close_ = false;
-    }
-    if (windows_.size() != previous_count) {
         MeasureVisibleSources();
     }
     RebuildLayout();
@@ -199,32 +213,57 @@ void PreviewWindow::ProbeThumbnails() {
     if (!hosts_shown_) {
         return;
     }
+    // 快照可能因内容相同不再发布；预览打开期间在巡检中重新核对可渲染集合，
+    // 覆盖 cloak/恢复可见不进入应用模型的路径
+    SyncApp(app_);
+    if (!open_ || !hosts_shown_) {
+        // 资格变化可能已触发窗口耗尽收起
+        return;
+    }
+    // 源窗口在预览打开期间改变尺寸/恢复时，重新测量并重排，避免按旧比例拉伸
+    if (MeasureVisibleSources()) {
+        RebuildLayout();
+        ApplyBounds();
+        RefreshHosts();
+        RefreshHoverFromCursor();
+        Refresh();
+    }
     if (thumbs_.Probe()) {
-        // 探活失败会隐藏对应宿主，面板需要立即补上占位图标
         Refresh();
     }
 }
 
-void PreviewWindow::MeasureVisibleSources() {
+bool PreviewWindow::MeasureVisibleSources() {
     const int per_view = PreviewVisibleCards(std::max(0.0f, WorkWidthDip()));
     const int total = static_cast<int>(windows_.size());
-    const int first = std::clamp(scroll_offset_, 0, std::max(0, total - 1));
-    const int last = std::min(total, first + per_view);
+    const int visible = std::min(total, per_view);
+    // 与 ComputePreviewLayout 的滚动钳制保持一致：集合缩小时测量重排后真正展示的页
+    const int first = std::clamp(scroll_offset_, 0, std::max(0, total - visible));
+    const int last = std::min(total, first + visible);
     std::vector<HWND> sources;
     sources.reserve(static_cast<size_t>(std::max(0, last - first)));
     for (int i = first; i < last; ++i) {
         sources.push_back(windows_[static_cast<size_t>(i)].hwnd);
     }
     const std::vector<SIZE> sizes = thumbs_.Measure(sources);
+    bool changed = false;
     for (size_t i = 0; i < sizes.size(); ++i) {
         const int index = first + static_cast<int>(i);
         if (index >= total) {
             break;
         }
-        if (sizes[i].cx > 0 && sizes[i].cy > 0) {
-            source_sizes_[windows_[static_cast<size_t>(index)].hwnd] = sizes[i];
+        if (sizes[i].cx <= 0 || sizes[i].cy <= 0) {
+            continue;
+        }
+        const HWND hwnd = windows_[static_cast<size_t>(index)].hwnd;
+        const auto found = source_sizes_.find(hwnd);
+        if (found == source_sizes_.end() || found->second.cx != sizes[i].cx ||
+            found->second.cy != sizes[i].cy) {
+            source_sizes_[hwnd] = sizes[i];
+            changed = true;
         }
     }
+    return changed;
 }
 
 float PreviewWindow::WorkWidthDip() const {
@@ -292,11 +331,10 @@ void PreviewWindow::RefreshHosts() {
         if (!SourceEligible(hwnd)) {
             continue;
         }
-        // 可用区向内收 1dip，避免缩略图压住卡片发丝边；比例适配由缩略图层完成
-        const RectF well{card.well.left + 1.0f, card.well.top + 1.0f,
-                         card.well.right - 1.0f, card.well.bottom - 1.0f};
+        // 宿主与卡片画面区完全一致：比例由布局按真实源尺寸生成，不能内缩，
+        // 否则极端宽高比的窗口会被 DWM 再次拉伸。发丝边画在画面区外侧。
         requests.push_back(PreviewThumbnailLayer::Request{
-            hwnd, PreviewRectToPixels(well, panel.left, panel.top, dpi())});
+            hwnd, PreviewRectToPixels(card.well, panel.left, panel.top, dpi())});
     }
     thumbs_.Sync(requests);
     // 每次同步后重新压一次层级：新建或移动的宿主必须紧贴面板之上，

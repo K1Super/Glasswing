@@ -53,7 +53,10 @@ void DockWindow::ShowHoverContent() {
         return;
     }
     HideTooltip();
-    preview_->Present(*app, PreviewAnchor(hover_model_), IconScreenRect(*cell));
+    if (!preview_->Present(*app, PreviewAnchor(hover_model_), IconScreenRect(*cell))) {
+        // 没有可渲染画面（如 cloaked 最小化窗口）：回退到应用提示，不展示空预览
+        ShowTooltipForHover();
+    }
 }
 
 void DockWindow::DismissPreview(bool immediate) {

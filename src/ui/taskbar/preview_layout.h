@@ -36,6 +36,9 @@ int PreviewVisibleCards(float work_width_dip);
 // 源画面在最大画面框内的完整显示尺寸：保持比例、不裁剪，最多 192×112。
 SIZE PreviewThumbSize(const SIZE& source);
 
+// 最小化窗口的窗口矩形是任务栏图标占位（约 160×28），不能作为预览画面比例。
+bool IsIconicPlaceholderSize(const SIZE& size);
+
 // 逐窗口按真实源尺寸生成自适应卡片：缩略图完整显示且正好填满卡片画面区。
 PreviewLayout ComputePreviewLayout(const std::vector<SIZE>& sources, int scroll_offset,
                                    float work_width_dip);
@@ -54,6 +57,10 @@ struct PreviewWindowEntry {
 // 卡片身份以窗口句柄为准：保留既有顺序与标题，移除已消失项，新窗口追加在末尾。
 void ReconcilePreviewWindows(std::vector<PreviewWindowEntry>& order,
                              const std::vector<PreviewWindowEntry>& incoming);
+
+// 两个窗口集合是否完全一致（与顺序无关）：用于判断是否需要重新测量画面尺寸。
+bool PreviewWindowSetEquals(const std::vector<PreviewWindowEntry>& left,
+                            const std::vector<PreviewWindowEntry>& right);
 
 // 面板与缩略图宿主共用的唯一 DIP→像素换算入口。
 RECT PreviewRectToPixels(const RectF& rect, int origin_x, int origin_y, unsigned dpi);

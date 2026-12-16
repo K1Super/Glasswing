@@ -64,6 +64,8 @@ constexpr int kTrayCommandExit = 4;
 constexpr int kTrayCommandThemeGlass = 5;
 constexpr int kTrayCommandThemeFrost = 6;
 constexpr int kTrayCommandThemeAdaptive = 7;
+// 环境光样本超过该时限没有更新就按无效处理，回退系统色调与保守遮盖。
+constexpr uint64_t kSceneSampleMaxAgeMs = 15000;
 constexpr uint64_t kIconRetryCooldownMs = 30000;
 
 unsigned RemainingMs(uint64_t deadline) {
@@ -755,7 +757,6 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         }
         case msg::kCatalogSnapshot:
             RebuildDock();
-            RequestSceneSample();
             return 0;
         case msg::kCatalogInvalidated:
             OnCatalogInvalidated();
@@ -948,6 +949,7 @@ void App::OnPollTimer() {
         }
     }
     // 环境光采样走事件驱动 + 两秒兜底：静态桌面不产生持续捕获开销。
+    ExpireSceneSamples();
     if (appearance_ == ThemeKind::Adaptive) {
         if (++scene_poll_ticks_ >= 2) {
             scene_poll_ticks_ = 0;
@@ -966,11 +968,19 @@ void App::ApplyAppearance(bool force, bool animate) {
     system_tone_ = next;
     appearance_applied_ = true;
     UpdateProbeState();
+    // 只把仍在时限内的样本交给窗口；过期样本按无效处理，回退系统色调与保守遮盖。
+    const uint64_t now = GetTickCount64();
+    const SceneSample dock_sample =
+        SceneSampleFresh(dock_scene_, now, kSceneSampleMaxAgeMs) ? dock_scene_
+                                                                 : SceneSample{};
+    const SceneSample island_sample =
+        SceneSampleFresh(island_scene_, now, kSceneSampleMaxAgeMs) ? island_scene_
+                                                                   : SceneSample{};
     if (dock_) {
-        dock_->SetAppearance(appearance_, system_tone_, dock_scene_, animate);
+        dock_->SetAppearance(appearance_, system_tone_, dock_sample, animate);
     }
     if (island_) {
-        island_->SetAppearance(appearance_, system_tone_, island_scene_, island_scene_,
+        island_->SetAppearance(appearance_, system_tone_, island_sample, island_sample,
                                animate);
     }
     RequestSceneSample();
@@ -1051,6 +1061,7 @@ void App::ApplySceneSamples() {
         sample.p90 = result.stats.p90;
         sample.spread = result.stats.spread;
         sample.valid = true;
+        sample.stamp_ms = GetTickCount64();
         if (result.surface == ProbeSurface::Dock) {
             dock_scene_ = sample;
             if (dock_) {
@@ -1061,6 +1072,24 @@ void App::ApplySceneSamples() {
             if (island_) {
                 island_->SetSceneSample(island_scene_, island_scene_);
             }
+        }
+    }
+}
+
+void App::ExpireSceneSamples() {
+    const uint64_t now = GetTickCount64();
+    if (dock_scene_.valid &&
+        !SceneSampleFresh(dock_scene_, now, kSceneSampleMaxAgeMs)) {
+        dock_scene_ = SceneSample{};
+        if (dock_) {
+            dock_->SetSceneSample(dock_scene_);
+        }
+    }
+    if (island_scene_.valid &&
+        !SceneSampleFresh(island_scene_, now, kSceneSampleMaxAgeMs)) {
+        island_scene_ = SceneSample{};
+        if (island_) {
+            island_->SetSceneSample(island_scene_, island_scene_);
         }
     }
 }

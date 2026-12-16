@@ -174,21 +174,30 @@ bool PreviewThumbnailLayer::Prime(Host& host) {
     return SUCCEEDED(DwmUpdateThumbnailProperties(host.thumbnail, &props));
 }
 
-bool PreviewThumbnailLayer::SourceSize(Host& host, SIZE* out) const {
-    if (host.thumbnail == nullptr || out == nullptr) {
+bool PreviewThumbnailLayer::SourceSize(Host& host, SIZE* out) {
+    if (host.thumbnail == nullptr || out == nullptr || host.source == nullptr) {
         return false;
     }
+    const bool iconic = IsIconic(host.source) != FALSE;
     SIZE query{};
-    const bool has_query = SUCCEEDED(DwmQueryThumbnailSourceSize(host.thumbnail, &query)) &&
-                           query.cx > 0 && query.cy > 0;
+    bool has_query = SUCCEEDED(DwmQueryThumbnailSourceSize(host.thumbnail, &query)) &&
+                     query.cx > 0 && query.cy > 0;
+    if (has_query && iconic && IsIconicPlaceholderSize(query)) {
+        // DWM 对部分最小化窗口返回图标占位尺寸，不能作为画面比例
+        has_query = false;
+    }
     RECT client{};
-    const bool has_client = host.source != nullptr &&
-                            GetClientRect(host.source, &client) != FALSE &&
-                            client.right > client.left && client.bottom > client.top;
-    const int client_width =
-        has_client ? static_cast<int>(client.right - client.left) : 0;
-    const int client_height =
-        has_client ? static_cast<int>(client.bottom - client.top) : 0;
+    bool has_client = GetClientRect(host.source, &client) != FALSE &&
+                      client.right > client.left && client.bottom > client.top;
+    int client_width = 0;
+    int client_height = 0;
+    if (has_client) {
+        client_width = static_cast<int>(client.right - client.left);
+        client_height = static_cast<int>(client.bottom - client.top);
+        if (iconic && IsIconicPlaceholderSize(SIZE{client_width, client_height})) {
+            has_client = false;
+        }
+    }
     if (has_client && has_query) {
         // 查询值应与客户区一致；不一致说明源尚未合成过（系统会给伪值），
         // 此时客户区更可信，等下一次高频重适配再回到查询值。
@@ -200,21 +209,35 @@ bool PreviewThumbnailLayer::SourceSize(Host& host, SIZE* out) const {
         } else {
             *out = SIZE{client_width, client_height};
         }
+        last_sizes_[host.source] = *out;
         return true;
     }
     if (has_client) {
         *out = SIZE{client_width, client_height};
+        last_sizes_[host.source] = *out;
         return true;
     }
     if (has_query) {
-        // 最小化窗口的客户区为 0×0，查询值就是 DWM 缓存的最后一帧尺寸
+        // 最小化窗口的客户区通常为 0，这里的查询值是 DWM 缓存的最后一帧尺寸
         *out = query;
+        last_sizes_[host.source] = *out;
         return true;
     }
+    if (iconic) {
+        // 最小化且没有可信缓存帧：绝不能使用 GetWindowRect 的图标占位矩形，
+        // 否则会把面板压成一条扁平横带。沿用最近一次真实画面尺寸，没有则回退 16:9。
+        const auto cached = last_sizes_.find(host.source);
+        if (cached != last_sizes_.end() && cached->second.cx > 0 && cached->second.cy > 0) {
+            *out = cached->second;
+            return true;
+        }
+        return false;
+    }
     RECT window{};
-    if (host.source != nullptr && GetWindowRect(host.source, &window) != FALSE &&
-        window.right > window.left && window.bottom > window.top) {
+    if (GetWindowRect(host.source, &window) != FALSE && window.right > window.left &&
+        window.bottom > window.top) {
         *out = SIZE{window.right - window.left, window.bottom - window.top};
+        last_sizes_[host.source] = *out;
         return true;
     }
     return false;
@@ -451,6 +474,7 @@ int PreviewThumbnailLayer::ActiveCount() const {
 
 void PreviewThumbnailLayer::Destroy() {
     ReleaseAll();
+    last_sizes_.clear();
     for (auto& host : hosts_) {
         if (host.hwnd != nullptr) {
             DestroyWindow(host.hwnd);

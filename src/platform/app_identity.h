@@ -27,6 +27,13 @@ bool SameAppIdentity(const std::wstring& left_aumid,
                      const std::wstring& left_exe,
                      const std::wstring& right_aumid,
                      const std::wstring& right_exe);
+// 辅助进程归并：任务栏窗口的承载进程可能不是应用本体。
+// Steam 客户端主界面由 steamwebhelper.exe 承载，而外壳注册的应用身份是安装根下的
+// steam.exe；不归并会让固定项与运行窗口被拆成两个图标。
+// 归并时同时清空窗口自带的 AUMID —— 它只标记辅助进程窗口，外壳仍按客户端路径识别，
+// 保留下来会让运行项与快捷方式固定项落到不同身份键。
+// 返回是否发生归并；未归并时保持传入值不变。
+bool NormalizeWindowIdentity(std::wstring* exe_path, std::wstring* aumid);
 std::wstring CanonicalPath(const std::wstring& path);
 std::wstring LowerInvariant(std::wstring value);
 std::wstring FileStem(const std::wstring& path);

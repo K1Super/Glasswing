@@ -208,6 +208,9 @@ struct WindowCatalog::Impl {
         DWORD pid{0};
         std::wstring aumid;
         std::wstring exe_path;
+        // 承载进程已归并到应用本体：身份固定为客户端可执行文件，
+        // 辅助进程窗口自带的 AUMID 不再参与升级与重试
+        bool companion{false};
         uint64_t aumid_checked_ms{0};
     };
 
@@ -250,8 +253,9 @@ std::shared_ptr<const CatalogSnapshot> WindowCatalog::Impl::Build() {
                 identity.pid = pid;
                 identity.aumid = ReadAumid(hwnd);
                 identity.exe_path = ProcessPath(pid);
+                identity.companion = NormalizeWindowIdentity(&identity.exe_path, &identity.aumid);
                 identity.aumid_checked_ms = now;
-            } else if (identity.aumid.empty() &&
+            } else if (!identity.companion && identity.aumid.empty() &&
                        now - identity.aumid_checked_ms >= kAumidRetryMs) {
                 // 少数窗口在创建后才写入 AppUserModelID：空结果按低频重试，
                 // 既避免每轮跨进程查询，也不会让身份长期停留在路径形态

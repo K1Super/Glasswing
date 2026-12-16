@@ -60,11 +60,13 @@ void PreviewWindow::DrawCards(Painter& painter) {
         }
         const float hover = hover_.Alpha(card.window_index + 1);
 
-        // 缩略图由独立宿主叠加；面板只画发丝边，绝不在画面区闪现应用图标
+        // 缩略图由独立宿主叠加；发丝边画在画面区外侧，保证画面比例不被内缩改变
         const D2D1_COLOR_F border =
             MixColor(palette_.glass_border,
                      ScaleAlpha(palette_.text_primary, 0.34f), hover);
-        painter.StrokeRounded(card.well, 0.0f, border, 1.0f);
+        const RectF border_rect{card.well.left - 1.0f, card.well.top - 1.0f,
+                                card.well.right + 1.0f, card.well.bottom + 1.0f};
+        painter.StrokeRounded(border_rect, 0.0f, border, 1.0f);
 
         // 标题行：窗口图标 + 标题，关闭只在悬停时出现，保持静止画面的洁净
         if (app_.icon) {
