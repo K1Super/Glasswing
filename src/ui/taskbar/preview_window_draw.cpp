@@ -1,5 +1,7 @@
 #include "ui/taskbar/preview_window.h"
 
+#include "platform/win_util.h"
+#include "ui/core/frame_clock.h"
 #include "ui/core/painter.h"
 
 #include <algorithm>
@@ -49,18 +51,16 @@ void PreviewWindow::DrawGlass(Painter& painter, float width_dip, float height_di
 }
 
 void PreviewWindow::DrawCards(Painter& painter) {
+    marquee_active_ = false;
+    const double now = AnimationClockSeconds();
     for (const auto& card : layout_.cards) {
         if (card.window_index < 0 ||
             card.window_index >= static_cast<int>(windows_.size())) {
             continue;
         }
-        const HWND hwnd = windows_[static_cast<size_t>(card.window_index)].hwnd;
         const float hover = hover_.Alpha(card.window_index + 1);
 
-        // 缩略图区：源画面由独立宿主叠加，面板只负责发丝边与不可用时的图标占位
-        if (open_ && (!hosts_shown_ || !thumbs_.active(hwnd))) {
-            DrawPlaceholder(painter, card.well);
-        }
+        // 缩略图由独立宿主叠加；面板只画发丝边，绝不在画面区闪现应用图标
         const D2D1_COLOR_F border =
             MixColor(palette_.glass_border,
                      ScaleAlpha(palette_.text_primary, 0.34f), hover);
@@ -79,45 +79,70 @@ void PreviewWindow::DrawCards(Painter& painter) {
                              card.icon, DWRITE_TEXT_ALIGNMENT_CENTER,
                              DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
         }
-        painter.DrawText(windows_[static_cast<size_t>(card.window_index)].title,
-                         TextStyle::BodyStrong, palette_.text_primary, card.title,
-                         DWRITE_TEXT_ALIGNMENT_LEADING,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
-        if (hover > 0.01f) {
-            DrawCloseGlyph(painter, card, hover);
+
+        const std::wstring& title =
+            windows_[static_cast<size_t>(card.window_index)].title;
+        bool scrolling = false;
+        if (hover_window_ == card.window_index && AnimationsEnabled()) {
+            if (marquee_window_ != card.window_index || marquee_text_ != title) {
+                // 标题变化或悬停卡片切换：重新测宽并从起点开始轮播
+                marquee_window_ = card.window_index;
+                marquee_text_ = title;
+                marquee_text_width_ = painter.MeasureText(title, TextStyle::BodyStrong);
+                marquee_started_ = now;
+            }
+            scrolling = marquee_text_width_ > card.title.width() + 1.0f;
+        }
+        if (scrolling) {
+            marquee_active_ = true;
+            const float cycle = marquee_text_width_ + 28.0f;
+            const float travelled = static_cast<float>(std::fmod(
+                std::max(0.0, now - marquee_started_) * 26.0, cycle));
+            const float draw_x = card.title.left - travelled;
+            // 严格裁剪在标题行内：轮播文字永远不会压到右上角关闭按钮
+            if (painter.PushAxisClip(card.title)) {
+                for (int copy = 0; copy < 2; ++copy) {
+                    const float left = draw_x + cycle * static_cast<float>(copy);
+                    painter.DrawText(
+                        title, TextStyle::BodyStrong, palette_.text_primary,
+                        {left, card.title.top, left + marquee_text_width_, card.title.bottom},
+                        DWRITE_TEXT_ALIGNMENT_LEADING,
+                        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+                }
+                painter.PopAxisClip();
+            }
+        } else if (painter.PushAxisClip(card.title)) {
+            // 双重保险：即使文本裁剪失效，也不会越过标题行压到关闭按钮
+            painter.DrawText(title, TextStyle::BodyStrong, palette_.text_primary,
+                             card.title, DWRITE_TEXT_ALIGNMENT_LEADING,
+                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+            painter.PopAxisClip();
         }
     }
-}
-
-void PreviewWindow::DrawPlaceholder(Painter& painter, const RectF& well) {
-    constexpr float kIconSize = 44.0f;
-    const float center_x = (well.left + well.right) * 0.5f;
-    const float center_y = (well.top + well.bottom) * 0.5f;
-    const RectF icon_rect{center_x - kIconSize * 0.5f, center_y - kIconSize * 0.5f,
-                          center_x + kIconSize * 0.5f, center_y + kIconSize * 0.5f};
-    if (app_.icon) {
-        painter.DrawImage(app_.icon, icon_rect, 0.9f, 12.0f);
-        return;
+    // 面板级关闭按钮：只在指针进入预览面板后淡入，悬浮图标时保持隐藏
+    const float close_alpha = panel_hover_.Alpha(1);
+    if (close_alpha > 0.01f) {
+        DrawCloseGlyph(painter, close_alpha);
     }
-    painter.FillRounded(icon_rect, 12.0f, ScaleAlpha(palette_.selected, 0.9f));
-    const std::wstring letter = app_.name.empty() ? L"?" : app_.name.substr(0, 1);
-    painter.DrawText(letter, TextStyle::Title2, ScaleAlpha(palette_.text_primary, 0.9f),
-                     icon_rect, DWRITE_TEXT_ALIGNMENT_CENTER,
-                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 }
 
-void PreviewWindow::DrawCloseGlyph(Painter& painter, const PreviewCardLayout& card,
-                                   float alpha) {
-    const bool hot = hover_close_ && hover_window_ == card.window_index;
-    const D2D1_COLOR_F color =
-        ScaleAlpha(hot ? palette_.danger : palette_.text_tertiary, alpha);
-    const float center_x = (card.close.left + card.close.right) * 0.5f;
-    const float center_y = (card.close.top + card.close.bottom) * 0.5f;
+void PreviewWindow::DrawCloseGlyph(Painter& painter, float alpha) {
+    const float center_x = (layout_.close.left + layout_.close.right) * 0.5f;
+    const float center_y = (layout_.close.top + layout_.close.bottom) * 0.5f;
+    // 圆形选中背景：指针压在关闭按钮上时出现，与按钮一起淡入淡出
+    const float selected = close_hover_.Alpha(1);
+    if (selected > 0.01f) {
+        const float radius = metric::kPreviewCloseHit * 0.5f;
+        painter.FillEllipse(center_x, center_y, radius, radius,
+                            ScaleAlpha(palette_.selected, selected * alpha));
+    }
+    const D2D1_COLOR_F color = ScaleAlpha(
+        hover_close_ ? palette_.danger : palette_.text_secondary, alpha);
     const float half = metric::kPreviewCloseGlyph * 0.5f;
     painter.DrawLine(center_x - half, center_y - half, center_x + half, center_y + half,
-                     color, 1.15f);
+                     color, 1.3f);
     painter.DrawLine(center_x - half, center_y + half, center_x + half, center_y - half,
-                     color, 1.15f);
+                     color, 1.3f);
 }
 
 }  // namespace gw

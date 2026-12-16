@@ -17,6 +17,11 @@ void DockWindow::UpdateHoverFromPoint(float x, float y) {
     const bool next_brand = brand;
     const DockApp* app = next_hover >= 0 ? AppAt(next_hover) : nullptr;
     const std::wstring next_key = app != nullptr ? app->key : std::wstring();
+    if (preview_ != nullptr && preview_->holding(hover_key_) && next_hover < 0 && !next_brand) {
+        // 指针仍在任务栏内部的过渡边距（图标上方的空白）：保留当前悬停目标，
+        // 让指针可以平滑移动到预览面板；真正离开由预览驻留判定统一裁决。
+        return;
+    }
     if (next_hover == hover_model_ && next_brand == hover_brand_ &&
         next_key == hover_key_) {
         return;

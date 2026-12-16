@@ -1,7 +1,6 @@
 #include "ui/taskbar/preview_thumbnail_layer.h"
 
 #include "platform/log.h"
-#include "platform/win_util.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,9 +25,15 @@ PreviewThumbnailLayer::~PreviewThumbnailLayer() {
 void PreviewThumbnailLayer::SetBackground(const D2D1_COLOR_F& color) {
     // 宿主只是缩略图到达前的防闪底：令牌给出的不透明中性色与玻璃材质同源，
     // 不引入新的硬编码色值，也保证深色与浅色外观下都不会闪出异色底。
-    background_ = RGB(static_cast<int>(std::lround(std::clamp(color.r, 0.0f, 1.0f) * 255.0f)),
-                      static_cast<int>(std::lround(std::clamp(color.g, 0.0f, 1.0f) * 255.0f)),
-                      static_cast<int>(std::lround(std::clamp(color.b, 0.0f, 1.0f) * 255.0f)));
+    const COLORREF next =
+        RGB(static_cast<int>(std::lround(std::clamp(color.r, 0.0f, 1.0f) * 255.0f)),
+            static_cast<int>(std::lround(std::clamp(color.g, 0.0f, 1.0f) * 255.0f)),
+            static_cast<int>(std::lround(std::clamp(color.b, 0.0f, 1.0f) * 255.0f)));
+    // 主题过渡会逐帧下发令牌：底色未变时不重建画刷、不重绘宿主
+    if (next == background_ && brush_ != nullptr) {
+        return;
+    }
+    background_ = next;
     RebuildBrush();
     for (const auto& host : hosts_) {
         if (host.hwnd != nullptr && host.visible) {
@@ -143,16 +148,76 @@ bool PreviewThumbnailLayer::Attach(Host& host, HWND source) {
         return false;
     }
     HTHUMBNAIL thumbnail = nullptr;
-    const HRESULT hr = DwmRegisterThumbnail(host.hwnd, source, &thumbnail);
-    if (FAILED(hr) || thumbnail == nullptr) {
-        // 失败源会进入本会话的失败表，后续同步不再重复注册，因此这里只记录一次
-        Log::Warn("预览缩略图注册失败: " + WideToUtf8(FormatHResult(hr)));
+    if (FAILED(DwmRegisterThumbnail(host.hwnd, source, &thumbnail)) || thumbnail == nullptr) {
         return false;
     }
     host.source = source;
     host.thumbnail = thumbnail;
     host.rect = {};
+    host.visible = false;
     return true;
+}
+
+bool PreviewThumbnailLayer::Prime(Host& host) {
+    if (host.thumbnail == nullptr) {
+        return false;
+    }
+    // 必须先提交一次客户区标志：在此之前 DwmQueryThumbnailSourceSize 返回的是
+    // 默认带边框的帧尺寸，按它适配会让缩略图首帧被压扁。
+    DWM_THUMBNAIL_PROPERTIES props{};
+    props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY |
+                    DWM_TNP_OPACITY;
+    props.rcDestination = RECT{0, 0, 1, 1};
+    props.fVisible = TRUE;
+    props.fSourceClientAreaOnly = TRUE;
+    props.opacity = 255;
+    return SUCCEEDED(DwmUpdateThumbnailProperties(host.thumbnail, &props));
+}
+
+bool PreviewThumbnailLayer::SourceSize(Host& host, SIZE* out) const {
+    if (host.thumbnail == nullptr || out == nullptr) {
+        return false;
+    }
+    SIZE query{};
+    const bool has_query = SUCCEEDED(DwmQueryThumbnailSourceSize(host.thumbnail, &query)) &&
+                           query.cx > 0 && query.cy > 0;
+    RECT client{};
+    const bool has_client = host.source != nullptr &&
+                            GetClientRect(host.source, &client) != FALSE &&
+                            client.right > client.left && client.bottom > client.top;
+    const int client_width =
+        has_client ? static_cast<int>(client.right - client.left) : 0;
+    const int client_height =
+        has_client ? static_cast<int>(client.bottom - client.top) : 0;
+    if (has_client && has_query) {
+        // 查询值应与客户区一致；不一致说明源尚未合成过（系统会给伪值），
+        // 此时客户区更可信，等下一次高频重适配再回到查询值。
+        const int tolerance_x = std::max(2, client_width / 50);
+        const int tolerance_y = std::max(2, client_height / 50);
+        if (std::abs(static_cast<int>(query.cx) - client_width) <= tolerance_x &&
+            std::abs(static_cast<int>(query.cy) - client_height) <= tolerance_y) {
+            *out = query;
+        } else {
+            *out = SIZE{client_width, client_height};
+        }
+        return true;
+    }
+    if (has_client) {
+        *out = SIZE{client_width, client_height};
+        return true;
+    }
+    if (has_query) {
+        // 最小化窗口的客户区为 0×0，查询值就是 DWM 缓存的最后一帧尺寸
+        *out = query;
+        return true;
+    }
+    RECT window{};
+    if (host.source != nullptr && GetWindowRect(host.source, &window) != FALSE &&
+        window.right > window.left && window.bottom > window.top) {
+        *out = SIZE{window.right - window.left, window.bottom - window.top};
+        return true;
+    }
+    return false;
 }
 
 void PreviewThumbnailLayer::Place(Host& host, const RECT& rect) {
@@ -167,22 +232,24 @@ void PreviewThumbnailLayer::Place(Host& host, const RECT& rect) {
     host.visible = true;
 }
 
-bool PreviewThumbnailLayer::ApplyRect(Host& host, const RECT& rect) {
+bool PreviewThumbnailLayer::Apply(Host& host, bool force_update) {
     if (host.hwnd == nullptr || host.thumbnail == nullptr) {
         return false;
     }
-    const int width = std::max(1, static_cast<int>(rect.right - rect.left));
-    const int height = std::max(1, static_cast<int>(rect.bottom - rect.top));
-    const bool moved = host.rect.left != rect.left || host.rect.top != rect.top ||
-                       host.rect.right != rect.right || host.rect.bottom != rect.bottom ||
-                       !host.visible;
+    const int width = std::max(1, static_cast<int>(host.well.right - host.well.left));
+    const int height = std::max(1, static_cast<int>(host.well.bottom - host.well.top));
+    const bool moved = !host.visible || host.rect.left != host.well.left ||
+                       host.rect.top != host.well.top || host.rect.right != host.well.right ||
+                       host.rect.bottom != host.well.bottom;
     if (moved) {
-        Place(host, rect);
+        Place(host, host.well);
+    } else if (!force_update) {
+        return true;
     }
-    // 先显示再更新属性：避免在隐藏的目标窗口上更新缩略图后被系统丢弃
+    // 宿主可用区已按源真实比例生成：完整源画面正好填满该区域，不裁剪、不拉伸
     DWM_THUMBNAIL_PROPERTIES props{};
-    props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY |
-                    DWM_TNP_OPACITY;
+    props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE |
+                    DWM_TNP_SOURCECLIENTAREAONLY | DWM_TNP_OPACITY;
     props.rcDestination = RECT{0, 0, width, height};
     props.fVisible = TRUE;
     props.fSourceClientAreaOnly = TRUE;
@@ -195,17 +262,10 @@ bool PreviewThumbnailLayer::ApplyRect(Host& host, const RECT& rect) {
     return true;
 }
 
-void PreviewThumbnailLayer::Detach(Host& host, bool remember_failure) {
+void PreviewThumbnailLayer::Detach(Host& host) {
     if (host.thumbnail != nullptr) {
         DwmUnregisterThumbnail(host.thumbnail);
         host.thumbnail = nullptr;
-    }
-    if (remember_failure && host.source != nullptr) {
-        const HWND source = host.source;
-        if (std::find(failed_.begin(), failed_.end(), source) == failed_.end() &&
-            failed_.size() < 32) {
-            failed_.push_back(source);
-        }
     }
     host.source = nullptr;
     host.visible = false;
@@ -215,47 +275,117 @@ void PreviewThumbnailLayer::Detach(Host& host, bool remember_failure) {
     }
 }
 
+void PreviewThumbnailLayer::NoteFailure(Host& host) {
+    ++host.failures;
+    // 同一宿主只记录第一次失败：瞬时失败后仍会重试，不再整场拉黑
+    if (host.failures == 1) {
+        Log::Warn("预览缩略图暂不可用，稍后重试");
+    }
+    Detach(host);
+}
+
+std::vector<SIZE> PreviewThumbnailLayer::Measure(const std::vector<HWND>& sources) {
+    std::vector<SIZE> sizes(sources.size());
+    BOOL composition = FALSE;
+    if (FAILED(DwmIsCompositionEnabled(&composition)) || composition == FALSE) {
+        for (auto& host : hosts_) {
+            Detach(host);
+        }
+        return sizes;
+    }
+    const size_t limit = std::min(sources.size(), hosts_.size());
+    for (size_t i = 0; i < limit; ++i) {
+        const HWND source = SourceOrNull(sources[i]);
+        if (source == nullptr) {
+            Detach(hosts_[i]);
+            continue;
+        }
+        Host& host = hosts_[i];
+        if (host.source != source) {
+            Detach(host);
+        }
+        if (host.thumbnail == nullptr) {
+            if (!EnsureHost(host) || !Attach(host, source) || !Prime(host)) {
+                NoteFailure(host);
+                continue;
+            }
+        }
+        SIZE size{};
+        if (SourceSize(host, &size)) {
+            sizes[i] = size;
+        } else {
+            NoteFailure(host);
+        }
+    }
+    for (size_t i = limit; i < hosts_.size(); ++i) {
+        Detach(hosts_[i]);
+    }
+    return sizes;
+}
+
 void PreviewThumbnailLayer::Sync(const std::vector<Request>& requests) {
     BOOL composition = FALSE;
     if (FAILED(DwmIsCompositionEnabled(&composition)) || composition == FALSE) {
         for (auto& host : hosts_) {
-            Detach(host, false);
+            Detach(host);
         }
         return;
     }
-    for (size_t i = 0; i < hosts_.size(); ++i) {
-        Host& host = hosts_[i];
-        if (i >= requests.size()) {
-            Detach(host, false);
-            continue;
-        }
-        const Request& request = requests[i];
+    std::array<bool, static_cast<std::size_t>(metric::kPreviewMaxVisible)> used{};
+    for (const auto& request : requests) {
         const HWND source = SourceOrNull(request.source);
         if (source == nullptr) {
-            Detach(host, false);
             continue;
         }
-        if (std::find(failed_.begin(), failed_.end(), source) != failed_.end()) {
-            Detach(host, false);
-            continue;
-        }
-        if (!EnsureHost(host)) {
-            continue;
-        }
-        if (host.source != source || host.thumbnail == nullptr) {
-            Detach(host, false);
-            if (!EnsureHost(host)) {
-                continue;
-            }
-            // 注册与更新都必须发生在可见的目标窗口上
-            Place(host, request.rect);
-            if (!Attach(host, source)) {
-                Detach(host, true);
-                continue;
+        Host* host = nullptr;
+        // 先按窗口句柄复用已有关系：某个源被跳过时不会让后面的宿主整体重注册
+        for (size_t i = 0; i < hosts_.size(); ++i) {
+            if (!used[i] && hosts_[i].thumbnail != nullptr && hosts_[i].source == source) {
+                host = &hosts_[i];
+                used[i] = true;
+                break;
             }
         }
-        if (!ApplyRect(host, request.rect)) {
-            Detach(host, true);
+        if (host == nullptr) {
+            for (size_t i = 0; i < hosts_.size(); ++i) {
+                if (!used[i] && hosts_[i].hwnd == nullptr) {
+                    host = &hosts_[i];
+                    used[i] = true;
+                    break;
+                }
+            }
+        }
+        if (host == nullptr) {
+            for (size_t i = 0; i < hosts_.size(); ++i) {
+                if (!used[i]) {
+                    Detach(hosts_[i]);
+                    host = &hosts_[i];
+                    used[i] = true;
+                    break;
+                }
+            }
+        }
+        if (host == nullptr) {
+            continue;
+        }
+        host->well = request.well;
+        if (host->source != source || host->thumbnail == nullptr) {
+            Detach(*host);
+            host->failures = 0;
+            if (!EnsureHost(*host) || !Attach(*host, source) || !Prime(*host)) {
+                NoteFailure(*host);
+                continue;
+            }
+        }
+        if (!Apply(*host, true)) {
+            NoteFailure(*host);
+            continue;
+        }
+        host->failures = 0;
+    }
+    for (size_t i = 0; i < hosts_.size(); ++i) {
+        if (!used[i]) {
+            Detach(hosts_[i]);
         }
     }
 }
@@ -278,18 +408,26 @@ bool PreviewThumbnailLayer::Probe() {
         if (host.thumbnail == nullptr) {
             continue;
         }
-        const RECT rect = host.rect;
-        if (ApplyRect(host, rect)) {
+        const RECT before = host.rect;
+        if (Apply(host, true)) {
+            host.failures = 0;
+            if (EqualRect(&before, &host.rect) == FALSE) {
+                changed = true;
+            }
             continue;
         }
         const HWND source = host.source;
-        Detach(host, false);
+        const RECT well = host.well;
+        Detach(host);
         changed = true;
         if (SourceOrNull(source) == nullptr || !EnsureHost(host)) {
             continue;
         }
-        if (!Attach(host, source) || !ApplyRect(host, rect)) {
-            Detach(host, true);
+        host.well = well;
+        if (!Attach(host, source) || !Prime(host) || !Apply(host, true)) {
+            NoteFailure(host);
+        } else {
+            host.failures = 0;
         }
     }
     return changed;
@@ -297,21 +435,8 @@ bool PreviewThumbnailLayer::Probe() {
 
 void PreviewThumbnailLayer::ReleaseAll() {
     for (auto& host : hosts_) {
-        Detach(host, false);
+        Detach(host);
     }
-    failed_.clear();
-}
-
-bool PreviewThumbnailLayer::active(HWND source) const {
-    if (source == nullptr) {
-        return false;
-    }
-    for (const auto& host : hosts_) {
-        if (host.visible && host.source == source && host.thumbnail != nullptr) {
-            return true;
-        }
-    }
-    return false;
 }
 
 int PreviewThumbnailLayer::ActiveCount() const {

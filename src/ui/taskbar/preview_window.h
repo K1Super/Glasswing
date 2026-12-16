@@ -72,15 +72,16 @@ private:
     void ClearHover();
     void PruneClosing();
     bool Closing(HWND hwnd) const;
-    // 关闭热区只在卡片已悬停（即 × 已可见）时可命中，避免触摸或无悬停点击
-    // 落在不可见的关闭区上误关窗口
-    int CloseAt(POINT point) const;
+    // 测量当前可见窗口的真实画面尺寸，供自适应卡片生成
+    void MeasureVisibleSources();
+    float WorkWidthDip() const;
+    // 面板关闭按钮的动作目标：优先指针进入关闭按钮前悬停的卡片，其次当前卡片，最后首张
+    HWND CloseTarget() const;
     float DipX(POINT point) const;
     float DipY(POINT point) const;
     void DrawGlass(Painter& painter, float width_dip, float height_dip);
     void DrawCards(Painter& painter);
-    void DrawPlaceholder(Painter& painter, const RectF& well);
-    void DrawCloseGlyph(Painter& painter, const PreviewCardLayout& card, float alpha);
+    void DrawCloseGlyph(Painter& painter, float alpha);
 
     DockApp app_;
     std::vector<PreviewWindowEntry> windows_;
@@ -88,6 +89,20 @@ private:
     PreviewThumbnailLayer thumbs_;
     Palette palette_{};
     HoverFade hover_;
+    // 面板级悬停：关闭按钮只在指针位于预览面板内时淡入
+    HoverFade panel_hover_;
+    // 关闭按钮自身的圆形选中背景
+    HoverFade close_hover_;
+    HWND close_target_{nullptr};
+    // 每个窗口的真实画面尺寸：卡片按它自适应，完整显示且填满画面区
+    std::map<HWND, SIZE> source_sizes_;
+    // 标题轮播：只对当前悬停卡片推进，避免一排标题同时滚动造成杂乱
+    int marquee_window_{-1};
+    std::wstring marquee_text_;
+    float marquee_text_width_{0.0f};
+    double marquee_started_{0.0};
+    bool marquee_active_{false};
+    bool marquee_probe_{false};
     std::map<HWND, double> closing_until_;
     POINT anchor_{};
     RECT work_{};

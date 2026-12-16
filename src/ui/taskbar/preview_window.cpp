@@ -1,6 +1,7 @@
 #include "ui/taskbar/preview_window.h"
 
 #include "platform/log.h"
+#include "platform/win_util.h"
 #include "ui/core/frame_clock.h"
 #include "ui/core/geometry.h"
 
@@ -12,10 +13,9 @@
 namespace gw {
 namespace {
 
-// 可注册实时缩略图的条件：可见、未被 DWM cloak、客户区尺寸有效。
-// 最小化窗口不做排除：DWM 会保留最后一帧画面，这正是原生任务栏预览的表现；
-// 只有 cloaked（其他虚拟桌面、最小化的 UWP 等）不参与合成，改由图标占位。
-bool SourceEligible(HWND hwnd, float* aspect) {
+// 可注册实时缩略图的条件：窗口可见且未被 DWM cloak。
+// 比例由 DWM 实际源尺寸决定，这里不再读取客户区，避免最小化缓存帧等场景的比例误判。
+bool SourceEligible(HWND hwnd) {
     if (hwnd == nullptr || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
         return false;
     }
@@ -23,18 +23,6 @@ bool SourceEligible(HWND hwnd, float* aspect) {
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
         cloaked != 0) {
         return false;
-    }
-    RECT client{};
-    if (!GetClientRect(hwnd, &client)) {
-        return false;
-    }
-    const int width = static_cast<int>(client.right - client.left);
-    const int height = static_cast<int>(client.bottom - client.top);
-    if (width <= 0 || height <= 0) {
-        return false;
-    }
-    if (aspect != nullptr) {
-        *aspect = static_cast<float>(width) / static_cast<float>(height);
     }
     return true;
 }
@@ -84,11 +72,23 @@ void PreviewWindow::Present(const DockApp& app,
     }
     scroll_offset_ = 0;
     closing_until_.clear();
+    panel_hover_.Reset();
+    hover_close_ = false;
+    close_target_ = nullptr;
+    close_hover_.Reset();
+    marquee_window_ = -1;
+    marquee_text_.clear();
+    marquee_text_width_ = 0.0f;
+    marquee_active_ = false;
+    marquee_probe_ = false;
+    cursor_inside_ = false;
     ClearHover();
     anchor_ = anchor;
     work_ = environment.work;
     environment_dpi_ = environment.dpi > 0 ? environment.dpi : 96;
     SetMonitorDpi(environment_dpi_);
+    source_sizes_.clear();
+    MeasureVisibleSources();
     RebuildLayout();
     ApplyBounds();
     open_ = true;
@@ -132,6 +132,9 @@ void PreviewWindow::SyncApp(const DockApp& app) {
         pressed_window_ = -1;
         pressed_close_ = false;
     }
+    if (windows_.size() != previous_count) {
+        MeasureVisibleSources();
+    }
     RebuildLayout();
     ApplyBounds();
     if (pressed_window_ >= static_cast<int>(windows_.size())) {
@@ -169,6 +172,13 @@ void PreviewWindow::Dismiss(bool immediate) {
     hosts_shown_ = false;
     // 缩略图宿主无法随面板一起淡出，必须在退场开始前整体撤下
     thumbs_.ReleaseAll();
+    panel_hover_.Set(-1);
+    hover_close_ = false;
+    close_target_ = nullptr;
+    close_hover_.Set(-1);
+    marquee_window_ = -1;
+    marquee_active_ = false;
+    marquee_probe_ = false;
     ClearHover();
     if (immediate) {
         RevealOutNow();
@@ -195,12 +205,43 @@ void PreviewWindow::ProbeThumbnails() {
     }
 }
 
-void PreviewWindow::RebuildLayout() {
+void PreviewWindow::MeasureVisibleSources() {
+    const int per_view = PreviewVisibleCards(std::max(0.0f, WorkWidthDip()));
+    const int total = static_cast<int>(windows_.size());
+    const int first = std::clamp(scroll_offset_, 0, std::max(0, total - 1));
+    const int last = std::min(total, first + per_view);
+    std::vector<HWND> sources;
+    sources.reserve(static_cast<size_t>(std::max(0, last - first)));
+    for (int i = first; i < last; ++i) {
+        sources.push_back(windows_[static_cast<size_t>(i)].hwnd);
+    }
+    const std::vector<SIZE> sizes = thumbs_.Measure(sources);
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        const int index = first + static_cast<int>(i);
+        if (index >= total) {
+            break;
+        }
+        if (sizes[i].cx > 0 && sizes[i].cy > 0) {
+            source_sizes_[windows_[static_cast<size_t>(index)].hwnd] = sizes[i];
+        }
+    }
+}
+
+float PreviewWindow::WorkWidthDip() const {
     const unsigned dpi = environment_dpi_ > 0 ? environment_dpi_ : 96;
-    const float work_width_dip =
-        static_cast<float>(work_.right - work_.left) * 96.0f / static_cast<float>(dpi);
-    layout_ = ComputePreviewLayout(static_cast<int>(windows_.size()), scroll_offset_,
-                                   std::max(0.0f, work_width_dip));
+    return static_cast<float>(work_.right - work_.left) * 96.0f /
+           static_cast<float>(dpi);
+}
+
+void PreviewWindow::RebuildLayout() {
+    std::vector<SIZE> sources;
+    sources.reserve(windows_.size());
+    for (const auto& entry : windows_) {
+        const auto found = source_sizes_.find(entry.hwnd);
+        sources.push_back(found != source_sizes_.end() ? found->second : SIZE{1920, 1080});
+    }
+    layout_ = ComputePreviewLayout(sources, scroll_offset_,
+                                   std::max(0.0f, WorkWidthDip()));
     scroll_offset_ = layout_.scroll_offset;
 }
 
@@ -248,13 +289,14 @@ void PreviewWindow::RefreshHosts() {
             continue;
         }
         const HWND hwnd = windows_[static_cast<size_t>(card.window_index)].hwnd;
-        float aspect = 0.0f;
-        if (!SourceEligible(hwnd, &aspect)) {
+        if (!SourceEligible(hwnd)) {
             continue;
         }
-        const RectF thumb = FitPreviewThumb(card.well, aspect);
+        // 可用区向内收 1dip，避免缩略图压住卡片发丝边；比例适配由缩略图层完成
+        const RectF well{card.well.left + 1.0f, card.well.top + 1.0f,
+                         card.well.right - 1.0f, card.well.bottom - 1.0f};
         requests.push_back(PreviewThumbnailLayer::Request{
-            hwnd, PreviewRectToPixels(thumb, panel.left, panel.top, dpi())});
+            hwnd, PreviewRectToPixels(well, panel.left, panel.top, dpi())});
     }
     thumbs_.Sync(requests);
     // 每次同步后重新压一次层级：新建或移动的宿主必须紧贴面板之上，
@@ -279,17 +321,41 @@ void PreviewWindow::ShowThumbnails() {
 void PreviewWindow::UpdateHover(POINT point) {
     const float x = DipX(point);
     const float y = DipY(point);
-    const int close = HitPreviewClose(layout_, x, y);
-    const int card = close >= 0 ? close : HitPreviewCard(layout_, x, y);
-    const bool close_hover = close >= 0;
-    if (card == hover_window_ && close_hover == hover_close_) {
-        return;
+    bool changed = false;
+    const bool close_hot = HitPreviewClose(layout_, x, y);
+    if (close_hot) {
+        if (!hover_close_) {
+            // 进入关闭按钮前最后悬停的卡片就是关闭动作的目标；
+            // 保持该卡片高亮，让用户清楚点击关闭的是哪一个窗口。
+            close_target_ =
+                (hover_window_ >= 0 &&
+                 hover_window_ < static_cast<int>(windows_.size()))
+                    ? windows_[static_cast<size_t>(hover_window_)].hwnd
+                    : nullptr;
+            hover_close_ = true;
+            close_hover_.Set(1);
+            changed = true;
+        }
+    } else {
+        if (hover_close_) {
+            hover_close_ = false;
+            close_hover_.Set(-1);
+            changed = true;
+        }
+        const int card = HitPreviewCard(layout_, x, y);
+        if (card != hover_window_) {
+            hover_window_ = card;
+            hover_.Set(card >= 0 ? card + 1 : -1);
+            // 切换到另一张卡片时从头开始轮播，并保证下一帧测量新标题宽度
+            marquee_window_ = -1;
+            marquee_probe_ = true;
+            changed = true;
+        }
     }
-    hover_window_ = card;
-    hover_close_ = close_hover;
-    hover_.Set(card >= 0 ? card + 1 : -1);
-    StartFrames();
-    Refresh();
+    if (changed) {
+        StartFrames();
+        Refresh();
+    }
 }
 
 void PreviewWindow::RefreshHoverFromCursor() {
@@ -303,10 +369,14 @@ void PreviewWindow::RefreshHoverFromCursor() {
     RECT client{};
     GetClientRect(hwnd(), &client);
     if (PtInRect(&client, point) == FALSE) {
+        panel_hover_.Set(-1);
+        hover_close_ = false;
         ClearHover();
         Refresh();
         return;
     }
+    panel_hover_.Set(1);
+    StartFrames();
     UpdateHover(point);
 }
 
@@ -338,12 +408,22 @@ bool PreviewWindow::Closing(HWND hwnd) const {
     return found != closing_until_.end() && AnimationClockSeconds() < found->second;
 }
 
-int PreviewWindow::CloseAt(POINT point) const {
-    const int index = HitPreviewClose(layout_, DipX(point), DipY(point));
-    if (index < 0 || hover_window_ != index) {
-        return -1;
+HWND PreviewWindow::CloseTarget() const {
+    if (close_target_ != nullptr && IsWindow(close_target_)) {
+        for (const auto& entry : windows_) {
+            if (entry.hwnd == close_target_) {
+                return close_target_;
+            }
+        }
     }
-    return index;
+    int index = hover_window_;
+    if (index < 0 && !layout_.cards.empty()) {
+        index = layout_.cards.front().window_index;
+    }
+    if (index < 0 || index >= static_cast<int>(windows_.size())) {
+        return nullptr;
+    }
+    return windows_[static_cast<size_t>(index)].hwnd;
 }
 
 float PreviewWindow::DipX(POINT point) const {
@@ -375,23 +455,21 @@ bool PreviewWindow::HitTest(POINT client) const {
 bool PreviewWindow::IsInteractive(POINT client) const {
     const float x = DipX(client);
     const float y = DipY(client);
-    return HitPreviewCard(layout_, x, y) >= 0 || HitPreviewClose(layout_, x, y) >= 0;
+    return HitPreviewCard(layout_, x, y) >= 0 || HitPreviewClose(layout_, x, y);
 }
 
 bool PreviewWindow::IsBlocked(POINT client) const {
-    const int index = HitPreviewClose(layout_, DipX(client), DipY(client));
-    if (index < 0 || index >= static_cast<int>(windows_.size())) {
+    if (!HitPreviewClose(layout_, DipX(client), DipY(client))) {
         return false;
     }
-    return Closing(windows_[static_cast<size_t>(index)].hwnd);
+    const HWND target = CloseTarget();
+    return target != nullptr && Closing(target);
 }
 
 void PreviewWindow::OnLeftButtonDown(POINT point) {
     pressed_window_ = -1;
     pressed_close_ = false;
-    const int close = CloseAt(point);
-    if (close >= 0) {
-        pressed_window_ = close;
+    if (HitPreviewClose(layout_, DipX(point), DipY(point))) {
         pressed_close_ = true;
         Refresh();
         return;
@@ -404,26 +482,20 @@ void PreviewWindow::OnLeftButtonDown(POINT point) {
 }
 
 bool PreviewWindow::OnLeftButtonUp(POINT point) {
-    if (pressed_window_ < 0) {
+    if (!pressed_close_ && pressed_window_ < 0) {
         return false;
     }
-    const int index = pressed_window_;
     const bool close = pressed_close_;
-    pressed_window_ = -1;
+    const int index = pressed_window_;
     pressed_close_ = false;
-    if (index < 0 || index >= static_cast<int>(windows_.size())) {
-        Refresh();
-        return true;
-    }
-    const float x = DipX(point);
-    const float y = DipY(point);
+    pressed_window_ = -1;
     if (close) {
-        if (CloseAt(point) != index) {
+        if (!HitPreviewClose(layout_, DipX(point), DipY(point))) {
             Refresh();
             return true;
         }
-        const HWND hwnd = windows_[static_cast<size_t>(index)].hwnd;
-        if (!Closing(hwnd)) {
+        const HWND hwnd = CloseTarget();
+        if (hwnd != nullptr && !Closing(hwnd)) {
             closing_until_[hwnd] = AnimationClockSeconds() + 0.9;
             if (on_close) {
                 on_close(hwnd);
@@ -432,7 +504,11 @@ bool PreviewWindow::OnLeftButtonUp(POINT point) {
         Refresh();
         return true;
     }
-    if (HitPreviewCard(layout_, x, y) != index) {
+    if (index < 0 || index >= static_cast<int>(windows_.size())) {
+        Refresh();
+        return true;
+    }
+    if (HitPreviewCard(layout_, DipX(point), DipY(point)) != index) {
         Refresh();
         return true;
     }
@@ -488,12 +564,21 @@ void PreviewWindow::OnMiddleClick(POINT point) {
 void PreviewWindow::OnMouseMove(POINT point) {
     last_cursor_ = point;
     cursor_inside_ = true;
+    panel_hover_.Set(1);
     UpdateHover(point);
+    StartFrames();
 }
 
 void PreviewWindow::OnMouseLeave() {
     cursor_inside_ = false;
+    panel_hover_.Set(-1);
+    close_hover_.Set(-1);
+    hover_close_ = false;
+    close_target_ = nullptr;
+    marquee_window_ = -1;
+    marquee_probe_ = true;
     ClearHover();
+    StartFrames();
     Refresh();
 }
 
@@ -504,7 +589,9 @@ void PreviewWindow::OnMouseWheel(POINT point, int delta) {
     }
     scroll_offset_ = std::clamp(scroll_offset_ + (delta > 0 ? -1 : 1), 0,
                                 layout_.scroll_max);
+    MeasureVisibleSources();
     RebuildLayout();
+    ApplyBounds();
     ClearHover();
     if (hosts_shown_) {
         RefreshHosts();
@@ -514,11 +601,15 @@ void PreviewWindow::OnMouseWheel(POINT point, int delta) {
 }
 
 bool PreviewWindow::OnFrame(float delta_seconds) {
-    const bool busy = hover_.Step(delta_seconds);
-    if (busy) {
+    const bool hover_busy = hover_.Step(delta_seconds);
+    const bool panel_busy = panel_hover_.Step(delta_seconds);
+    const bool close_busy = close_hover_.Step(delta_seconds);
+    const bool marquee_busy = marquee_active_ || marquee_probe_;
+    marquee_probe_ = false;
+    if (hover_busy || panel_busy || close_busy || marquee_busy) {
         Refresh();
     }
-    return busy;
+    return hover_busy || panel_busy || close_busy || marquee_busy;
 }
 
 void PreviewWindow::OnRevealFrame(float scale, float alpha) {
@@ -536,6 +627,17 @@ void PreviewWindow::OnRevealEnded() {
     scroll_offset_ = 0;
     open_ = false;
     hosts_shown_ = false;
+    cursor_inside_ = false;
+    last_cursor_ = POINT{};
+    panel_hover_.Reset();
+    hover_close_ = false;
+    close_target_ = nullptr;
+    close_hover_.Reset();
+    marquee_window_ = -1;
+    marquee_text_.clear();
+    marquee_text_width_ = 0.0f;
+    marquee_active_ = false;
+    marquee_probe_ = false;
     ClearHover();
     if (on_hidden) {
         on_hidden();

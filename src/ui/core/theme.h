@@ -155,30 +155,23 @@ constexpr float kMenuItemHeight = 30.0f;
 constexpr float kMenuPad = 6.0f;
 constexpr float kMenuSeparatorHeight = 7.0f;
 
-// 窗口预览：尺寸大于菜单，圆角随之取中间档；卡片是固定规格的屏幕格。
-constexpr float kPreviewPad = 8.0f;
+// 窗口预览：一个窗口一张紧凑卡片，标题行在上、缩略图占满其余面积。
+constexpr float kPreviewPad = 6.0f;
 constexpr float kPreviewRadius = 12.0f;
-constexpr float kPreviewHeaderHeight = 28.0f;
-constexpr float kPreviewHeaderIcon = 16.0f;
-constexpr float kPreviewHeaderIconRadius = 4.0f;
-constexpr float kPreviewHeaderIconGap = 8.0f;
-constexpr float kPreviewHeaderGap = 8.0f;
-constexpr float kPreviewCardWidth = 240.0f;
-constexpr float kPreviewCardHeight = 184.0f;
-constexpr float kPreviewWellWidth = 212.0f;
-constexpr float kPreviewWellHeight = 126.0f;
-constexpr float kPreviewWellInset = 6.0f;
-constexpr float kPreviewTitleHeight = 50.0f;
+constexpr float kPreviewCardWidth = 192.0f;
+constexpr float kPreviewWellHeight = 112.0f;
+constexpr float kPreviewTitleHeight = 24.0f;
 constexpr float kPreviewTitleIcon = 14.0f;
 constexpr float kPreviewTitleIconInset = 4.0f;
 constexpr float kPreviewTitleIconGap = 6.0f;
 constexpr float kPreviewTitleIconRadius = 3.5f;
-constexpr float kPreviewTitleGap = 8.0f;
-constexpr float kPreviewCardGap = 8.0f;
+constexpr float kPreviewTitleGap = 4.0f;
+constexpr float kPreviewCardGap = 6.0f;
 constexpr float kPreviewDockGap = 12.0f;
 constexpr float kPreviewScreenMargin = 24.0f;
-constexpr float kPreviewCloseHit = 22.0f;
-constexpr float kPreviewCloseGlyph = 7.0f;
+constexpr float kPreviewCloseHit = 26.0f;
+constexpr float kPreviewCloseGlyph = 9.0f;
+// 与原生任务栏一致：同屏最多四张缩略图，更多窗口用滚轮横向查看
 constexpr int kPreviewMaxVisible = 4;
 
 constexpr float kIslandCompactW = 156.0f;

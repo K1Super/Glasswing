@@ -1274,7 +1274,7 @@ void TestBackdropStats() {
 
 void TestPreviewLayout() {
     using gw::ComputePreviewLayout;
-    using gw::FitPreviewThumb;
+    using gw::PreviewThumbSize;
     using gw::HitPreviewCard;
     using gw::HitPreviewClose;
     using gw::PreviewRectToPixels;
@@ -1283,17 +1283,17 @@ void TestPreviewLayout() {
 
     Check(PreviewVisibleCards(1920.0f) == 4, "1920 宽工作区最多显示四张卡片");
     Check(PreviewVisibleCards(1366.0f) == 4, "1366 宽工作区显示四张卡片");
-    Check(PreviewVisibleCards(1024.0f) == 3, "1024 宽工作区显示三张卡片");
+    Check(PreviewVisibleCards(1024.0f) == 4, "1024 宽工作区显示四张卡片");
     Check(PreviewVisibleCards(360.0f) == 1, "极窄工作区至少保留一张卡片");
 
     const auto single = ComputePreviewLayout(1, 0, 1920.0f);
     Check(single.cards.size() == 1 && single.visible_count == 1, "单窗口只有一张卡片");
-    CheckNear(single.width_dip, 264.0f, 0.01f, "单窗口面板宽度等于抗锯齿边、内边距与一张卡片");
-    CheckNear(single.height_dip, 208.0f, 0.01f, "面板高度由抗锯齿边、内边距、标题行与缩略图组成");
+    CheckNear(single.width_dip, 212.0f, 0.01f, "单窗口面板宽度等于抗锯齿边、内边距与一张卡片");
+    CheckNear(single.height_dip, 156.0f, 0.01f, "面板高度按十六比九画面自适应");
     Check(!single.scrollable && single.scroll_max == 0, "单窗口不可滚动");
 
     const auto three = ComputePreviewLayout(3, 0, 1920.0f);
-    CheckNear(three.width_dip, 8.0f + 16.0f + 3.0f * 240.0f + 2.0f * 8.0f, 0.01f,
+    CheckNear(three.width_dip, 8.0f + 12.0f + 3.0f * 192.0f + 2.0f * 6.0f, 0.01f,
               "三张卡片的面板宽度按固定间距展开");
     Check(three.cards.size() == 3 && three.cards[2].window_index == 2,
           "卡片按窗口下标顺序排布");
@@ -1314,28 +1314,25 @@ void TestPreviewLayout() {
     const float center_x = (middle.card.left + middle.card.right) * 0.5f;
     const float center_y = (middle.card.top + middle.card.bottom) * 0.5f;
     Check(HitPreviewCard(three, center_x, center_y) == 1, "卡片中心命中对应窗口");
-    Check(HitPreviewClose(three, (middle.close.left + middle.close.right) * 0.5f,
-                          (middle.close.top + middle.close.bottom) * 0.5f) == 1,
-          "关闭区命中对应窗口");
-    Check(HitPreviewCard(three, (middle.close.left + middle.close.right) * 0.5f,
-                         (middle.close.top + middle.close.bottom) * 0.5f) == -1,
+    Check(HitPreviewClose(three, (three.close.left + three.close.right) * 0.5f,
+                          (three.close.top + three.close.bottom) * 0.5f),
+          "面板右上角关闭区命中");
+    Check(HitPreviewCard(three, (three.close.left + three.close.right) * 0.5f,
+                         (three.close.top + three.close.bottom) * 0.5f) == -1,
           "关闭区不触发卡片切换");
     Check(HitPreviewCard(three, three.cards[0].card.right + 5.0f,
                          three.cards[0].card.top + 5.0f) == -1,
           "卡片之间的间距不命中");
     Check(HitPreviewCard(three, -1.0f, -1.0f) == -1, "面板之外不命中");
 
-    const gw::RectF well{0.0f, 0.0f, 212.0f, 126.0f};
-    const gw::RectF wide = FitPreviewThumb(well, 16.0f / 9.0f);
-    CheckNear(wide.width(), 210.0f, 0.01f, "宽画面按井宽适配");
-    CheckNear(wide.height(), 118.125f, 0.05f, "宽画面保持源宽高比");
-    CheckNear((wide.left + wide.right) * 0.5f, 106.0f, 0.01f, "适配结果水平居中");
-    const gw::RectF tall = FitPreviewThumb(well, 0.5f);
-    CheckNear(tall.height(), 124.0f, 0.01f, "竖画面按井高适配");
-    CheckNear(tall.width(), 62.0f, 0.05f, "竖画面保持源宽高比");
-    const gw::RectF invalid = FitPreviewThumb(well, 0.0f);
-    CheckNear(invalid.width(), 210.0f, 0.01f, "非法宽高比退回整井宽度");
-    CheckNear(invalid.height(), 124.0f, 0.01f, "非法宽高比退回整井高度");
+    const SIZE wide = PreviewThumbSize(SIZE{1920, 1080});
+    Check(wide.cx == 192 && wide.cy == 108, "宽画面完整显示并填满最大画面框宽度");
+    const SIZE classic = PreviewThumbSize(SIZE{800, 600});
+    Check(classic.cx == 149 && classic.cy == 112, "四比三画面按高度完整显示");
+    const SIZE tall = PreviewThumbSize(SIZE{600, 1200});
+    Check(tall.cx == 56 && tall.cy == 112, "竖画面按高度完整显示");
+    const SIZE invalid = PreviewThumbSize(SIZE{0, 0});
+    Check(invalid.cx == 192 && invalid.cy == 108, "非法源尺寸退回十六比九默认值");
 
     const HWND first = reinterpret_cast<HWND>(static_cast<INT_PTR>(1));
     const HWND second = reinterpret_cast<HWND>(static_cast<INT_PTR>(2));

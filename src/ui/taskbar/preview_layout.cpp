@@ -9,18 +9,8 @@
 namespace gw {
 namespace {
 
-float InnerWidth(int visible) {
-    if (visible <= 0) {
-        return 0.0f;
-    }
-    return static_cast<float>(visible) * metric::kPreviewCardWidth +
-           static_cast<float>(visible - 1) * metric::kPreviewCardGap;
-}
-
-float CardHeight() {
-    return metric::kPreviewTitleHeight + metric::kPreviewTitleGap +
-           metric::kPreviewWellHeight;
-}
+// 卡片宽度下限：保证标题行图标、标题与右上角关闭按钮始终可读
+constexpr float kMinCardWidth = 120.0f;
 
 }  // namespace
 
@@ -36,9 +26,27 @@ int PreviewVisibleCards(float work_width_dip) {
     return std::clamp(count, 1, metric::kPreviewMaxVisible);
 }
 
-PreviewLayout ComputePreviewLayout(int window_count, int scroll_offset, float work_width_dip) {
+SIZE PreviewThumbSize(const SIZE& source) {
+    const int max_width = static_cast<int>(metric::kPreviewCardWidth);
+    const int max_height = static_cast<int>(metric::kPreviewWellHeight);
+    if (source.cx <= 0 || source.cy <= 0) {
+        return SIZE{max_width,
+                    static_cast<LONG>(std::lround(max_width * 9.0 / 16.0))};
+    }
+    const double aspect = static_cast<double>(source.cx) / static_cast<double>(source.cy);
+    int width = max_width;
+    int height = static_cast<int>(std::lround(static_cast<double>(max_width) / aspect));
+    if (height > max_height) {
+        height = max_height;
+        width = static_cast<int>(std::lround(static_cast<double>(max_height) * aspect));
+    }
+    return SIZE{std::max(1, width), std::max(1, height)};
+}
+
+PreviewLayout ComputePreviewLayout(const std::vector<SIZE>& sources, int scroll_offset,
+                                   float work_width_dip) {
     PreviewLayout layout;
-    const int total = std::max(0, window_count);
+    const int total = static_cast<int>(sources.size());
     const int per_view = PreviewVisibleCards(work_width_dip);
     const int visible = std::min(total, per_view);
     layout.visible_count = visible;
@@ -46,92 +54,106 @@ PreviewLayout ComputePreviewLayout(int window_count, int scroll_offset, float wo
     layout.scroll_offset = std::clamp(scroll_offset, 0, layout.scroll_max);
     layout.scrollable = layout.scroll_max > 0;
 
-    const float inner = InnerWidth(visible);
+    // 逐窗口求自适应画面尺寸与卡片宽度，先得到面板总宽与最高的卡片。
+    struct Draft {
+        SIZE thumb{};
+        float card_width{0.0f};
+        float card_height{0.0f};
+    };
+    std::vector<Draft> drafts;
+    drafts.reserve(static_cast<size_t>(visible));
+    float inner_width = 0.0f;
+    float max_card_height = 0.0f;
+    for (int slot = 0; slot < visible; ++slot) {
+        const SIZE thumb =
+            PreviewThumbSize(sources[static_cast<size_t>(layout.scroll_offset + slot)]);
+        Draft draft;
+        draft.thumb = thumb;
+        draft.card_width = std::max(static_cast<float>(thumb.cx), kMinCardWidth);
+        draft.card_height = metric::kPreviewTitleHeight + metric::kPreviewTitleGap +
+                            static_cast<float>(thumb.cy);
+        inner_width += draft.card_width;
+        if (slot + 1 < visible) {
+            inner_width += metric::kPreviewCardGap;
+        }
+        max_card_height = std::max(max_card_height, draft.card_height);
+        drafts.push_back(draft);
+    }
+
     // 坐标系与任务栏一致：原点为窗口客户区，玻璃四周的抗锯齿边计入布局宽度。
     const float base = metric::kWindowPad + metric::kPreviewPad;
-    layout.width_dip = metric::kWindowPad * 2.0f + metric::kPreviewPad * 2.0f + inner;
-    layout.height_dip = metric::kWindowPad * 2.0f + metric::kPreviewPad * 2.0f + CardHeight();
+    layout.width_dip = metric::kWindowPad * 2.0f + metric::kPreviewPad * 2.0f + inner_width;
+    layout.height_dip =
+        metric::kWindowPad * 2.0f + metric::kPreviewPad * 2.0f + max_card_height;
 
-    const float card_top = base;
+    // 面板右上角统一关闭按钮：与标题行同高，末张卡片标题为其预留空间
+    layout.close.right = layout.width_dip - metric::kWindowPad - metric::kPreviewPad;
+    layout.close.left = layout.close.right - metric::kPreviewCloseHit;
+    const float close_top =
+        base + (metric::kPreviewTitleHeight - metric::kPreviewCloseHit) * 0.5f;
+    layout.close.top = close_top;
+    layout.close.bottom = close_top + metric::kPreviewCloseHit;
+
+    float left = base;
     for (int slot = 0; slot < visible; ++slot) {
-        const float left = base + static_cast<float>(slot) *
-                                      (metric::kPreviewCardWidth + metric::kPreviewCardGap);
+        const Draft& draft = drafts[static_cast<size_t>(slot)];
         PreviewCardLayout card;
-        card.card = {left, card_top, left + metric::kPreviewCardWidth,
-                     card_top + CardHeight()};
+        card.card = {left, base, left + draft.card_width, base + draft.card_height};
         const float icon_top =
-            card_top + (metric::kPreviewTitleHeight - metric::kPreviewTitleIcon) * 0.5f;
+            base + (metric::kPreviewTitleHeight - metric::kPreviewTitleIcon) * 0.5f;
         card.icon = {left + metric::kPreviewTitleIconInset, icon_top,
                      left + metric::kPreviewTitleIconInset + metric::kPreviewTitleIcon,
                      icon_top + metric::kPreviewTitleIcon};
-        const float close_right = card.card.right - metric::kPreviewTitleIconInset;
-        card.close = {close_right - metric::kPreviewCloseHit,
-                      card_top + (metric::kPreviewTitleHeight - metric::kPreviewCloseHit) * 0.5f,
-                      close_right,
-                      card_top + (metric::kPreviewTitleHeight - metric::kPreviewCloseHit) * 0.5f +
-                          metric::kPreviewCloseHit};
         const float title_left = card.icon.right + metric::kPreviewTitleIconGap;
-        card.title = {title_left, card_top,
-                      std::max(title_left, card.close.left - 6.0f),
-                      card_top + metric::kPreviewTitleHeight};
-        const float well_top =
-            card_top + metric::kPreviewTitleHeight + metric::kPreviewTitleGap;
-        card.well = {left, well_top, left + metric::kPreviewCardWidth,
-                     well_top + metric::kPreviewWellHeight};
+        float title_right = card.card.right - metric::kPreviewTitleIconInset;
+        if (slot == visible - 1) {
+            // 右上角关闭按钮压在末张卡片标题行上，标题提前收口避免被遮挡
+            title_right = std::min(title_right, layout.close.left - 8.0f);
+        }
+        card.title = {title_left, base, std::max(title_left, title_right),
+                      base + metric::kPreviewTitleHeight};
+        const float well_left =
+            left + (draft.card_width - static_cast<float>(draft.thumb.cx)) * 0.5f;
+        const float well_top = base + metric::kPreviewTitleHeight + metric::kPreviewTitleGap;
+        card.well = {well_left, well_top,
+                     well_left + static_cast<float>(draft.thumb.cx),
+                     well_top + static_cast<float>(draft.thumb.cy)};
         card.window_index = layout.scroll_offset + slot;
         layout.cards.push_back(card);
+        left += draft.card_width + metric::kPreviewCardGap;
     }
     return layout;
 }
 
-RectF FitPreviewThumb(const RectF& well, float source_aspect) {
-    const RectF inner{well.left + 1.0f, well.top + 1.0f, well.right - 1.0f,
-                      well.bottom - 1.0f};
-    const float inner_width = inner.width();
-    const float inner_height = inner.height();
-    if (inner_width <= 0.0f || inner_height <= 0.0f) {
-        return inner;
+PreviewLayout ComputePreviewLayout(int window_count, int scroll_offset, float work_width_dip) {
+    std::vector<SIZE> sources;
+    const int total = std::max(0, window_count);
+    sources.reserve(static_cast<size_t>(total));
+    for (int i = 0; i < total; ++i) {
+        sources.push_back(SIZE{1920, 1080});
     }
-    if (!std::isfinite(source_aspect) || source_aspect <= 0.0f) {
-        return inner;
-    }
-    float width = inner_width;
-    float height = width / source_aspect;
-    if (height > inner_height) {
-        height = inner_height;
-        width = height * source_aspect;
-    }
-    width = std::clamp(width, 1.0f, inner_width);
-    height = std::clamp(height, 1.0f, inner_height);
-    const float left = inner.left + (inner_width - width) * 0.5f;
-    const float top = inner.top + (inner_height - height) * 0.5f;
-    return {left, top, left + width, top + height};
+    return ComputePreviewLayout(sources, scroll_offset, work_width_dip);
 }
 
 int HitPreviewCard(const PreviewLayout& layout, float x, float y) {
+    // 面板右上角关闭按钮不属于任何卡片
+    if (x >= layout.close.left && x <= layout.close.right && y >= layout.close.top &&
+        y <= layout.close.bottom) {
+        return -1;
+    }
     for (const auto& card : layout.cards) {
         if (x < card.card.left || x > card.card.right || y < card.card.top ||
             y > card.card.bottom) {
             continue;
-        }
-        // 关闭区属于独立热区，避免点关闭时同时触发卡片切换
-        if (x >= card.close.left && x <= card.close.right && y >= card.close.top &&
-            y <= card.close.bottom) {
-            return -1;
         }
         return card.window_index;
     }
     return -1;
 }
 
-int HitPreviewClose(const PreviewLayout& layout, float x, float y) {
-    for (const auto& card : layout.cards) {
-        if (x >= card.close.left && x <= card.close.right && y >= card.close.top &&
-            y <= card.close.bottom) {
-            return card.window_index;
-        }
-    }
-    return -1;
+bool HitPreviewClose(const PreviewLayout& layout, float x, float y) {
+    return x >= layout.close.left && x <= layout.close.right && y >= layout.close.top &&
+           y <= layout.close.bottom;
 }
 
 void ReconcilePreviewWindows(std::vector<PreviewWindowEntry>& order,
