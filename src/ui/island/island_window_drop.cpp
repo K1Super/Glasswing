@@ -131,6 +131,8 @@ void IslandWindow::ExternalDragEnter(std::vector<std::wstring> paths) {
     drop_paths_ = std::move(paths);
     drop_active_ = true;
     drop_acceptable_ = !drop_paths_.empty();
+    // 这次按下来自拖放源，释放时不能把它当成面板外的关闭点击
+    click_away_drag_seen_ = true;
     if (!visible_) {
         ShowIsland();
     }

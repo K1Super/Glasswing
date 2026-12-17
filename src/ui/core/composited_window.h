@@ -33,8 +33,6 @@ public:
     void Destroy();
     void SetBounds(int x, int y, int width, int height);
     void Refresh();
-    // 释放一次性图像（例如截图全幅预览）的位图缓存，避免临时内容挤占常驻图片缓存
-    void ForgetImage(std::uint64_t identity);
 
     // 原点呈现：浮层围绕屏幕上的锚点缩放并渐变，从入口位置生长而出、收回入口位置。
     // 圆角窗口区域随窗口矩形同步变化，全程与内容保持同形。

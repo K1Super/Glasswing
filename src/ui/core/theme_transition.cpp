@@ -23,7 +23,6 @@ ThemeTokens MixTokens(const ThemeTokens& from, const ThemeTokens& to, float unit
     ThemeTokens tokens = to;
     tokens.surface.glass = MixColor(from.surface.glass, to.surface.glass, t);
     tokens.surface.border = MixColor(from.surface.border, to.surface.border, t);
-    tokens.surface.specular = MixColor(from.surface.specular, to.surface.specular, t);
     tokens.surface.inner_shade = MixColor(from.surface.inner_shade, to.surface.inner_shade, t);
     tokens.surface.well = MixColor(from.surface.well, to.surface.well, t);
     // 颗粒颜色直接取目标值：颗粒是静态瓦片，逐帧插值会让缓存键失效并反复重建位图。
@@ -52,7 +51,6 @@ ThemeTokens MixTokens(const ThemeTokens& from, const ThemeTokens& to, float unit
 
     tokens.island.surface = MixColor(from.island.surface, to.island.surface, t);
     tokens.island.border = MixColor(from.island.border, to.island.border, t);
-    tokens.island.specular = MixColor(from.island.specular, to.island.specular, t);
     tokens.island.fill = MixColor(from.island.fill, to.island.fill, t);
     tokens.island.fill_strong = MixColor(from.island.fill_strong, to.island.fill_strong, t);
     tokens.island.separator = MixColor(from.island.separator, to.island.separator, t);

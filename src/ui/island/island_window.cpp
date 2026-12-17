@@ -71,7 +71,7 @@ bool IslandWindow::CreateInstance() {
         return false;
     }
     // 与任务栏同款的透明玻璃：不挂载背板模糊，桌面与动态壁纸由合成器
-    // 逐像素实时透出，玻璃只由发丝边与顶部受光定义形状。
+    // 逐像素实时透出，玻璃只由发丝边定义形状。
     SetGlassFrameInset(metric::kWindowPad, metrics_.radius);
     ApplyGeometry();
     EnsureDropTarget();
@@ -120,13 +120,13 @@ void IslandWindow::HideIsland(float time_scale) {
     visible_ = false;
     logo_motion_.Reset();
     ClearInteraction();
+    CloseContextMenu();
     KillTimer(hwnd(), kHoverEnterTimer);
     KillTimer(hwnd(), kHoverLeaveTimer);
     StopHoverAudit();
-    KillTimer(hwnd(), kOutsideTimer);
+    DisarmClickAway();
     KillTimer(hwnd(), kTimelineTimer);
     KillTimer(hwnd(), kFeedbackTimer);
-    outside_watch_ = false;
     const bool animate = AnimationsEnabled() && hwnd() != nullptr && IsWindowVisible(hwnd());
     const double now = AnimationClockSeconds();
     // 入场途中隐藏：从当前进度反向接续，内容亮度不回到完整值
@@ -175,13 +175,6 @@ void IslandWindow::ResetToCompact() {
     }
     scroll_velocity_ = 0.0f;
     tab_transition_active_ = false;
-    shot_open_id_ = 0;
-    shot_opened_at_ = 0.0;
-    if (shot_preview_identity_ != 0) {
-        ForgetImage(shot_preview_identity_);
-        shot_preview_identity_ = 0;
-    }
-    screenshots_.ReleasePreviews();
     hover_.Reset();
     hover_id_ = -1;
     hover_row_ = -1;
@@ -197,10 +190,6 @@ void IslandWindow::ResetToCompact() {
     copied_until_ = 0.0;
     copied_shot_id_ = 0;
     copied_shot_until_ = 0.0;
-    confirm_remove_id_ = 0;
-    confirm_remove_until_ = 0.0;
-    confirm_shot_id_ = 0;
-    confirm_shot_until_ = 0.0;
     peek_suppressed_ = false;
     cursor_inside_ = false;
     marquee_title_.clear();
@@ -309,7 +298,7 @@ void IslandWindow::SetState(IslandState next) {
         // 展开的面板绝不自动隐藏：立即把壳体带回完整位置并重置闲置起点
         SetDockHidden(0.0f);
         idle_from_ = AnimationClockSeconds();
-        UpdateOutsideWatch(true);
+        ArmClickAway();
         if (tab_ == IslandTab::Clipboard) {
             clipboard_.RequestThumbnails();
         } else if (tab_ == IslandTab::Screenshots) {
@@ -319,9 +308,9 @@ void IslandWindow::SetState(IslandState next) {
             PollFileStatus();
         }
     } else {
-        UpdateOutsideWatch(false);
+        DisarmClickAway();
+        CloseContextMenu();
         selected_file_.clear();
-        CloseScreenshotPreview();
         KillTimer(hwnd(), kFilePollTimer);
         ClearToast();
     }
@@ -341,21 +330,6 @@ void IslandWindow::Dismiss() {
     // 必须离开后再进入才恢复悬停展开
     peek_suppressed_ = cursor_inside_;
     SetState(IslandState::Compact);
-}
-
-void IslandWindow::UpdateOutsideWatch(bool enabled) {
-    if (enabled == outside_watch_) {
-        return;
-    }
-    outside_watch_ = enabled;
-    if (enabled) {
-        outside_button_down_ = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        outside_press_outside_ = false;
-        SetTimer(hwnd(), kOutsideTimer, 80, nullptr);
-    } else {
-        KillTimer(hwnd(), kOutsideTimer);
-        outside_press_outside_ = false;
-    }
 }
 
 void IslandWindow::UpdateTimelineTimer() {
@@ -481,9 +455,7 @@ double IslandWindow::DisplayPosition() const {
 
 IslandLayout IslandWindow::CurrentLayout() const {
     return ComputeLayout(state_, tab_, metrics_.width, metrics_.height,
-                         static_cast<int>(clipboard_.entries().size()),
-                         static_cast<int>(staging_.items().size()),
-                         static_cast<int>(screenshots_.entries().size()));
+                         static_cast<int>(staging_.items().size()));
 }
 
 int IslandWindow::ItemCountFor(IslandTab tab) const {
@@ -512,9 +484,7 @@ float IslandWindow::MaxScrollFor(IslandTab tab) const {
     const IslandMetrics expanded = MetricsFor(IslandState::Expanded);
     const IslandLayout layout = ComputeLayout(
         IslandState::Expanded, tab, expanded.width, expanded.height,
-        static_cast<int>(clipboard_.entries().size()),
-        static_cast<int>(staging_.items().size()),
-        static_cast<int>(screenshots_.entries().size()));
+        static_cast<int>(staging_.items().size()));
     return MaxScrollOffset(ItemCountFor(tab), layout.row_height, kRowGap,
                            layout.list.height());
 }
@@ -550,14 +520,8 @@ void IslandWindow::ArmFeedbackTimer() {
     if (optimistic_active_) {
         track(optimistic_until_);
     }
-    if (confirm_remove_id_ != 0) {
-        track(confirm_remove_until_);
-    }
     if (copied_shot_id_ != 0) {
         track(copied_shot_until_);
-    }
-    if (confirm_shot_id_ != 0) {
-        track(confirm_shot_until_);
     }
     if (next > now) {
         SetTimer(hwnd(), kFeedbackTimer,
@@ -613,19 +577,14 @@ void IslandWindow::HandleTab(IslandTab tab) {
     }
     CancelPress();
     CancelSeek();
+    CloseContextMenu();
     tab_ = tab;
-    CloseScreenshotPreview();
     tab_transition_started_ = AnimationClockSeconds();
     tab_transition_active_ = AnimationsEnabled();
     scroll_velocity_ = 0.0f;
     hover_row_ = -1;
     hover_id_ = -1;
     hover_.Set(-1);
-    // 切页即撤销两套列表尚未确认的删除意图
-    confirm_remove_id_ = 0;
-    confirm_remove_until_ = 0.0;
-    confirm_shot_id_ = 0;
-    confirm_shot_until_ = 0.0;
     if (tab == IslandTab::Clipboard) {
         clipboard_.RequestThumbnails();
         KillTimer(hwnd(), kFilePollTimer);
@@ -661,11 +620,6 @@ void IslandWindow::ClearInteraction() {
     hover_id_ = -1;
     hover_row_ = -1;
     hover_.Set(-1);
-    // 交互结束即撤销尚未确认的移除意图，任何隐藏或失焦都不会遗留布防状态
-    confirm_remove_id_ = 0;
-    confirm_remove_until_ = 0.0;
-    confirm_shot_id_ = 0;
-    confirm_shot_until_ = 0.0;
     KillTimer(hwnd(), kHoverEnterTimer);
     KillTimer(hwnd(), kHoverLeaveTimer);
     if (captured) {
@@ -703,7 +657,7 @@ bool IslandWindow::OnFrame(float delta_seconds) {
             metrics_ = target;
             ApplyGeometry();
             if (state_ == IslandState::Expanded) {
-                UpdateOutsideWatch(true);
+                ArmClickAway();
             }
             if (state_ == IslandState::Compact && cursor_inside_ && !peek_suppressed_ &&
                 HasPeekContent()) {
@@ -753,8 +707,7 @@ bool IslandWindow::OnFrame(float delta_seconds) {
     }
 
     if (state_ == IslandState::Expanded) {
-        if (!dragging_scroll_ && !seeking_ &&
-            !(tab_ == IslandTab::Screenshots && shot_open_id_ != 0)) {
+        if (!dragging_scroll_ && !seeking_) {
             float* value = ScrollValue(tab_);
             float* target = ScrollTarget(tab_);
             const float max_scroll = MaxScrollFor(tab_);

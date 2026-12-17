@@ -145,7 +145,6 @@ ThemeTokens GlassTokens(Tone tone, SurfaceRole role) {
     }
 
     tokens.surface.border = light ? White(0.30f) : White(0.24f);
-    tokens.surface.specular = light ? White(0.20f) : White(0.16f);
     tokens.surface.inner_shade = Transparent();
     tokens.surface.well = light ? Rgba8(16, 16, 16) : Rgba8(12, 12, 12);
     tokens.surface.grain_color = Transparent();
@@ -167,7 +166,6 @@ ThemeTokens GlassTokens(Tone tone, SurfaceRole role) {
 
     tokens.island.surface = tokens.surface.glass;
     tokens.island.border = tokens.surface.border;
-    tokens.island.specular = tokens.surface.specular;
     tokens.island.fill = tokens.interaction.hover;
     tokens.island.fill_strong = tokens.interaction.selected;
     tokens.island.separator = tokens.surface.border;
@@ -186,7 +184,6 @@ ThemeTokens FrostTokens(Tone tone, SurfaceRole role) {
     const float alpha = dense ? (light ? 0.86f : 0.92f) : (light ? 0.68f : 0.88f);
     tokens.surface.glass = light ? White(alpha) : Rgba8(10, 10, 10, alpha);
     tokens.surface.border = light ? Rgba8(10, 10, 10, 0.15f) : White(0.22f);
-    tokens.surface.specular = light ? White(0.55f) : White(0.18f);
     tokens.surface.inner_shade = light ? Black(0.04f) : Transparent();
     tokens.surface.well = light ? Rgba8(226, 226, 226) : Rgba8(16, 16, 16);
     tokens.surface.grain_color = light ? Black() : White();
@@ -210,7 +207,6 @@ ThemeTokens FrostTokens(Tone tone, SurfaceRole role) {
 
     tokens.island.surface = tokens.surface.glass;
     tokens.island.border = tokens.surface.border;
-    tokens.island.specular = tokens.surface.specular;
     tokens.island.fill = tokens.interaction.hover;
     tokens.island.fill_strong = tokens.interaction.selected;
     tokens.island.separator = tokens.surface.border;
@@ -236,7 +232,6 @@ ThemeTokens AdaptiveTokens(Tone tone,
         tokens.ink.danger = light_ink ? Rgba8(255, 163, 163) : Rgba8(194, 43, 43);
         tokens.ink.success = light_ink ? Rgba8(98, 214, 180) : Rgba8(14, 122, 88);
         tokens.surface.border = light_ink ? White(0.24f) : Rgba8(10, 10, 10, 0.15f);
-        tokens.surface.specular = light_ink ? White(0.18f) : White(0.55f);
         tokens.surface.inner_shade = light_ink ? Transparent() : Black(0.04f);
         tokens.surface.well = light_ink ? Rgba8(16, 16, 16) : Rgba8(226, 226, 226);
         tokens.surface.luminance =
@@ -257,7 +252,6 @@ ThemeTokens AdaptiveTokens(Tone tone,
 
         tokens.surface.glass = light_ink ? Black(solved.alpha) : White(solved.alpha);
         tokens.surface.border = light_ink ? White(0.28f) : Rgba8(10, 10, 10, 0.18f);
-        tokens.surface.specular = light_ink ? White(0.18f) : White(0.30f);
         tokens.surface.inner_shade = Transparent();
         tokens.surface.well = light_ink ? Rgba8(18, 18, 18) : Rgba8(230, 230, 230);
         tokens.surface.grain_color = Transparent();
@@ -286,7 +280,6 @@ ThemeTokens AdaptiveTokens(Tone tone,
     // 浮层继承父表面色调；系统色调只作为调用方传入 preferred_tone 的初始基准。
     tokens.island.surface = tokens.surface.glass;
     tokens.island.border = tokens.surface.border;
-    tokens.island.specular = tokens.surface.specular;
     tokens.island.fill = tokens.interaction.hover;
     tokens.island.fill_strong = tokens.interaction.selected;
     tokens.island.separator = tokens.surface.border;
@@ -368,7 +361,6 @@ bool SameTokens(const ThemeTokens& first, const ThemeTokens& second) {
     return first.kind == second.kind && first.tone == second.tone &&
            ColorNear(first.surface.glass, second.surface.glass) &&
            ColorNear(first.surface.border, second.surface.border) &&
-           ColorNear(first.surface.specular, second.surface.specular) &&
            ColorNear(first.surface.inner_shade, second.surface.inner_shade) &&
            ColorNear(first.surface.well, second.surface.well) &&
            ColorNear(first.surface.grain_color, second.surface.grain_color) &&
@@ -398,7 +390,6 @@ Palette MakeWindowPalette(const ThemeTokens& tokens) {
     // 浮层与主界面共用角色填充：具体密度由解析器按表面角色决定。
     palette.glass_overlay = tokens.surface.glass;
     palette.glass_border = tokens.surface.border;
-    palette.glass_top_hairline = tokens.surface.specular;
     palette.text_primary = tokens.ink.primary;
     palette.text_secondary = tokens.ink.secondary;
     palette.text_tertiary = tokens.ink.tertiary;
@@ -421,7 +412,6 @@ IslandPalette MakeIslandPaletteView(const ThemeTokens& tokens) {
     island.glass = tokens.island.surface;
     island.surface = tokens.island.surface;
     island.border = tokens.island.border;
-    island.specular = tokens.island.specular;
     island.fill = tokens.island.fill;
     island.fill_strong = tokens.island.fill_strong;
     island.text_primary = tokens.ink.primary;

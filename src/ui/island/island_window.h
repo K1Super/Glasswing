@@ -4,6 +4,7 @@
 #include "platform/clipboard_history.h"
 #include "platform/icon_cache.h"
 #include "platform/media_session.h"
+#include "platform/pointer_watch.h"
 #include "platform/screenshot_store.h"
 #include "platform/staging_store.h"
 #include "ui/core/composited_window.h"
@@ -21,6 +22,7 @@ namespace gw {
 
 class FileStatusCache;
 class IslandDropTarget;
+class MenuWindow;
 class ShellEnvironmentCache;
 
 // 灵动岛与宿主之间的文件暂存动作：存储与持久化由应用层统一处理。
@@ -50,6 +52,8 @@ public:
 
     bool CreateInstance();
     void SetActions(IslandActions actions);
+    // 右键操作面板与任务栏共用同一玻璃菜单窗口
+    void AttachMenu(MenuWindow* menu);
     void ShowIsland();
     // time_scale 压缩全部退场时长：关机/注销使用更短的收回节奏
     void HideIsland(float time_scale = 1.0f);
@@ -63,7 +67,7 @@ public:
     void OnClipboardChanged();
     // 剪贴板写回完成：按真实成功/失败给出反馈，不再以入队成功冒充复制成功
     void OnCopyCompleted();
-    // 截图库变化：合并入库结果、刷新缩略图与预览，并回传复制结果
+    // 截图库变化：合并入库结果、刷新缩略图，并回传复制结果
     void OnScreenshotsChanged();
     void OnStagingChanged();
     void OnImagesReady();
@@ -95,6 +99,7 @@ protected:
     void OnSettingChange() override;
     void OnCaptureChanged() override;
     void OnThemeApplied(const ThemeTokens& tokens) override;
+    bool OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) override;
 
 private:
     friend class IslandDropTarget;
@@ -105,7 +110,13 @@ private:
     void ResetToCompact();
     void ApplyGeometry();
     void UpdateTimelineTimer();
-    void UpdateOutsideWatch(bool enabled);
+    // 关闭监听：展开期间把窗口外的完整点击翻译成一次关闭
+    void ArmClickAway();
+    void DisarmClickAway();
+    void OnClickAwayEvent(unsigned long long serial);
+    void PollClickAway();
+    bool ScreenPointInside(POINT screen) const;
+    bool ClickAwayGestureBusy() const;
     IslandLayout CurrentLayout() const;
     // 按当前形态解析胶囊/面板令牌；形态切换时由基类做颜色过渡。
     void ApplyRoleTokens(bool animate);
@@ -126,6 +137,8 @@ private:
 
     // 命中与交互
     IslandHit ResolveHit(float x, float y) const;
+    // 展开面板表面：整个窗口矩形，含圆角之外的透明衬边
+    bool ExpandedSurfaceContains(float x, float y) const;
     bool HasPeekContent() const;
     bool IsPressed(const IslandHit& hit) const;
     void UpdateCursorHover(float x, float y);
@@ -140,17 +153,16 @@ private:
     void ClearInteraction();
     void HandleTab(IslandTab tab);
     void HandleClipboardClick(std::uint64_t id);
-    void HandleClipboardRemove(std::uint64_t id);
     void HandleScreenshotCopy(std::uint64_t id);
-    void HandleScreenshotRemove(std::uint64_t id);
-    void OpenScreenshotPreview(std::uint64_t id);
-    void CloseScreenshotPreview();
-    const ScreenshotEntry* ScreenshotNow(std::uint64_t id) const;
+    void RemoveClipboardEntry(std::uint64_t id);
+    void RemoveScreenshotEntry(std::uint64_t id);
     // 列表页条目数：滚动边界与命中都以该入口为准
     int ItemCountFor(IslandTab tab) const;
-    // 行内移除的二次确认是否仍在该条目的确认窗口内
-    bool ConfirmRemoveArmed(std::uint64_t id) const;
-    bool ConfirmScreenshotRemoveArmed(std::uint64_t id) const;
+    // 卡片右键面板：复制、查看、打开、定位与删除都收敛到同一处
+    bool OpenContextMenu(POINT client);
+    void ApplyMenuCommand(int command, IslandTab tab, std::uint64_t entry_id);
+    bool ContextMenuOpen() const;
+    void CloseContextMenu();
     void ClearList(IslandTab tab);
     bool BeginScrollDrag(float y);
     void UpdateScrollDrag(float y);
@@ -188,7 +200,6 @@ private:
     void DrawMedia(Painter& painter, const IslandLayout& layout);
     void DrawClipboard(Painter& painter, const IslandLayout& layout);
     void DrawScreenshots(Painter& painter, const IslandLayout& layout);
-    void DrawScreenshotPreview(Painter& painter, const IslandLayout& layout);
     void DrawFiles(Painter& painter, const IslandLayout& layout);
     void DrawPlayGlyph(Painter& painter, const RectF& rect, bool playing,
                        const D2D1_COLOR_F& color, float scale);
@@ -200,7 +211,7 @@ private:
     static constexpr UINT kHoverEnterTimer = 0x4951;
     static constexpr UINT kHoverLeaveTimer = 0x4952;
     static constexpr UINT kHoverAuditTimer = 0x4957;
-    static constexpr UINT kOutsideTimer = 0x4953;
+    static constexpr UINT kClickAwayTimer = 0x4953;
     static constexpr UINT kTimelineTimer = 0x4954;
     static constexpr UINT kFeedbackTimer = 0x4955;
     // 暂存页可见期间的周期状态探测：外部删除文件后列表会在 TTL 内自行刷新
@@ -241,11 +252,6 @@ private:
     float scroll_velocity_{0.0f};
     double tab_transition_started_{0.0};
     bool tab_transition_active_{false};
-    // 截图预览：非零表示当前以全幅预览接管截图列表区
-    std::uint64_t shot_open_id_{0};
-    double shot_opened_at_{0.0};
-    // 当前预览位图的永久身份：关闭预览时同步释放绘制器缓存
-    std::uint64_t shot_preview_identity_{0};
     // 最近一次已消费的截图条目结构版本：仅在行索引变化时撤销按下目标
     std::uint64_t shot_structure_revision_{0};
 
@@ -269,9 +275,20 @@ private:
     // 顶端热区：壳体收进屏幕顶端后，光标落在边缘条上即视为与岛交互；
     // 壳体下滑离开光标的那一瞬间不能判为离岛，否则速览会被吞掉。
     bool top_hot_zone_{false};
-    bool outside_watch_{false};
-    bool outside_button_down_{false};
-    bool outside_press_outside_{false};
+    // 关闭监听状态：armed 表示面板展开期间正在观察；
+    // press_outside 记录按下发生在窗口外，释放时未拖入文件、位移未超过点击容差才关闭
+    PointerWatch click_away_watch_;
+    bool click_away_armed_{false};
+    bool click_away_hook_{false};
+    bool click_away_press_outside_{false};
+    bool click_away_drag_seen_{false};
+    // 以菜单为起点的按压不关闭面板：菜单自身负责关闭
+    bool click_away_menu_gesture_{false};
+    bool click_away_button_down_{false};
+    POINT click_away_press_screen_{};
+    // 本次布防对应的观察会话：只接受同一会话的安装结果
+    unsigned long long click_away_session_{0};
+    unsigned long long click_away_serial_{0};
 
     // 自动隐藏位移：0 为完整呈现，1 为只留顶端边缘条；几何由同一进度驱动
     float dock_hidden_{0.0f};
@@ -316,15 +333,13 @@ private:
 
     std::uint64_t copied_id_{0};
     double copied_until_{0.0};
-    // 行内移除：先布防确认，同一条目在窗口内再次点击才执行删除
-    std::uint64_t confirm_remove_id_{0};
-    double confirm_remove_until_{0.0};
-    // 截图与剪贴板是两套独立 id 空间：反馈与确认状态必须分开保存，
-    // 否则同号条目会在另一页错误显示「已复制」或「确认」
+    // 截图与剪贴板是两套独立 id 空间：复制反馈必须分开保存，
+    // 否则同号条目会在另一页错误显示「已复制」
     std::uint64_t copied_shot_id_{0};
     double copied_shot_until_{0.0};
-    std::uint64_t confirm_shot_id_{0};
-    double confirm_shot_until_{0.0};
+
+    // 右键操作面板：与任务栏共用同一玻璃菜单窗口，未挂载时右键保持收起
+    MenuWindow* menu_{nullptr};
 
     std::wstring toast_text_;
     bool toast_success_{false};

@@ -38,6 +38,13 @@ std::wstring CanonicalPath(const std::wstring& path) {
     return full;
 }
 
+bool SameExecutablePath(const std::wstring& left, const std::wstring& right) {
+    if (left.empty() || right.empty()) {
+        return false;
+    }
+    return _wcsicmp(CanonicalPath(left).c_str(), CanonicalPath(right).c_str()) == 0;
+}
+
 std::wstring NormalizeAppKey(const std::wstring& aumid, const std::wstring& exe_path) {
     if (!aumid.empty()) {
         return L"aumid:" + LowerInvariant(aumid);

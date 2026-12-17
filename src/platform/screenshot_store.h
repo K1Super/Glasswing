@@ -32,10 +32,8 @@ struct ClipboardImageObservation {
 struct ScreenshotEntry {
     ScreenshotMeta meta{};
     ImageRef thumbnail;
-    ImageRef preview;
     // 已尝试加载（成功或失败），不再重复请求
     bool thumbnail_loaded{false};
-    bool preview_loaded{false};
 };
 
 struct ScreenshotCopyResult {
@@ -63,13 +61,13 @@ public:
     // 该调用同步完成文件固定，返回后不依赖剪贴板负载的生命周期。
     void ObserveClipboardImage(const ClipboardImageObservation& observation);
 
-    // 界面线程：合并后台完成的新条目、缩略图与预览，返回是否发生变化
+    // 界面线程：合并后台完成的新条目与缩略图，返回是否发生变化
     bool ApplyPendingResults();
 
     const std::vector<ScreenshotEntry>& entries() const { return entries_; }
     std::uint64_t revision() const { return revision_; }
     // 条目集合结构版本：仅在新增、去重置顶、删除或清空时递增。
-    // 缩略图与预览解码不改变行索引，调用方据此决定是否需要撤销按下目标。
+    // 缩略图解码不改变行索引，调用方据此决定是否需要撤销按下目标。
     std::uint64_t structureRevision() const { return structure_revision_; }
     std::wstring FilePath(std::uint64_t id) const;
 
@@ -78,9 +76,6 @@ public:
     bool Remove(std::uint64_t id);
     void Clear();
     void RequestThumbnails();
-    void RequestPreview(std::uint64_t id);
-    // 关闭预览后释放全幅图，只保留缩略图常驻
-    void ReleasePreviews();
 
 private:
     struct Impl;
@@ -114,10 +109,7 @@ private:
     // 未就绪时退出收尾不得写盘，否则会用空索引覆盖仍可恢复的旧索引
     bool index_ready_{false};
     std::atomic<bool> started_{false};
-    // 当前唯一允许保留全幅预览的条目：预览是实现细节，常驻内存只保留一张
-    std::uint64_t active_preview_id_{0};
     std::set<std::uint64_t> requested_thumbs_;
-    std::set<std::uint64_t> requested_previews_;
 };
 
 }  // namespace gw

@@ -57,8 +57,6 @@ public:
     // 位图按 ImageData 永久身份缓存；圆角裁剪仅在非嵌套场景使用。
     bool DrawImage(const ImageRef& image, const RectF& rect, float opacity = 1.0f,
                    float radius = 0.0f);
-    // 释放一次性图像（例如截图全幅预览）占用的位图缓存，避免长期运行累积显存
-    void ForgetImage(std::uint64_t identity);
 
     // 纯文本宽度：滚动字幕按此判断是否需要轮播。
     float MeasureText(const std::wstring& text, TextStyle style);

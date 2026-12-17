@@ -147,8 +147,6 @@ void IslandWindow::DrawShell(Painter& painter, float width_dip, float height_dip
         drop_active_ && drop_acceptable_ ? WithAlpha(island_.text_primary, 0.34f)
                                          : island_.border);
     const float inset = std::min(metrics_.radius, content.width() * 0.5f);
-    painter.DrawLine(content.left + inset, content.top + 0.5f, content.right - inset,
-                     content.top + 0.5f, island_.specular, 1.0f);
     if (island_.inner_shade.a > 0.0f) {
         painter.DrawLine(content.left + inset, content.bottom - 0.5f,
                          content.right - inset, content.bottom - 0.5f,
@@ -406,9 +404,7 @@ void IslandWindow::DrawExpanded(Painter& painter, bool allow_tab_transition) {
     const IslandMetrics metrics = MetricsFor(IslandState::Expanded);
     const IslandLayout layout = ComputeLayout(
         IslandState::Expanded, tab_, metrics.width, metrics.height,
-        static_cast<int>(clipboard_.entries().size()),
-        static_cast<int>(staging_.items().size()),
-        static_cast<int>(screenshots_.entries().size()));
+        static_cast<int>(staging_.items().size()));
     DrawHeader(painter, layout);
 
     // 切页时新内容从下方 6dip 回落到位。使用整体矩形位移而不是不透明度层，
@@ -428,11 +424,7 @@ void IslandWindow::DrawExpanded(Painter& painter, bool allow_tab_transition) {
             DrawMedia(painter, layout);
             break;
         case IslandTab::Screenshots:
-            if (shot_open_id_ != 0) {
-                DrawScreenshotPreview(painter, layout);
-            } else {
-                DrawScreenshots(painter, layout);
-            }
+            DrawScreenshots(painter, layout);
             break;
         case IslandTab::Clipboard:
             DrawClipboard(painter, layout);

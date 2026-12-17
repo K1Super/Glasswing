@@ -60,7 +60,7 @@ void MenuWindow::OnThemeApplied(const ThemeTokens& tokens) {
 }
 
 void MenuWindow::Open(POINT anchor_screen, std::vector<MenuItem> items,
-                      std::function<void(int)> on_select) {
+                      std::function<void(int)> on_select, MenuPlacement placement) {
     if (items.empty()) {
         return;
     }
@@ -87,7 +87,11 @@ void MenuWindow::Open(POINT anchor_screen, std::vector<MenuItem> items,
     const float height_px = (height_dip_ + metric::kWindowPad * 2.0f) * dpi_scale;
     int x = anchor.x - static_cast<int>(width_px * 0.5f);
     int y = anchor.y - static_cast<int>(height_px) - static_cast<int>(8 * dpi_scale);
-    if (y < work.top + 4) {
+    if (placement == MenuPlacement::AtAnchor) {
+        // 与系统上下文菜单一致：面板左上角落在光标位置
+        x = anchor.x;
+        y = anchor.y;
+    } else if (y < work.top + 4) {
         y = anchor.y + static_cast<int>(8 * dpi_scale);
     }
     x = ClampAxis(x, work.left + 4, work.right - static_cast<int>(width_px) - 4);
@@ -180,10 +184,6 @@ void MenuWindow::Draw(Painter& painter, float width_dip, float height_dip) {
                           palette_.grain_alpha);
     }
     painter.DrawRoundedHairline(content, metric::kMenuRadius, palette_.glass_border);
-    // 顶部发丝高光只在圆角内收范围内绘制，形成玻璃边缘的受光面。
-    painter.DrawLine(content.left + metric::kMenuRadius, content.top + 0.5f,
-                     content.right - metric::kMenuRadius, content.top + 0.5f,
-                     palette_.glass_top_hairline, 1.0f);
     if (palette_.inner_shade.a > 0.0f) {
         painter.DrawLine(content.left + metric::kMenuRadius, content.bottom - 0.5f,
                          content.right - metric::kMenuRadius, content.bottom - 0.5f,

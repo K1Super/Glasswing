@@ -102,9 +102,7 @@ IslandLayout ComputeLayout(IslandState state,
                            IslandTab tab,
                            float content_width,
                            float content_height,
-                           int clipboard_count,
-                           int file_count,
-                           int screenshot_count) {
+                           int file_count) {
     IslandLayout layout;
     layout.content = {metric::kWindowPad, metric::kWindowPad,
                       metric::kWindowPad + SafeWidth(content_width),
@@ -160,24 +158,16 @@ IslandLayout ComputeLayout(IslandState state,
         layout.list.top += 30.0f;
         layout.visible_rows = std::max(
             0, static_cast<int>((layout.list.height() + kRowGap) / (kClipboardRow + kRowGap)));
-        layout.clear_button = {layout.list.right - 52.0f,
-                               content.top + kContentTop + 4.0f, layout.list.right,
-                               content.top + kContentTop + 26.0f};
-        if (clipboard_count <= 0) {
-            layout.clear_button = {};
-        }
+        // 清空与行操作都收进右键面板，列表头不再保留按钮
+        layout.clear_button = {};
         layout.drop_zone = {};
     } else if (tab == IslandTab::Screenshots) {
         layout.row_height = kScreenshotRow;
         layout.list.top += 30.0f;
         layout.visible_rows = std::max(
             0, static_cast<int>((layout.list.height() + kRowGap) / (kScreenshotRow + kRowGap)));
-        layout.clear_button = {layout.list.right - 52.0f,
-                               content.top + kContentTop + 4.0f, layout.list.right,
-                               content.top + kContentTop + 26.0f};
-        if (screenshot_count <= 0) {
-            layout.clear_button = {};
-        }
+        // 清空与行操作都收进右键面板，列表头不再保留按钮
+        layout.clear_button = {};
         layout.drop_zone = {};
     } else {
         layout.row_height = kFilesRow;
@@ -220,36 +210,8 @@ RectF FileRemoveRect(const RectF& row) {
     return {row.right - 48.0f, row.top + 14.0f, row.right - 4.0f, row.top + 38.0f};
 }
 
-RectF ClipboardCopyRect(const RectF& row) {
-    return FileShowRect(row);
-}
-
-RectF ClipboardRemoveRect(const RectF& row) {
-    return FileRemoveRect(row);
-}
-
-RectF ScreenshotPreviewImageRect(const IslandLayout& layout) {
-    return {layout.list.left, layout.list.top, layout.list.right, layout.list.bottom - 46.0f};
-}
-
-RectF ScreenshotPreviewMetaRect(const IslandLayout& layout) {
-    return {layout.list.left, layout.list.bottom - 46.0f, layout.list.right,
-            layout.list.bottom - 28.0f};
-}
-
-RectF ScreenshotPreviewActionRect(const IslandLayout& layout, int index) {
-    constexpr float kActionW = 48.0f;
-    constexpr float kActionH = 24.0f;
-    constexpr float kActionGap = 8.0f;
-    constexpr int kActionCount = 4;
-    const int clamped = std::clamp(index, 0, kActionCount - 1);
-    const float row_left =
-        layout.list.right -
-        (kActionW * static_cast<float>(kActionCount) +
-         kActionGap * static_cast<float>(kActionCount - 1)) +
-        static_cast<float>(clamped) * (kActionW + kActionGap);
-    const float top = layout.list.bottom - kActionH;
-    return {row_left, top, row_left + kActionW, layout.list.bottom};
+RectF ScreenshotThumbRect(const RectF& row) {
+    return {row.left + 8.0f, row.top + 8.0f, row.left + 96.0f, row.bottom - 8.0f};
 }
 
 bool IslandHit::actionable() const {
@@ -266,15 +228,8 @@ bool IslandHit::actionable() const {
         case Kind::Progress:
         case Kind::Clear:
         case Kind::ClipboardRow:
-        case Kind::ClipboardRemove:
         case Kind::ScreenshotRow:
-        case Kind::ScreenshotCopy:
-        case Kind::ScreenshotRemove:
-        case Kind::ScreenshotPreview:
-        case Kind::ScreenshotPreviewCopy:
-        case Kind::ScreenshotPreviewOpen:
-        case Kind::ScreenshotPreviewReveal:
-        case Kind::ScreenshotPreviewRemove:
+        case Kind::ScreenshotImage:
         case Kind::FileRow:
         case Kind::FileShow:
         case Kind::FileRemove:
@@ -286,27 +241,14 @@ bool IslandHit::actionable() const {
 
 bool IslandHit::scrollable() const {
     return kind == Kind::ClipboardRow || kind == Kind::ScreenshotRow ||
-           kind == Kind::FileRow || kind == Kind::ListSurface;
-}
-
-IslandHit::Kind ScreenshotPreviewActionKind(int index) {
-    switch (index) {
-        case 0:
-            return IslandHit::Kind::ScreenshotPreviewCopy;
-        case 1:
-            return IslandHit::Kind::ScreenshotPreviewOpen;
-        case 2:
-            return IslandHit::Kind::ScreenshotPreviewReveal;
-        default:
-            return IslandHit::Kind::ScreenshotPreviewRemove;
-    }
+           kind == Kind::ScreenshotImage || kind == Kind::FileRow ||
+           kind == Kind::ListSurface;
 }
 
 IslandHit HitTestIsland(const IslandHitInput& input) {
     const IslandMetrics metrics = MetricsFor(input.state);
     const IslandLayout layout = ComputeLayout(input.state, input.tab, metrics.width,
-                                              metrics.height, input.clipboard_count,
-                                              input.file_count, input.screenshot_count);
+                                              metrics.height, input.file_count);
     if (!RoundedRectContains(layout.content, metrics.radius, input.x, input.y)) {
         return MakeHit(IslandHit::Kind::None, -1, false);
     }
@@ -347,8 +289,7 @@ IslandHit HitTestIsland(const IslandHitInput& input) {
         return MakeHit(IslandHit::Kind::Blank, -1, false);
     }
 
-    if (!(input.tab == IslandTab::Screenshots && input.screenshot_open) &&
-        layout.clear_button.width() > 0.0f &&
+    if (layout.clear_button.width() > 0.0f &&
         Contains(layout.clear_button, input.x, input.y, kHitSlop)) {
         return MakeHit(IslandHit::Kind::Clear);
     }
@@ -367,37 +308,18 @@ IslandHit HitTestIsland(const IslandHitInput& input) {
     if (input.tab == IslandTab::Clipboard) {
         const int row = RowIndexAt(layout, input.y, input.scroll, input.clipboard_count);
         if (row >= 0) {
-            const RectF row_rect = ListRowRect(layout, row, input.scroll);
-            // 行内移除与文件行同规则：只在悬停行上可见，可见时才是可命中控件
-            if (input.hover_row == row &&
-                Contains(ClipboardRemoveRect(row_rect), input.x, input.y)) {
-                return MakeHit(IslandHit::Kind::ClipboardRemove, row);
-            }
+            // 整张卡片都是复制目标，行内不再有按钮
             return MakeHit(IslandHit::Kind::ClipboardRow, row);
         }
         return MakeHit(IslandHit::Kind::ListSurface, -1, false);
     }
 
     if (input.tab == IslandTab::Screenshots) {
-        if (input.screenshot_open) {
-            // 预览态：图像区任意点击返回，四枚动作按钮优先命中
-            for (int i = 0; i < 4; ++i) {
-                if (Contains(ScreenshotPreviewActionRect(layout, i), input.x, input.y)) {
-                    return MakeHit(ScreenshotPreviewActionKind(i), i);
-                }
-            }
-            return MakeHit(IslandHit::Kind::ScreenshotPreview);
-        }
         const int row = RowIndexAt(layout, input.y, input.scroll, input.screenshot_count);
         if (row >= 0) {
             const RectF row_rect = ListRowRect(layout, row, input.scroll);
-            if (input.hover_row == row) {
-                if (Contains(ClipboardCopyRect(row_rect), input.x, input.y)) {
-                    return MakeHit(IslandHit::Kind::ScreenshotCopy, row);
-                }
-                if (Contains(ClipboardRemoveRect(row_rect), input.x, input.y)) {
-                    return MakeHit(IslandHit::Kind::ScreenshotRemove, row);
-                }
+            if (Contains(ScreenshotThumbRect(row_rect), input.x, input.y)) {
+                return MakeHit(IslandHit::Kind::ScreenshotImage, row);
             }
             return MakeHit(IslandHit::Kind::ScreenshotRow, row);
         }

@@ -3,7 +3,6 @@
 
 #include "platform/file_status.h"
 #include "platform/shell_icon.h"
-#include "ui/core/frame_clock.h"
 #include "ui/core/painter.h"
 #include "ui/island/island_draw_util.h"
 
@@ -101,10 +100,6 @@ void IslandWindow::DrawClipboard(Painter& painter, const IslandLayout& layout) {
                        layout.list.top - 4.0f};
     painter.DrawText(L"最近复制", TextStyle::Caption, island_.text_tertiary, header,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    if (!entries.empty()) {
-        DrawClearButton(painter, layout.clear_button, hover_.Alpha(20),
-                        IsPressed(IslandHit{IslandHit::Kind::Clear, -1, true}), island_);
-    }
 
     if (entries.empty()) {
         const float cx = (layout.list.left + layout.list.right) * 0.5f;
@@ -125,7 +120,6 @@ void IslandWindow::DrawClipboard(Painter& painter, const IslandLayout& layout) {
     painter.PushRoundedClip(layout.list, 10.0f);
     const float scroll = scroll_[static_cast<int>(IslandTab::Clipboard)];
     const float step = layout.row_height + 4.0f;
-    const double now = AnimationClockSeconds();
     const int first = std::max(0, static_cast<int>(scroll / step) - 1);
     const int last = std::min(static_cast<int>(entries.size()),
                               first + layout.visible_rows + 2);
@@ -172,11 +166,12 @@ void IslandWindow::DrawClipboard(Painter& painter, const IslandLayout& layout) {
                            : L"文件";
                 break;
         }
-        // 时间并入副行，右侧只保留复制反馈，不再与内容争抢视线
+        // 时间并入副行，整张卡片都是复制目标，文字铺满行宽
         meta += L" · " + FormatClock(entry.timestamp_ms);
 
-        // 右侧常驻预留动作列：内容宽度不随悬停变化，避免文本在悬停时跳动
-        const float text_right = row.right - 104.0f;
+        const bool copied = entry.id == copied_id_;
+        // 行尾固定留出反馈宽度：复制态不改变正文宽度，文字不会横向跳动
+        const float text_right = row.right - 74.0f;
         painter.DrawText(entry.preview, TextStyle::Body, island_.text_primary,
                          {text_left, row.top + 6.0f, text_right, row.top + 30.0f},
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -184,38 +179,11 @@ void IslandWindow::DrawClipboard(Painter& painter, const IslandLayout& layout) {
         painter.DrawText(meta, TextStyle::Micro, island_.text_tertiary,
                          {text_left, row.top + 30.0f, text_right, row.bottom - 6.0f},
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-
-        const bool copied = entry.id == copied_id_;
-        // 二次确认：首次点击后按钮改为「确认」，确认窗口过期自动回到「移除」
-        const bool confirm_armed = entry.id != 0 && confirm_remove_id_ == entry.id &&
-                                   now < confirm_remove_until_;
-        const RectF copy_rect = ClipboardCopyRect(row);
-        const RectF remove_rect = ClipboardRemoveRect(row);
-        if (hovered) {
-            const bool copy_pressed =
-                IsPressed(IslandHit{IslandHit::Kind::ClipboardRow, index, true});
-            const bool remove_pressed =
-                IsPressed(IslandHit{IslandHit::Kind::ClipboardRemove, index, true});
-            if (copy_pressed) {
-                painter.FillRounded(copy_rect, 6.0f, island_.fill_strong);
-            }
-            if (remove_pressed) {
-                painter.FillRounded(remove_rect, 6.0f, island_.fill_strong);
-            } else if (!confirm_armed && hover_.Alpha(500 + index) > 0.01f) {
-                // 危险语义只由红色文字直陈，不再铺红色底片；确认态保持无底色。
-                painter.FillRounded(remove_rect, 6.0f,
-                                    ScaleAlpha(island_.fill, hover_.Alpha(500 + index)));
-            }
-            painter.DrawText(copied ? L"已复制" : L"复制", TextStyle::MicroStrong,
-                             copied ? island_.success : island_.text_secondary, copy_rect,
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            painter.DrawText(confirm_armed ? L"确认" : L"移除", TextStyle::MicroStrong,
-                             island_.danger, remove_rect, DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        } else if (copied) {
-            painter.DrawText(L"已复制", TextStyle::MicroStrong, island_.success, copy_rect,
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
+        if (copied) {
+            const RectF feedback{row.right - 68.0f, row.top + 8.0f, row.right - 12.0f,
+                                 row.top + 32.0f};
+            painter.DrawText(L"已复制", TextStyle::MicroStrong, island_.success, feedback,
+                             DWRITE_TEXT_ALIGNMENT_TRAILING,
                              DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
     }
@@ -394,16 +362,6 @@ void IslandWindow::DrawScreenshots(Painter& painter, const IslandLayout& layout)
                        layout.list.top - 4.0f};
     painter.DrawText(L"最近截图", TextStyle::Caption, island_.text_tertiary, header,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    if (!entries.empty()) {
-        painter.DrawText(std::to_wstring(entries.size()) + L" 张", TextStyle::Micro,
-                         island_.text_tertiary,
-                         {layout.list.left + 60.0f, header.top, layout.list.left + 126.0f,
-                          header.bottom},
-                         DWRITE_TEXT_ALIGNMENT_LEADING,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        DrawClearButton(painter, layout.clear_button, hover_.Alpha(22),
-                        IsPressed(IslandHit{IslandHit::Kind::Clear, -1, true}), island_);
-    }
 
     if (entries.empty()) {
         const float cx = (layout.list.left + layout.list.right) * 0.5f;
@@ -433,10 +391,12 @@ void IslandWindow::DrawScreenshots(Painter& painter, const IslandLayout& layout)
             continue;
         }
         const bool hovered = hover_row_ == index;
-        const bool pressed =
+        const bool row_pressed =
             IsPressed(IslandHit{IslandHit::Kind::ScreenshotRow, index, true});
+        const bool image_pressed =
+            IsPressed(IslandHit{IslandHit::Kind::ScreenshotImage, index, true});
         const float hover_alpha = hover_.Alpha(800 + index);
-        if (pressed) {
+        if (row_pressed || image_pressed) {
             painter.FillRounded(row, 8.0f, island_.fill_strong);
         } else if (hovered) {
             painter.FillRounded(row, 8.0f, ScaleAlpha(island_.fill, 0.8f));
@@ -444,8 +404,7 @@ void IslandWindow::DrawScreenshots(Painter& painter, const IslandLayout& layout)
             painter.FillRounded(row, 8.0f, ScaleAlpha(island_.fill, hover_alpha));
         }
 
-        const RectF thumb_box{row.left + 8.0f, row.top + 8.0f, row.left + 96.0f,
-                              row.bottom - 8.0f};
+        const RectF thumb_box = ScreenshotThumbRect(row);
         painter.FillRounded(thumb_box, 7.0f, island_.fill);
         if (entry.thumbnail) {
             const RectF fitted = FitImageRect(entry.thumbnail, Inset(thumb_box, 1.0f));
@@ -457,7 +416,9 @@ void IslandWindow::DrawScreenshots(Painter& painter, const IslandLayout& layout)
                              WithAlpha(island_.text_tertiary, 0.55f));
         }
 
-        const float text_right = row.right - (hovered ? 104.0f : 12.0f);
+        const bool copied = copied_shot_id_ == entry.meta.id;
+        // 缩略图负责用默认照片查看器打开原图，卡片其余位置直接复制；行尾固定留出反馈宽度
+        const float text_right = row.right - 74.0f;
         painter.DrawText(ScreenshotClock(entry.meta.captured_ms), TextStyle::Body,
                          island_.text_primary,
                          {row.left + 104.0f, row.top + 8.0f, text_right, row.top + 32.0f},
@@ -467,39 +428,10 @@ void IslandWindow::DrawScreenshots(Painter& painter, const IslandLayout& layout)
                          {row.left + 104.0f, row.top + 30.0f, text_right, row.bottom - 6.0f},
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                          true);
-
-        if (hovered) {
-            const RectF copy = ClipboardCopyRect(row);
-            const RectF remove = ClipboardRemoveRect(row);
-            const bool copy_pressed =
-                IsPressed(IslandHit{IslandHit::Kind::ScreenshotCopy, index, true});
-            const bool remove_pressed =
-                IsPressed(IslandHit{IslandHit::Kind::ScreenshotRemove, index, true});
-            if (copy_pressed) {
-                painter.FillRounded(copy, 6.0f, island_.fill_strong);
-            } else if (hover_.Alpha(900 + index) > 0.01f) {
-                painter.FillRounded(copy, 6.0f,
-                                    ScaleAlpha(island_.fill, hover_.Alpha(900 + index)));
-            }
-            if (remove_pressed) {
-                painter.FillRounded(remove, 6.0f, island_.fill_strong);
-            } else if (hover_.Alpha(1000 + index) > 0.01f) {
-                painter.FillRounded(remove, 6.0f,
-                                    ScaleAlpha(island_.fill, hover_.Alpha(1000 + index)));
-            }
-            const bool copied = copied_shot_id_ == entry.meta.id;
-            painter.DrawText(copied ? L"已复制" : L"复制", TextStyle::MicroStrong,
-                             copied ? island_.success : island_.text_secondary, copy,
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            const bool confirming = ConfirmScreenshotRemoveArmed(entry.meta.id);
-            painter.DrawText(confirming ? L"确认" : L"删除", TextStyle::MicroStrong,
-                             island_.danger, remove, DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        } else if (copied_shot_id_ == entry.meta.id) {
-            const RectF action_rect{row.right - 64.0f, row.top + 18.0f, row.right - 12.0f,
-                                    row.bottom - 18.0f};
-            painter.DrawText(L"已复制", TextStyle::MicroStrong, island_.success, action_rect,
+        if (copied) {
+            const RectF feedback{row.right - 68.0f, row.top + 8.0f, row.right - 12.0f,
+                                 row.top + 32.0f};
+            painter.DrawText(L"已复制", TextStyle::MicroStrong, island_.success, feedback,
                              DWRITE_TEXT_ALIGNMENT_TRAILING,
                              DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
@@ -507,59 +439,5 @@ void IslandWindow::DrawScreenshots(Painter& painter, const IslandLayout& layout)
     painter.PopRoundedClip();
 }
 
-void IslandWindow::DrawScreenshotPreview(Painter& painter, const IslandLayout& layout) {
-    const ScreenshotEntry* entry = ScreenshotNow(shot_open_id_);
-    if (entry == nullptr) {
-        return;
-    }
-    const RectF image_area = ScreenshotPreviewImageRect(layout);
-    painter.FillRounded(image_area, 10.0f, WithAlpha(island_.text_primary, 0.035f));
-    painter.DrawRoundedHairline(image_area, 10.0f, WithAlpha(island_.text_primary, 0.10f));
-    const ImageRef& image = entry->preview ? entry->preview : entry->thumbnail;
-    if (image) {
-        const RectF fitted = FitImageRect(image, Inset(image_area, 4.0f));
-        painter.PushRoundedClip(fitted, 6.0f);
-        // 高清预览未到位时先用缩略图占位；解码已失败则按完整不透明度显示占位图
-        const float opacity =
-            entry->preview ? 1.0f : (entry->preview_loaded ? 1.0f : 0.55f);
-        painter.DrawImage(image, fitted, opacity, 6.0f);
-        painter.PopRoundedClip();
-    } else {
-        painter.DrawText(L"载入截图", TextStyle::Micro, island_.text_tertiary, image_area,
-                         DWRITE_TEXT_ALIGNMENT_CENTER,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
-
-    const RectF meta_rect = ScreenshotPreviewMetaRect(layout);
-    std::wstring meta = ScreenshotMetaText(*entry);
-    meta += L" · ";
-    meta += ScreenshotClock(entry->meta.captured_ms);
-    painter.DrawText(meta, TextStyle::Micro, island_.text_tertiary, meta_rect,
-                     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
-
-    const wchar_t* labels[4] = {L"复制", L"打开", L"文件夹", L"删除"};
-    for (int i = 0; i < 4; ++i) {
-        const RectF rect = ScreenshotPreviewActionRect(layout, i);
-        const IslandHit::Kind kind = ScreenshotPreviewActionKind(i);
-        const bool pressed = IsPressed(IslandHit{kind, i, true});
-        if (pressed) {
-            painter.FillRounded(rect, 6.0f, island_.fill_strong);
-        } else if (hover_.Alpha(30 + i) > 0.01f) {
-            painter.FillRounded(rect, 6.0f,
-                                ScaleAlpha(island_.fill, hover_.Alpha(30 + i)));
-        }
-        std::wstring label = labels[i];
-        D2D1_COLOR_F color = i == 3 ? island_.danger : island_.text_secondary;
-        if (i == 0 && copied_shot_id_ == entry->meta.id) {
-            label = L"已复制";
-            color = island_.success;
-        } else if (i == 3 && ConfirmScreenshotRemoveArmed(entry->meta.id)) {
-            label = L"确认";
-        }
-        painter.DrawText(label, TextStyle::MicroStrong, color, rect,
-                         DWRITE_TEXT_ALIGNMENT_CENTER,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
-}
 
 }  // namespace gw

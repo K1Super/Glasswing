@@ -413,14 +413,15 @@ void PreviewThumbnailLayer::Sync(const std::vector<Request>& requests) {
     }
 }
 
-void PreviewThumbnailLayer::ShowAbove(HWND panel) {
+void PreviewThumbnailLayer::RaiseHosts() {
     for (const auto& host : hosts_) {
         if (host.hwnd == nullptr || !host.visible) {
             continue;
         }
-        // 显式插到面板之后（即面板之上）：比两次 HWND_TOPMOST 更能表达
-        // “宿主紧贴玻璃面板”的确定性层级，两者都在置顶带内。
-        SetWindowPos(host.hwnd, panel != nullptr ? panel : HWND_TOPMOST, 0, 0, 0, 0,
+        // SetWindowPos 的 hWndInsertAfter 表示“位于被定位窗口之前”的窗口，
+        // 传面板句柄会把宿主压到面板下方；磨砂/自适应的高遮盖材质就会盖住画面。
+        // 宿主必须直接抬到置顶带最上层，透明玻璃主题只是让这个错误不易察觉。
+        SetWindowPos(host.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }

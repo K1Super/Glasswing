@@ -186,18 +186,125 @@ bool HasQuitArgument() {
     return quit;
 }
 
-void RequestRunningInstanceQuit() {
-    if (FindWindowW(kHostClass, nullptr) == nullptr) {
-        return;
-    }
-    PostMessageW(FindWindowW(kHostClass, nullptr), WM_CLOSE, 0, 0);
-    // 有界等待：宿主窗口被销毁即代表关闭流程已走完，文件句柄全部释放
-    for (int attempt = 0; attempt < 100; ++attempt) {
-        if (FindWindowW(kHostClass, nullptr) == nullptr) {
-            return;
+std::wstring CurrentModulePath() {
+    std::vector<wchar_t> buffer(MAX_PATH);
+    for (;;) {
+        const DWORD length =
+            GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (length == 0) {
+            return {};
         }
-        Sleep(50);
+        if (length < buffer.size()) {
+            return std::wstring(buffer.data(), length);
+        }
+        if (buffer.size() >= 32768) {
+            return {};
+        }
+        buffer.resize(buffer.size() * 2);
     }
+}
+
+std::wstring ProcessImagePath(DWORD process_id) {
+    if (process_id == 0) {
+        return {};
+    }
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
+    if (process == nullptr) {
+        return {};
+    }
+    std::vector<wchar_t> buffer(MAX_PATH);
+    std::wstring path;
+    for (;;) {
+        DWORD size = static_cast<DWORD>(buffer.size());
+        if (QueryFullProcessImageNameW(process, 0, buffer.data(), &size) != FALSE) {
+            path.assign(buffer.data(), size);
+            break;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || buffer.size() >= 32768) {
+            break;
+        }
+        buffer.resize(buffer.size() * 2);
+    }
+    CloseHandle(process);
+    return path;
+}
+
+struct HostWindowSearch {
+    std::wstring target_exe;
+    std::vector<HWND> windows;
+    std::vector<DWORD> processes;
+};
+
+BOOL CALLBACK CollectOwnHostWindows(HWND window, LPARAM data) {
+    auto* search = reinterpret_cast<HostWindowSearch*>(data);
+    wchar_t class_name[64]{};
+    if (GetClassNameW(window, class_name, static_cast<int>(_countof(class_name))) == 0 ||
+        _wcsicmp(class_name, kHostClass) != 0) {
+        return TRUE;
+    }
+    DWORD process_id = 0;
+    GetWindowThreadProcessId(window, &process_id);
+    if (!SameExecutablePath(ProcessImagePath(process_id), search->target_exe)) {
+        return TRUE;
+    }
+    search->windows.push_back(window);
+    if (std::find(search->processes.begin(), search->processes.end(), process_id) ==
+        search->processes.end()) {
+        search->processes.push_back(process_id);
+    }
+    return TRUE;
+}
+
+// 退出请求协议：0 没有同路径实例，1 已全部退出，2 超时仍有实例。
+// 只关闭与本进程同一可执行文件的常驻实例：安装副本与其他副本同时运行时，
+// 安装器与卸载器不会被无关实例干扰，返回码也能准确判定本安装是否已释放文件。
+int QuitMatchingInstances() {
+    HostWindowSearch search;
+    search.target_exe = CurrentModulePath();
+    if (search.target_exe.empty()) {
+        return 0;
+    }
+    EnumWindows(&CollectOwnHostWindows, reinterpret_cast<LPARAM>(&search));
+    if (search.windows.empty()) {
+        return 0;
+    }
+    for (HWND window : search.windows) {
+        PostMessageW(window, WM_CLOSE, 0, 0);
+    }
+    // 以进程退出为完成信号：宿主窗口销毁后日志与存储句柄还会短暂持有，
+    // 进程真正结束才代表安装目录与数据目录可以安全覆盖或删除
+    std::vector<HANDLE> waits;
+    for (DWORD process_id : search.processes) {
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, process_id);
+        if (process != nullptr) {
+            waits.push_back(process);
+        }
+    }
+    bool exited = false;
+    if (!waits.empty() && waits.size() <= static_cast<size_t>(MAXIMUM_WAIT_OBJECTS)) {
+        exited = WaitForMultipleObjects(static_cast<DWORD>(waits.size()), waits.data(), TRUE,
+                                        5000) == WAIT_OBJECT_0;
+    } else {
+        // 权限受限无法等待进程时退回窗口存活判断
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            bool alive = false;
+            for (HWND window : search.windows) {
+                if (IsWindow(window) != FALSE) {
+                    alive = true;
+                    break;
+                }
+            }
+            if (!alive) {
+                exited = true;
+                break;
+            }
+            Sleep(50);
+        }
+    }
+    for (HANDLE process : waits) {
+        CloseHandle(process);
+    }
+    return exited ? 1 : 2;
 }
 
 void ActivateTopLevelWindow(HWND window) {
@@ -263,8 +370,8 @@ App::~App() {
 int App::Run(HINSTANCE instance) {
     instance_ = instance;
     if (HasQuitArgument()) {
-        RequestRunningInstanceQuit();
-        return 0;
+        // 安装器与卸载器按返回码判定本安装是否已完整退出
+        return QuitMatchingInstances();
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const HRESULT ole = OleInitialize(nullptr);
@@ -461,6 +568,7 @@ bool App::CreateUi() {
     if (!island_->CreateInstance()) {
         return false;
     }
+    island_->AttachMenu(menu_.get());
     IslandActions actions;
     actions.add_files = [this](const std::vector<std::wstring>& paths) {
         AddStagedFiles(paths);

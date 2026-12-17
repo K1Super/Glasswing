@@ -47,6 +47,7 @@ set(GW_SOURCES
     src/platform/media_session.cpp
     src/platform/persistence.cpp
     src/platform/pinned_store.cpp
+    src/platform/pointer_watch.cpp
     src/platform/preferences.cpp
     src/platform/screenshot_index.cpp
     src/platform/screenshot_store.cpp
@@ -73,15 +74,18 @@ set(GW_SOURCES
     src/ui/core/painter.cpp
     src/ui/core/theme.cpp
     src/ui/core/theme_transition.cpp
+    src/ui/island/island_click_away.cpp
     src/ui/island/island_layout.cpp
     src/ui/island/island_window.cpp
     src/ui/island/island_window_actions.cpp
+    src/ui/island/island_window_click_away.cpp
     src/ui/island/island_window_data.cpp
     src/ui/island/island_window_draw.cpp
     src/ui/island/island_window_drop.cpp
     src/ui/island/island_window_input.cpp
     src/ui/island/island_window_lists.cpp
     src/ui/island/island_window_media.cpp
+    src/ui/island/island_window_menu.cpp
     src/ui/taskbar/dock_indicator.cpp
     src/ui/taskbar/dock_layout.cpp
     src/ui/taskbar/dock_model.cpp
@@ -146,6 +150,7 @@ add_executable(GlasswingTests
     src/ui/core/contrast.cpp
     src/ui/core/theme.cpp
     src/ui/core/theme_transition.cpp
+    src/ui/island/island_click_away.cpp
     src/ui/island/island_layout.cpp
     src/ui/taskbar/dock_indicator.cpp
     src/ui/taskbar/dock_layout.cpp

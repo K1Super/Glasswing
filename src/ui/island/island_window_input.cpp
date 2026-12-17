@@ -4,6 +4,7 @@
 
 #include "platform/win_util.h"
 #include "ui/core/frame_clock.h"
+#include "ui/island/island_click_away.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,7 +29,6 @@ IslandHit IslandWindow::ResolveHit(float x, float y) const {
     input.screenshot_count = static_cast<int>(screenshots_.entries().size());
     input.hover_row = hover_row_;
     input.scroll = scroll_[static_cast<int>(tab_)];
-    input.screenshot_open = tab_ == IslandTab::Screenshots && shot_open_id_ != 0;
     const MediaSnapshot* snapshot = MediaNow();
     if (snapshot != nullptr) {
         input.media_available = snapshot->available;
@@ -37,7 +37,23 @@ IslandHit IslandWindow::ResolveHit(float x, float y) const {
         input.media_can_next = snapshot->can_next;
         input.media_can_seek = snapshot->can_seek;
     }
-    return HitTestIsland(input);
+    IslandHit hit = HitTestIsland(input);
+    if (hit.kind == IslandHit::Kind::None && state_ == IslandState::Expanded &&
+        ExpandedSurfaceContains(x, y)) {
+        // 展开面板独占整个窗口矩形：圆角外的透明衬边按空白处理，
+        // 点击它必须关闭面板，不能穿透到桌面形成无法关闭的死区
+        hit.kind = IslandHit::Kind::Blank;
+    }
+    return hit;
+}
+
+bool IslandWindow::ExpandedSurfaceContains(float x, float y) const {
+    const float unit = static_cast<float>(dpi());
+    const float width =
+        static_cast<float>(final_rect().right - final_rect().left) * 96.0f / unit;
+    const float height =
+        static_cast<float>(final_rect().bottom - final_rect().top) * 96.0f / unit;
+    return x >= 0.0f && y >= 0.0f && x <= width && y <= height;
 }
 
 bool IslandWindow::IsPressed(const IslandHit& hit) const {
@@ -74,6 +90,11 @@ bool IslandWindow::HitTest(POINT client) const {
     const float unit = static_cast<float>(dpi());
     const float x = static_cast<float>(client.x) * 96.0f / unit;
     const float y = static_cast<float>(client.y) * 96.0f / unit;
+    if (state_ == IslandState::Expanded) {
+        // 展开面板独占整个窗口矩形：圆角之外的透明衬边也属于面板表面，
+        // 命中它才能按空白关闭，不会穿透到桌面
+        return ExpandedSurfaceContains(x, y);
+    }
     const float width = static_cast<float>(final_rect().right - final_rect().left) * 96.0f / unit;
     const float height =
         static_cast<float>(final_rect().bottom - final_rect().top) * 96.0f / unit;
@@ -124,27 +145,11 @@ void IslandWindow::UpdateCursorHover(float x, float y) {
                 next_id = 100 + hit.index;
                 next_row = hit.index;
                 break;
-            case IslandHit::Kind::ClipboardRemove:
-                next_id = 500 + hit.index;
-                next_row = hit.index;
-                break;
             case IslandHit::Kind::ScreenshotRow:
+            case IslandHit::Kind::ScreenshotImage:
+                // 卡片与缩略图都是可点击目标，悬停高亮按行统一
                 next_id = 800 + hit.index;
                 next_row = hit.index;
-                break;
-            case IslandHit::Kind::ScreenshotCopy:
-                next_id = 900 + hit.index;
-                next_row = hit.index;
-                break;
-            case IslandHit::Kind::ScreenshotRemove:
-                next_id = 1000 + hit.index;
-                next_row = hit.index;
-                break;
-            case IslandHit::Kind::ScreenshotPreviewCopy:
-            case IslandHit::Kind::ScreenshotPreviewOpen:
-            case IslandHit::Kind::ScreenshotPreviewReveal:
-            case IslandHit::Kind::ScreenshotPreviewRemove:
-                next_id = 30 + hit.index;
                 break;
             case IslandHit::Kind::FileRow:
                 next_id = 200 + hit.index;
@@ -260,9 +265,7 @@ void IslandWindow::CancelSeek() {
 }
 
 bool IslandWindow::BeginScrollDrag(float y) {
-    if (tab_ == IslandTab::Media ||
-        (tab_ == IslandTab::Screenshots && shot_open_id_ != 0) ||
-        MaxScrollFor(tab_) <= 0.5f) {
+    if (tab_ == IslandTab::Media || MaxScrollFor(tab_) <= 0.5f) {
         return false;
     }
     dragging_scroll_ = true;
@@ -321,11 +324,31 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
     if (presence() != Presence::Shown || !visible_) {
         return;
     }
+    // 右键面板打开时，岛内第一次左键只负责收起面板，不触发卡片动作
+    if (ContextMenuOpen()) {
+        CloseContextMenu();
+        return;
+    }
     if (morphing_) {
         // 胶囊正在长成速览时用户已经点击：直接把这次点击当成展开意图，
         // 不让 320ms 的速览动画吞掉第一次点击
         if (to_state_ == IslandState::Peek) {
             SetState(IslandState::Expanded);
+        } else if (to_state_ == IslandState::Expanded) {
+            // 展开形变途中点击空白仍是一次关闭意图：
+            // 紧跟展开之后的点击不能被形变时长吞掉
+            const float unit = static_cast<float>(dpi());
+            const float x = static_cast<float>(point.x) * 96.0f / unit;
+            const float y = static_cast<float>(point.y) * 96.0f / unit;
+            const IslandHit hit = ResolveHit(x, y);
+            if (!hit.actionable()) {
+                // 形变途中控件不可用，只有落在控件上的点击被忽略；
+                // 其余位置都按空白关闭处理，避免动画期间出现无响应区域
+                cursor_x_ = x;
+                cursor_y_ = y;
+                cursor_inside_ = true;
+                BeginPress(hit, y);
+            }
         }
         return;
     }
@@ -339,11 +362,6 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
     cursor_inside_ = true;
 
     const IslandHit hit = ResolveHit(x, y);
-    if (hit.kind == IslandHit::Kind::ScreenshotPreview &&
-        AnimationClockSeconds() - shot_opened_at_ < island_timing::kPreviewOpenGuardSeconds) {
-        // 双击打开预览时第二次按下会落在预览表面：保护窗口内不把它当成返回意图
-        return;
-    }
     if (hit.kind == IslandHit::Kind::Progress) {
         if (!hit.enabled) {
             return;
@@ -403,16 +421,16 @@ bool IslandWindow::OnLeftButtonUp(POINT point) {
     const float x = static_cast<float>(point.x) * 96.0f / unit;
     const float y = static_cast<float>(point.y) * 96.0f / unit;
     const IslandHit hit = ResolveHit(x, y);
-    const bool same = hit == pressed_hit_;
     const IslandHit action = pressed_hit_;
+    // 空白与列表空白同属关闭目标：在两者之间轻微移动不应取消这次关闭
+    const bool dismiss = IsDismissSurface(action.kind);
+    const bool same = hit == action || (dismiss && IsDismissSurface(hit.kind));
     pressed_ = false;
     pressed_hit_ = {};
     press_inside_ = false;
     if (GetCapture() == hwnd()) {
         ReleaseCapture();
     }
-    const bool dismiss = action.kind == IslandHit::Kind::Blank ||
-                         action.kind == IslandHit::Kind::ListSurface;
     if (same && (action.actionable() || dismiss)) {
         ActivateHit(action);
     } else {
@@ -600,8 +618,7 @@ void IslandWindow::OnMouseLeave() {
 
 void IslandWindow::OnMouseWheel(POINT point, int delta) {
     if (presence() != Presence::Shown || state_ != IslandState::Expanded || morphing_ ||
-        dragging_scroll_ || pressed_ || seeking_ ||
-        (tab_ == IslandTab::Screenshots && shot_open_id_ != 0)) {
+        dragging_scroll_ || pressed_ || seeking_) {
         return;
     }
     const float unit = static_cast<float>(dpi());
@@ -629,12 +646,17 @@ void IslandWindow::OnMouseWheel(POINT point, int delta) {
     UpdateCursorHover(x, y);
 }
 
-void IslandWindow::OnRightClick(POINT) {
+void IslandWindow::OnRightClick(POINT point) {
     if (!visible_ || morphing_ || presence() != Presence::Shown) {
         return;
     }
     if (state_ == IslandState::Expanded) {
-        Dismiss();
+        // 截图与剪贴板的卡片、缩略图与列表空白打开操作面板；
+        // 其余位置（媒体页、暂存页、标题区）保持右键收起
+        if (!OpenContextMenu(point)) {
+            CloseContextMenu();
+            Dismiss();
+        }
     } else if (state_ == IslandState::Peek) {
         SetState(IslandState::Compact);
     }
@@ -745,35 +767,9 @@ void IslandWindow::OnTimer(UINT timer_id) {
         }
         return;
     }
-    if (timer_id == kOutsideTimer) {
-        if (state_ != IslandState::Expanded) {
-            UpdateOutsideWatch(false);
-            return;
-        }
-        if (seeking_ || drop_active_ || pressed_ || dragging_scroll_) {
-            // 拖动进度或文件过程中不把按住操作误判为外部点击
-            outside_button_down_ = true;
-            outside_press_outside_ = false;
-            return;
-        }
-        const bool left = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        const bool right = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-        const bool down = left || right;
-        POINT cursor{};
-        GetCursorPos(&cursor);
-        RECT rect{};
-        GetWindowRect(hwnd(), &rect);
-        if (down && !outside_button_down_) {
-            outside_press_outside_ = !PtInRect(&rect, cursor);
-        }
-        if (!down && outside_button_down_ && outside_press_outside_ &&
-            !PtInRect(&rect, cursor)) {
-            Dismiss();
-        }
-        if (!down) {
-            outside_press_outside_ = false;
-        }
-        outside_button_down_ = down;
+    if (timer_id == kClickAwayTimer) {
+        // 钩子无法安装时的回退轮询：周期采样按键状态，补上外部点击
+        PollClickAway();
         return;
     }
     if (timer_id == kTimelineTimer) {
@@ -806,17 +802,6 @@ void IslandWindow::OnTimer(UINT timer_id) {
         if (optimistic_active_ && now >= optimistic_until_) {
             optimistic_active_ = false;
             UpdateTimelineTimer();
-            changed = true;
-        }
-        // 移除确认过期：按钮从「确认」回到「移除」，必须重绘一次
-        if (confirm_remove_id_ != 0 && now >= confirm_remove_until_) {
-            confirm_remove_id_ = 0;
-            confirm_remove_until_ = 0.0;
-            changed = true;
-        }
-        if (confirm_shot_id_ != 0 && now >= confirm_shot_until_) {
-            confirm_shot_id_ = 0;
-            confirm_shot_until_ = 0.0;
             changed = true;
         }
         if (changed) {

@@ -105,9 +105,9 @@ void IslandWindow::OnClipboardChanged() {
 
 void IslandWindow::OnScreenshotsChanged() {
     // 只有条目集合发生结构变化（新增、去重置顶、删除、清空）才会改变行索引，
-    // 此时必须撤销仍指向旧行的按下目标；缩略图与预览完成不应打断点击或拖动
+    // 此时必须撤销仍指向旧行的按下目标；缩略图完成不应打断点击或拖动
     const std::uint64_t structure = screenshots_.structureRevision();
-    if (structure != shot_structure_revision_) {
+    if (shot_structure_revision_ != structure) {
         shot_structure_revision_ = structure;
         CancelPress();
     }
@@ -124,21 +124,6 @@ void IslandWindow::OnScreenshotsChanged() {
                     copied_shot_until_ = 0.0;
                 }
                 ShowToast(L"复制失败", false);
-            }
-        }
-    }
-    if (shot_open_id_ != 0) {
-        const ScreenshotEntry* entry = ScreenshotNow(shot_open_id_);
-        if (entry == nullptr) {
-            // 条目已被删除或清空：预览必须立即退场，不能继续显示悬空引用
-            CloseScreenshotPreview();
-        } else {
-            screenshots_.RequestPreview(shot_open_id_);
-            if (entry->preview && shot_preview_identity_ != entry->preview->id) {
-                if (shot_preview_identity_ != 0) {
-                    ForgetImage(shot_preview_identity_);
-                }
-                shot_preview_identity_ = entry->preview->id;
             }
         }
     }

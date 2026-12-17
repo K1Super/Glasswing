@@ -20,10 +20,14 @@ inline constexpr UINT kForegroundChanged = WM_APP + 213;
 inline constexpr UINT kCatalogInvalidated = WM_APP + 216;
 // 剪贴板写回完成：携带真实成功/失败结果，界面据此给出真实反馈
 inline constexpr UINT kClipboardCopyDone = WM_APP + 214;
-// 截图库变化：新截图入库、缩略图或预览解码完成、复制回写完成
+// 截图库变化：新截图入库、缩略图解码完成、复制回写完成
 inline constexpr UINT kScreenshotsChanged = WM_APP + 215;
 // 环境光采样完成：工作线程只投递无参数信号，结果由 UI 线程取走
 inline constexpr UINT kSceneSampleReady = WM_APP + 217;
+// 全局按压事件：wparam 为事件序号，坐标由观察者按序号回读，界面线程只做裁决
+inline constexpr UINT kPointerPress = WM_APP + 218;
+// 全局按压观察安装结果：wparam 为 1 表示已安装、0 表示安装失败
+inline constexpr UINT kPointerReady = WM_APP + 219;
 
 inline constexpr wchar_t kSingleInstanceMessage[] = L"Glasswing.SingleInstance.OpenIsland";
 

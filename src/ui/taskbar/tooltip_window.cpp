@@ -113,9 +113,6 @@ void TooltipWindow::Draw(Painter& painter, float width_dip, float height_dip) {
                           palette_.grain_alpha);
     }
     painter.DrawRoundedHairline(content, metric::kTooltipRadius, palette_.glass_border);
-    painter.DrawLine(content.left + metric::kTooltipRadius, content.top + 0.5f,
-                     content.right - metric::kTooltipRadius, content.top + 0.5f,
-                     palette_.glass_top_hairline, 1.0f);
     if (palette_.inner_shade.a > 0.0f) {
         painter.DrawLine(content.left + metric::kTooltipRadius, content.bottom - 0.5f,
                          content.right - metric::kTooltipRadius, content.bottom - 0.5f,

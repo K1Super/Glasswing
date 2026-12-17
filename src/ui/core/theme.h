@@ -31,7 +31,6 @@ bool SceneSampleFresh(const SceneSample& sample,
 struct SurfaceTokens {
     D2D1_COLOR_F glass;
     D2D1_COLOR_F border;
-    D2D1_COLOR_F specular;
     D2D1_COLOR_F inner_shade;
     // 预览缩略图宿主使用的不透明底色：GDI 背景刷不能带透明度。
     D2D1_COLOR_F well;
@@ -61,7 +60,6 @@ struct InteractionTokens {
 struct IslandTokens {
     D2D1_COLOR_F surface;
     D2D1_COLOR_F border;
-    D2D1_COLOR_F specular;
     D2D1_COLOR_F fill;
     D2D1_COLOR_F fill_strong;
     D2D1_COLOR_F separator;
@@ -81,7 +79,6 @@ struct Palette {
     D2D1_COLOR_F glass;
     D2D1_COLOR_F glass_overlay;
     D2D1_COLOR_F glass_border;
-    D2D1_COLOR_F glass_top_hairline;
     D2D1_COLOR_F text_primary;
     D2D1_COLOR_F text_secondary;
     D2D1_COLOR_F text_tertiary;
@@ -102,7 +99,6 @@ struct IslandPalette {
     D2D1_COLOR_F glass;
     D2D1_COLOR_F surface;
     D2D1_COLOR_F border;
-    D2D1_COLOR_F specular;
     D2D1_COLOR_F fill;
     D2D1_COLOR_F fill_strong;
     D2D1_COLOR_F text_primary;

@@ -54,22 +54,14 @@ IslandLayout ComputeLayout(IslandState state,
                            IslandTab tab,
                            float content_width,
                            float content_height,
-                           int clipboard_count,
-                           int file_count,
-                           int screenshot_count);
+                           int file_count);
 RectF ListRowRect(const IslandLayout& layout, int index, float scroll_offset);
 RectF HoverPlayButton(const IslandMetrics& metrics);
 // 文件行操作按钮几何：绘制与命中同源
 RectF FileShowRect(const RectF& row);
 RectF FileRemoveRect(const RectF& row);
-// 剪贴板行的行内动作按钮：复制与移除并排，几何与文件行完全同源，
-// 保证两类列表的操作区在同一视觉列上对齐。
-RectF ClipboardCopyRect(const RectF& row);
-RectF ClipboardRemoveRect(const RectF& row);
-// 截图预览：图像区、元信息行与四枚动作按钮共用同一几何契约。
-RectF ScreenshotPreviewImageRect(const IslandLayout& layout);
-RectF ScreenshotPreviewMetaRect(const IslandLayout& layout);
-RectF ScreenshotPreviewActionRect(const IslandLayout& layout, int index);
+// 截图卡片的缩略图区域：点击它用默认照片查看器打开原图
+RectF ScreenshotThumbRect(const RectF& row);
 
 // 交互命中：绘制层与输入层共用同一几何契约，避免三处各自推导命中区域。
 struct IslandHit {
@@ -84,15 +76,9 @@ struct IslandHit {
         Progress,
         Clear,
         ClipboardRow,
-        ClipboardRemove,
         ScreenshotRow,
-        ScreenshotCopy,
-        ScreenshotRemove,
-        ScreenshotPreview,
-        ScreenshotPreviewCopy,
-        ScreenshotPreviewOpen,
-        ScreenshotPreviewReveal,
-        ScreenshotPreviewRemove,
+        // 截图卡片缩略图：点击用默认照片查看器打开原图
+        ScreenshotImage,
         FileRow,
         FileShow,
         FileRemove,
@@ -113,9 +99,6 @@ struct IslandHit {
     bool scrollable() const;
 };
 
-// 预览动作索引到命中类型的唯一映射：绘制与命中不得各自维护一份
-IslandHit::Kind ScreenshotPreviewActionKind(int index);
-
 struct IslandHitInput {
     IslandState state{IslandState::Compact};
     IslandTab tab{IslandTab::Media};
@@ -127,8 +110,6 @@ struct IslandHitInput {
     // 当前页的滚动偏移：命中只发生在单页上，无需按页分别传入
     float scroll{0.0f};
     int hover_row{-1};
-    // 截图预览打开时，整个列表区被预览界面接管
-    bool screenshot_open{false};
     bool media_available{false};
     bool media_can_toggle{false};
     bool media_can_previous{false};
@@ -179,11 +160,8 @@ constexpr int kAutoHideMs = 5000;
 constexpr int kAutoHideMediaMs = 12000;
 constexpr float kDockStripDip = 8.0f;
 
-// 行内移除的二次确认窗口：期间再次点击同一按钮才真正删除条目
-constexpr float kConfirmRemoveSeconds = 2.4f;
+// 复制成功后的提示展示时长
 constexpr float kCopiedFeedbackSeconds = 1.2f;
-// 预览打开后的双击保护窗口：第二次点击不立即关闭刚展开的预览
-constexpr float kPreviewOpenGuardSeconds = 0.25f;
 
 }  // namespace island_timing
 

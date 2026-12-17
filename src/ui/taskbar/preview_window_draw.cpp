@@ -39,10 +39,6 @@ void PreviewWindow::DrawGlass(Painter& painter, float width_dip, float height_di
                           palette_.grain_alpha);
     }
     painter.DrawRoundedHairline(content, metric::kPreviewRadius, palette_.glass_border);
-    // 顶部受光只画在圆角内收范围内，形成玻璃的受光面而不是一圈描边
-    painter.DrawLine(content.left + metric::kPreviewRadius, content.top + 0.5f,
-                     content.right - metric::kPreviewRadius, content.top + 0.5f,
-                     palette_.glass_top_hairline, 1.0f);
     if (palette_.inner_shade.a > 0.0f) {
         painter.DrawLine(content.left + metric::kPreviewRadius, content.bottom - 0.5f,
                          content.right - metric::kPreviewRadius, content.bottom - 0.5f,

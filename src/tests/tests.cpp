@@ -18,6 +18,7 @@
 #include "ui/core/motion.h"
 #include "ui/core/theme.h"
 #include "ui/core/theme_transition.h"
+#include "ui/island/island_click_away.h"
 #include "ui/island/island_layout.h"
 #include "ui/taskbar/dock_indicator.h"
 #include "ui/taskbar/dock_layout.h"
@@ -155,6 +156,18 @@ void TestAppIdentity() {
           "一侧缺 AUMID 时按可执行文件身份合并");
     Check(!gw::SameAppIdentity(L"", L"D:\\Software\\Chat\\Chat.exe", L"", L""),
           "缺少身份证据不合并");
+    Check(gw::SameExecutablePath(L"C:\\Program Files\\Glasswing\\Glasswing.exe",
+                                 L"c:\\program files\\glasswing\\GLASSWING.EXE"),
+          "可执行文件路径比较不区分大小写");
+    Check(!gw::SameExecutablePath(L"C:\\Program Files\\Glasswing\\Glasswing.exe",
+                                  L"C:\\Other\\Glasswing.exe"),
+          "不同目录的副本不是同一文件");
+    Check(!gw::SameExecutablePath(L"", L"C:\\Program Files\\Glasswing\\Glasswing.exe"),
+          "空路径不匹配任何文件");
+    Check(gw::SameExecutablePath(
+              L"C:\\Program Files\\.\\Glasswing\\..\\Glasswing\\Glasswing.exe",
+              L"C:\\Program Files\\Glasswing\\Glasswing.exe"),
+          "路径中的相对片段按规范化结果比较");
 }
 
 void TouchFile(const std::filesystem::path& path) {
@@ -374,43 +387,25 @@ void TestIslandLayout() {
               "形变圆角插值");
 
     const gw::IslandLayout media = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Media, expanded.width, expanded.height, 3, 2,
-        4);
+        gw::IslandState::Expanded, gw::IslandTab::Media, expanded.width, expanded.height, 2);
     Check(media.play.width() > 0.0f && media.progress_track.width() > 0.0f, "媒体控件布局有效");
     const gw::IslandLayout clipboard = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 3,
-        2, 4);
+        gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 2);
     Check(clipboard.visible_rows >= 3, "剪贴板至少可见三行");
-    Check(clipboard.clear_button.width() > 0.0f, "非空剪贴板显示清空按钮");
-    Check(clipboard.clear_button.top >= clipboard.segmented.bottom,
-          "清空按钮与分段控件不重叠");
+    Check(clipboard.clear_button.width() <= 0.0f, "剪贴板清空动作收进右键面板");
     const gw::IslandLayout screenshots = gw::ComputeLayout(
         gw::IslandState::Expanded, gw::IslandTab::Screenshots, expanded.width,
-        expanded.height, 3, 2, 4);
+        expanded.height, 2);
     Check(screenshots.visible_rows >= 3, "截图至少可见三行");
-    Check(screenshots.clear_button.width() > 0.0f, "非空截图页显示清空按钮");
+    Check(screenshots.clear_button.width() <= 0.0f, "截图清空动作收进右键面板");
     Check(screenshots.tab[3].right <= screenshots.content.right - 14.0f + 0.01f,
           "四枚页签全部位于内容区内");
     for (int i = 1; i < gw::kIslandTabCount; ++i) {
         Check(screenshots.tab[i].left > screenshots.tab[i - 1].right,
               "页签之间保持间隙且顺序递增");
     }
-    const gw::RectF preview_image = gw::ScreenshotPreviewImageRect(screenshots);
-    const gw::RectF preview_meta = gw::ScreenshotPreviewMetaRect(screenshots);
-    const gw::RectF preview_copy = gw::ScreenshotPreviewActionRect(screenshots, 0);
-    const gw::RectF preview_open = gw::ScreenshotPreviewActionRect(screenshots, 1);
-    const gw::RectF preview_reveal = gw::ScreenshotPreviewActionRect(screenshots, 2);
-    const gw::RectF preview_remove = gw::ScreenshotPreviewActionRect(screenshots, 3);
-    Check(preview_image.bottom <= preview_meta.top, "预览图与元信息不重叠");
-    Check(preview_meta.bottom <= preview_copy.top, "元信息与动作按钮不重叠");
-    Check(preview_copy.right <= preview_open.left &&
-              preview_open.right <= preview_reveal.left &&
-              preview_reveal.right <= preview_remove.left,
-          "预览动作按钮互不重叠");
-    Check(preview_remove.right <= screenshots.list.right + 0.01f, "预览动作不越出列表区");
     const gw::IslandLayout files = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0, 0,
-        0);
+        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0);
     Check(files.drop_zone.width() > 0.0f, "空暂存显示拖放区");
     Check(media.previous.right < media.play.left && media.next.left > media.play.right,
           "媒体控制按钮互不重叠");
@@ -458,8 +453,7 @@ void TestIslandInteractions() {
     input.media_can_next = false;
     input.media_can_seek = false;
     const gw::IslandLayout media = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Media, expanded.width, expanded.height, 3, 3,
-        3);
+        gw::IslandState::Expanded, gw::IslandTab::Media, expanded.width, expanded.height, 3);
     input.x = (media.tab[1].left + media.tab[1].right) * 0.5f;
     input.y = (media.tab[1].top + media.tab[1].bottom) * 0.5f;
     gw::IslandHit hit = gw::HitTestIsland(input);
@@ -483,37 +477,24 @@ void TestIslandInteractions() {
 
     input.tab = gw::IslandTab::Clipboard;
     const gw::IslandLayout clipboard = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 3,
-        3, 3);
-    input.x = (clipboard.clear_button.left + clipboard.clear_button.right) * 0.5f;
-    input.y = (clipboard.clear_button.top + clipboard.clear_button.bottom) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::Clear, "清空按钮命中");
-
+        gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 3);
     const gw::RectF row0 = gw::ListRowRect(clipboard, 0, 0.0f);
     input.x = row0.left + 20.0f;
     input.y = (row0.top + row0.bottom) * 0.5f;
     hit = gw::HitTestIsland(input);
-    Check(hit.kind == Kind::ClipboardRow && hit.index == 0, "剪贴板行命中");
+    Check(hit.kind == Kind::ClipboardRow && hit.index == 0 && hit.actionable(),
+          "剪贴板卡片整体命中且直接复制");
+
+    // 行尾原动作按钮区域同样是复制目标，卡片不再暴露行内按钮
+    input.x = row0.right - 20.0f;
+    Check(gw::HitTestIsland(input).kind == Kind::ClipboardRow, "卡片尾部同样直接复制");
 
     const gw::RectF row1 = gw::ListRowRect(clipboard, 1, 0.0f);
     input.y = (row1.top + row1.bottom) * 0.5f;
     Check(gw::HitTestIsland(input).index == 1, "第二行索引正确");
 
-    // 行内移除：只在悬停行上暴露，且与复制按钮互不重叠
-    input.hover_row = 0;
-    const gw::RectF clip_remove = gw::ClipboardRemoveRect(row0);
-    input.x = (clip_remove.left + clip_remove.right) * 0.5f;
-    input.y = (clip_remove.top + clip_remove.bottom) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ClipboardRemove, "剪贴板行移除命中");
-    const gw::RectF clip_copy = gw::ClipboardCopyRect(row0);
-    input.x = (clip_copy.left + clip_copy.right) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ClipboardRow, "复制按钮仍是复制动作");
-    input.hover_row = 1;
-    input.x = (clip_remove.left + clip_remove.right) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ClipboardRow, "未悬停行不暴露移除操作");
-    input.hover_row = -1;
-
     input.y = row0.bottom + 2.0f;
+    input.x = row0.left + 20.0f;
     Check(gw::HitTestIsland(input).kind == Kind::ListSurface, "行间隙归属列表空白");
 
     input.y = clipboard.list.top - 12.0f;
@@ -524,44 +505,30 @@ void TestIslandInteractions() {
     input.scroll = 0.0f;
     const gw::IslandLayout screenshots = gw::ComputeLayout(
         gw::IslandState::Expanded, gw::IslandTab::Screenshots, expanded.width,
-        expanded.height, 3, 3, 3);
+        expanded.height, 3);
     const gw::RectF shot_row = gw::ListRowRect(screenshots, 0, 0.0f);
-    input.x = shot_row.left + 20.0f;
-    input.y = (shot_row.top + shot_row.bottom) * 0.5f;
+    const gw::RectF thumb = gw::ScreenshotThumbRect(shot_row);
+    input.x = (thumb.left + thumb.right) * 0.5f;
+    input.y = (thumb.top + thumb.bottom) * 0.5f;
     hit = gw::HitTestIsland(input);
-    Check(hit.kind == Kind::ScreenshotRow && hit.index == 0, "截图行命中");
-    input.hover_row = 0;
-    const gw::RectF shot_copy = gw::ClipboardCopyRect(shot_row);
-    input.x = (shot_copy.left + shot_copy.right) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotCopy, "截图行复制命中");
-    const gw::RectF shot_remove = gw::ClipboardRemoveRect(shot_row);
-    input.x = (shot_remove.left + shot_remove.right) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotRemove, "截图行删除命中");
-    input.hover_row = -1;
+    Check(hit.kind == Kind::ScreenshotImage && hit.index == 0 && hit.actionable(),
+          "截图缩略图进入图片查看");
 
-    input.screenshot_open = true;
-    const gw::RectF preview_copy = gw::ScreenshotPreviewActionRect(screenshots, 0);
-    input.x = (preview_copy.left + preview_copy.right) * 0.5f;
-    input.y = (preview_copy.top + preview_copy.bottom) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotPreviewCopy, "预览复制命中");
-    const gw::RectF preview_reveal = gw::ScreenshotPreviewActionRect(screenshots, 2);
-    input.x = (preview_reveal.left + preview_reveal.right) * 0.5f;
-    input.y = (preview_reveal.top + preview_reveal.bottom) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotPreviewReveal,
-          "预览打开所在文件夹命中");
-    const gw::RectF preview_remove = gw::ScreenshotPreviewActionRect(screenshots, 3);
-    input.x = (preview_remove.left + preview_remove.right) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotPreviewRemove, "预览删除命中");
-    input.x = (screenshots.list.left + screenshots.list.right) * 0.5f;
-    input.y = (screenshots.list.top + screenshots.list.bottom) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::ScreenshotPreview, "预览空白区返回");
-    input.screenshot_open = false;
+    input.x = shot_row.right - 40.0f;
+    hit = gw::HitTestIsland(input);
+    Check(hit.kind == Kind::ScreenshotRow && hit.index == 0 && hit.actionable(),
+          "截图卡片其余位置直接复制");
 
     input.tab = gw::IslandTab::Files;
     const gw::IslandLayout files = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 3, 3,
-        3);
-    const gw::RectF file_row = gw::ListRowRect(files, 1, 0.0f);    input.hover_row = 1;
+        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 3);
+    Check(files.clear_button.width() > 0.0f, "暂存页保留列表级清空入口");
+    input.x = (files.clear_button.left + files.clear_button.right) * 0.5f;
+    input.y = (files.clear_button.top + files.clear_button.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::Clear, "暂存页清空按钮命中");
+
+    const gw::RectF file_row = gw::ListRowRect(files, 1, 0.0f);
+    input.hover_row = 1;
     const gw::RectF show = gw::FileShowRect(file_row);
     input.x = (show.left + show.right) * 0.5f;
     input.y = (show.top + show.bottom) * 0.5f;
@@ -579,8 +546,7 @@ void TestIslandInteractions() {
     Check(gw::HitTestIsland(input).kind == Kind::FileRow, "未悬停行不暴露行操作");
 
     const gw::IslandLayout empty_files = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0, 0,
-        0);
+        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0);
     input.file_count = 0;
     input.x = (empty_files.drop_zone.left + empty_files.drop_zone.right) * 0.5f;
     input.y = (empty_files.drop_zone.top + empty_files.drop_zone.bottom) * 0.5f;
@@ -600,6 +566,26 @@ void TestIslandInteractions() {
     CheckNear(gw::MaxScrollOffset(3, 52.0f, 4.0f, 164.0f), 0.0f, 0.01f,
               "内容未超出时不可滚动");
     CheckNear(gw::MaxScrollOffset(3, 52.0f, 4.0f, 100.0f), 64.0f, 0.01f, "溢出高度等于差");
+}
+
+void TestIslandClickAway() {
+    using Kind = gw::IslandHit::Kind;
+    Check(gw::IsDismissSurface(Kind::Blank), "面板空白属于关闭目标");
+    Check(gw::IsDismissSurface(Kind::ListSurface), "列表空白属于关闭目标");
+    Check(!gw::IsDismissSurface(Kind::None), "窗口之外不属于关闭目标");
+    Check(!gw::IsDismissSurface(Kind::Play), "播放控件不触发关闭");
+    Check(!gw::IsDismissSurface(Kind::ClipboardRow), "列表行不触发关闭");
+
+    Check(gw::IsOutsidePressEligible(true, false, false), "展开且空闲时外部按下计入关闭");
+    Check(!gw::IsOutsidePressEligible(false, false, false), "收起态不观察外部按下");
+    Check(!gw::IsOutsidePressEligible(true, true, false), "进行中的手势不当作外部点击");
+    Check(!gw::IsOutsidePressEligible(true, false, true), "窗口内按下由窗口自身裁决");
+
+    Check(gw::ShouldDismissOnOutsideRelease(true, false, false, false), "外部按下的释放执行关闭");
+    Check(!gw::ShouldDismissOnOutsideRelease(false, false, false, false), "收起态释放不关闭");
+    Check(!gw::ShouldDismissOnOutsideRelease(true, true, false, false), "手势进行中释放不关闭");
+    Check(!gw::ShouldDismissOnOutsideRelease(true, false, true, false), "拖入文件后的释放不关闭");
+    Check(!gw::ShouldDismissOnOutsideRelease(true, false, false, true), "拖动后释放不关闭");
 }
 
 void TestDockLayout() {
@@ -1061,7 +1047,6 @@ void TestThemeBaseline() {
                   dock.surface.glass.g == dock.surface.glass.b,
               "光感玻璃必须无色中性");
         Check(dock.surface.border.a > 0.1f, "光感边缘必须可见");
-        Check(dock.surface.specular.a > 0.05f, "光感顶部受光必须存在");
         Check(Luminance(dock.ink.primary) > 0.8f, "光感文字保持冷白层级");
         Check(dock.interaction.hover.a < dock.interaction.selected.a &&
                   dock.interaction.selected.a < dock.interaction.pressed.a,
@@ -1416,6 +1401,7 @@ int main() {
     TestPersistence(root);
     TestIslandLayout();
     TestIslandInteractions();
+    TestIslandClickAway();
     TestDockLayout();
     TestDockLayoutOverflow();
     TestDockModel();

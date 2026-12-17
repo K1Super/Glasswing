@@ -432,10 +432,6 @@ void Painter::DrawText(const std::wstring& text, TextStyle style, const D2D1_COL
                             layout, brush);
 }
 
-void Painter::ForgetImage(std::uint64_t identity) {
-    images_.erase(identity);
-}
-
 ID2D1Bitmap* Painter::BitmapFor(const ImageRef& image) {
     if (!image || image->pixels.empty() || target_ == nullptr) {
         return nullptr;

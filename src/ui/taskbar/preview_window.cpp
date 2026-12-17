@@ -340,7 +340,7 @@ void PreviewWindow::RefreshHosts() {
     // 每次同步后重新压一次层级：新建或移动的宿主必须紧贴面板之上，
     // 否则置顶带内的相对顺序可能把宿主留在面板下方，表现为“只有面板没有实时画面”。
     if (hosts_shown_) {
-        thumbs_.ShowAbove(hwnd());
+        thumbs_.RaiseHosts();
     }
 }
 
@@ -349,7 +349,7 @@ void PreviewWindow::ShowThumbnails() {
         return;
     }
     RefreshHosts();
-    thumbs_.ShowAbove(hwnd());
+    thumbs_.RaiseHosts();
     hosts_shown_ = true;
     Log::Info("预览缩略图: 窗口=" + std::to_string(windows_.size()) + " 卡片=" +
               std::to_string(layout_.cards.size()) + " 实时=" +

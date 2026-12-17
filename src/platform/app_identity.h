@@ -35,6 +35,9 @@ bool SameAppIdentity(const std::wstring& left_aumid,
 // 返回是否发生归并；未归并时保持传入值不变。
 bool NormalizeWindowIdentity(std::wstring* exe_path, std::wstring* aumid);
 std::wstring CanonicalPath(const std::wstring& path);
+// 两个路径是否指向同一份可执行文件：规范化后按大小写不敏感比较。
+// 用于区分「本安装的常驻实例」与「其他副本」，不解析快捷方式或符号链接。
+bool SameExecutablePath(const std::wstring& left, const std::wstring& right);
 std::wstring LowerInvariant(std::wstring value);
 std::wstring FileStem(const std::wstring& path);
 std::wstring FileDescription(const std::wstring& path);

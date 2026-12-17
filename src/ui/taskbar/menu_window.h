@@ -18,6 +18,10 @@ struct MenuItem {
     int command{0};
 };
 
+// 菜单定位方式：任务栏图标菜单使用锚点上方居中，
+// 上下文菜单与系统一致，把面板左上角放在锚点（光标）处。
+enum class MenuPlacement { AboveAnchor, AtAnchor };
+
 // 自定义玻璃菜单：上下文动作的单一层级列表，与浮层材质一致，不使用系统菜单外观。
 class MenuWindow : public CompositedWindow {
 public:
@@ -26,7 +30,8 @@ public:
 
     bool CreateInstance();
     void Open(POINT anchor_screen, std::vector<MenuItem> items,
-              std::function<void(int)> on_select);
+              std::function<void(int)> on_select,
+              MenuPlacement placement = MenuPlacement::AboveAnchor);
     void Close();
     bool open() const { return open_; }
 

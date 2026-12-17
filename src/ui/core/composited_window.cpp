@@ -120,12 +120,6 @@ void CompositedWindow::Show(int command) {
     Render();
 }
 
-void CompositedWindow::ForgetImage(std::uint64_t identity) {
-    if (painter_) {
-        painter_->ForgetImage(identity);
-    }
-}
-
 void CompositedWindow::Hide() {
     StopFrames();
     presence_ = Presence::Hidden;

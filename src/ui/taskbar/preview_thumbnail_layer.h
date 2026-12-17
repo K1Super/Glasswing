@@ -36,8 +36,8 @@ public:
     std::vector<SIZE> Measure(const std::vector<HWND>& sources);
     // requests 与可见卡片一一对应；数量减少时多余宿主立即隐藏并注销
     void Sync(const std::vector<Request>& requests);
-    // 玻璃面板完成淡入后把宿主压到其上方
-    void ShowAbove(HWND panel);
+    // 把可见宿主抬到置顶带最上层，确保缩略图始终盖在玻璃面板之上
+    void RaiseHosts();
     // 探活：强制更新一次属性验证关系有效，失败则重建；返回是否发生了隐藏
     bool Probe();
     void ReleaseAll();

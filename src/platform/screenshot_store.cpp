@@ -24,8 +24,6 @@ namespace {
 
 constexpr size_t kMaxEntries = 100;
 constexpr int kThumbnailMax = 320;
-// 预览只需要覆盖面板内最大显示尺寸，1024 已足够 2 倍 DPI 清晰呈现
-constexpr int kPreviewMax = 1024;
 
 std::uint64_t NowUnixMs() {
     FILETIME file_time{};
@@ -216,7 +214,6 @@ struct ScreenshotStore::Impl {
     std::mutex mutex;
     std::vector<PendingEntry> pending;
     std::vector<ReadyImage> thumbs;
-    std::vector<ReadyImage> previews;
     std::vector<ScreenshotCopyResult> copies;
     std::wstring index_path;
     std::vector<std::wstring> pending_index;
@@ -585,16 +582,14 @@ void ScreenshotStore::AdoptFolderScreenshot(const std::shared_ptr<Impl>& impl,
 bool ScreenshotStore::ApplyPendingResults() {
     std::vector<Impl::PendingEntry> pending;
     std::vector<Impl::ReadyImage> thumbs;
-    std::vector<Impl::ReadyImage> previews;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         pending.swap(impl_->pending);
         thumbs.swap(impl_->thumbs);
-        previews.swap(impl_->previews);
     }
 
     bool changed = false;
-    // 只有条目集合变化才需要重写索引；缩略图与预览解码不得触发磁盘写入
+    // 只有条目集合变化才需要重写索引；缩略图解码不得触发磁盘写入
     bool entries_changed = false;
     const std::uint64_t generation = impl_->generation.load();
     for (auto& item : pending) {
@@ -654,25 +649,6 @@ bool ScreenshotStore::ApplyPendingResults() {
         requested_thumbs_.erase(thumb.id);
         changed = true;
     }
-    for (auto& preview : previews) {
-        ScreenshotEntry* entry = Find(preview.id);
-        if (entry == nullptr) {
-            requested_previews_.erase(preview.id);
-            continue;
-        }
-        entry->preview = std::move(preview.image);
-        // 解码失败同样标记为已尝试，避免每次打开都重复解码
-        entry->preview_loaded = true;
-        requested_previews_.erase(preview.id);
-        changed = true;
-    }
-    // 只允许当前预览条目保留全幅图；其余条目即使解码完成也立即释放
-    for (auto& entry : entries_) {
-        if (entry.meta.id != active_preview_id_ && entry.preview) {
-            entry.preview.reset();
-            entry.preview_loaded = false;
-        }
-    }
     if (entries_changed) {
         Prune();
         SaveIndexAsync();
@@ -716,43 +692,6 @@ void ScreenshotStore::RequestThumbnails() {
     }
 }
 
-void ScreenshotStore::RequestPreview(std::uint64_t id) {
-    active_preview_id_ = id;
-    if (!started_.load()) {
-        return;
-    }
-    ScreenshotEntry* entry = Find(id);
-    if (entry == nullptr || entry->preview_loaded) {
-        return;
-    }
-    // 预览是单张全幅图：同时只保留当前一张，避免逐张预览把常驻内存推高
-    for (auto& other : entries_) {
-        if (other.meta.id == id) {
-            continue;
-        }
-        other.preview.reset();
-        other.preview_loaded = false;
-        requested_previews_.erase(other.meta.id);
-    }
-    if (!requested_previews_.insert(id).second) {
-        return;
-    }
-    auto impl = impl_;
-    const std::wstring path = root_ + L"\\" + entry->meta.file_name;
-    if (!impl->job->SubmitCommand([impl, id, path]() {
-            Impl::ReadyImage ready;
-            ready.id = id;
-            ready.image = image::DecodeFile(path, kPreviewMax);
-            {
-                std::lock_guard<std::mutex> lock(impl->mutex);
-                impl->previews.push_back(std::move(ready));
-            }
-            impl->Post();
-        })) {
-        requested_previews_.erase(id);
-    }
-}
-
 bool ScreenshotStore::Copy(std::uint64_t id) {
     for (const auto& entry : entries_) {
         if (entry.meta.id != id) {
@@ -792,14 +731,6 @@ std::vector<ScreenshotCopyResult> ScreenshotStore::TakeCopyResults() {
     return results;
 }
 
-void ScreenshotStore::ReleasePreviews() {
-    active_preview_id_ = 0;
-    for (auto& entry : entries_) {
-        entry.preview.reset();
-        entry.preview_loaded = false;
-    }
-}
-
 bool ScreenshotStore::Remove(std::uint64_t id) {
     const auto found = std::find_if(entries_.begin(), entries_.end(),
                                     [id](const ScreenshotEntry& entry) {
@@ -811,7 +742,6 @@ bool ScreenshotStore::Remove(std::uint64_t id) {
     std::vector<std::wstring> removed;
     removed.push_back(root_ + L"\\" + found->meta.file_name);
     requested_thumbs_.erase(id);
-    requested_previews_.erase(id);
     entries_.erase(found);
     DeleteFilesAsync(std::move(removed));
     SaveIndexAsync();
@@ -833,7 +763,6 @@ void ScreenshotStore::Clear() {
         removed.push_back(root_ + L"\\" + entry.meta.file_name);
     }
     requested_thumbs_.clear();
-    requested_previews_.clear();
     entries_.clear();
     DeleteFilesAsync(std::move(removed));
     SaveIndexAsync();
@@ -848,7 +777,6 @@ void ScreenshotStore::Prune() {
         ScreenshotEntry& entry = entries_.back();
         removed.push_back(root_ + L"\\" + entry.meta.file_name);
         requested_thumbs_.erase(entry.meta.id);
-        requested_previews_.erase(entry.meta.id);
         entries_.pop_back();
     }
     DeleteFilesAsync(std::move(removed));

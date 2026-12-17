@@ -56,7 +56,7 @@ void DockWindow::DrawGlass(Painter& painter, float width_dip, float height_dip) 
     const RectF content{metric::kWindowPad, metric::kWindowPad,
                         std::max(metric::kWindowPad, width_dip - metric::kWindowPad),
                         std::max(metric::kWindowPad, height_dip - metric::kWindowPad)};
-    // 与任务栏、灵动岛共用的透明玻璃：不铺底色，只保留发丝边与顶部受光面，
+    // 与任务栏、灵动岛共用的透明玻璃：不铺底色，只保留发丝边，
     // 桌面内容直接透出，整个任务栏不携带任何颜色或灰纱。
     painter.FillRounded(content, metric::kDockRadius, palette_.glass);
     if (palette_.grain_alpha > 0.0f) {
@@ -67,9 +67,6 @@ void DockWindow::DrawGlass(Painter& painter, float width_dip, float height_dip) 
     painter.DrawRoundedHairline(
         content, metric::kDockRadius,
         drop_highlight ? ScaleAlpha(palette_.text_primary, 0.34f) : palette_.glass_border);
-    painter.DrawLine(content.left + metric::kDockRadius, content.top + 0.5f,
-                     content.right - metric::kDockRadius, content.top + 0.5f,
-                     palette_.glass_top_hairline, 1.0f);
     if (palette_.inner_shade.a > 0.0f) {
         painter.DrawLine(content.left + metric::kDockRadius, content.bottom - 0.5f,
                          content.right - metric::kDockRadius, content.bottom - 0.5f,

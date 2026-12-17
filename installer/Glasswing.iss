@@ -53,6 +53,8 @@ Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; F
 [Code]
 var
   WasRunning: Boolean;
+  DeleteUserData: Boolean;
+  RunValueOwned: Boolean;
   InstallTypePage: TInputOptionWizardPage;
 
 procedure InitializeWizard();
@@ -92,6 +94,12 @@ begin
   Result := 'Software\Microsoft\Windows\CurrentVersion\Run';
 end;
 
+function StartupApprovedKeyPath(): String;
+begin
+  // 任务管理器的「启动」页把启用与禁用记录单独保存在这里
+  Result := 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+end;
+
 function AppExePath(): String;
 begin
   Result := ExpandConstant('{app}\{#AppExeName}');
@@ -102,12 +110,23 @@ begin
   Result := FindWindowByClassName('GlasswingHost') <> 0;
 end;
 
-procedure QuitRunningInstance();
+// 退出请求协议：0 没有同路径实例，1 已完整退出，2 超时仍有实例。
+// 应用只关闭与自身可执行文件同路径的常驻实例，因此返回码可以准确
+// 反映本安装是否已退出，不会被其他副本干扰。
+function QuitRunningInstance(): Integer;
 var
   ResultCode: Integer;
 begin
-  if FileExists(AppExePath()) then
-    Exec(AppExePath(), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := 0;
+  if not FileExists(AppExePath()) then
+    Exit;
+  if not Exec(AppExePath(), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if IsAppRunning() then
+      Result := 2;
+    Exit;
+  end;
+  Result := ResultCode;
 end;
 
 procedure WaitForInstanceExit();
@@ -150,29 +169,66 @@ begin
   end;
 end;
 
+function InitializeUninstall: Boolean;
+var
+  Code: Integer;
+begin
+  Result := True;
+  DeleteUserData := False;
+  // 卸载器开始工作前先请常驻实例完整退出；关不掉就直接中止，
+  // 避免带着被占用的可执行文件进入删除阶段，留下删不干净的安装
+  Code := QuitRunningInstance();
+  if Code = 2 then
+  begin
+    if not UninstallSilent then
+      MsgBox('Glasswing 正在运行且未能自动退出，卸载已中止。' + #13#10 + #13#10 +
+             '请手动退出 Glasswing 后重新运行卸载程序。', mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  // 进程退出后文件句柄释放有极短延迟，留出余量再进入删除阶段
+  if Code = 1 then
+    Sleep(300);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   RunValue: String;
-  ResultCode: Integer;
+  DataDir: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    if FileExists(AppExePath()) then
-      Exec(AppExePath(), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    WaitForInstanceExit();
+    // 自启项归属在删除开始前判定：安装器登记的条目会先被卸载流程移除，
+    // 这里保留判断结果供后续一并清理任务管理器里的启用记录
+    RunValueOwned := RegQueryStringValue(HKCU, RunKeyPath(), 'Glasswing', RunValue) and
+                     (CompareText(Trim(RemoveQuotes(RunValue)), AppExePath()) = 0);
+
+    // 删除前先确认本地数据去留：交互式卸载询问，静默卸载保留数据
+    if not UninstallSilent then
+      DeleteUserData :=
+        MsgBox('是否同时删除本地数据（截图、剪贴板历史、暂存列表与设置）？' + #13#10 + #13#10 +
+               '选择「否」将保留这些数据，重新安装后可继续使用。',
+               mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
   end
   else if CurUninstallStep = usPostUninstall then
   begin
     // 只清理指向本安装目录的自启项，避免误删其他副本留下的设置
-    if RegQueryStringValue(HKCU, RunKeyPath(), 'Glasswing', RunValue) and
-       (CompareText(RemoveQuotes(RunValue), AppExePath()) = 0) then
-      RegDeleteValue(HKCU, RunKeyPath(), 'Glasswing');
-
-    if not UninstallSilent then
+    if RunValueOwned or
+       (RegQueryStringValue(HKCU, RunKeyPath(), 'Glasswing', RunValue) and
+        (CompareText(Trim(RemoveQuotes(RunValue)), AppExePath()) = 0)) then
     begin
-      if MsgBox('是否同时删除本地数据（截图、剪贴板历史、暂存文件与设置）？',
-                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-        DelTree(ExpandConstant('{localappdata}\Glasswing'), True, True, True);
+      RegDeleteValue(HKCU, RunKeyPath(), 'Glasswing');
+      RegDeleteValue(HKCU, StartupApprovedKeyPath(), 'Glasswing');
+    end;
+
+    // 程序文件全部移除后再删数据：中途失败时用户数据不会受损
+    if DeleteUserData then
+    begin
+      DataDir := ExpandConstant('{localappdata}\Glasswing');
+      DelTree(DataDir, True, True, True);
+      if DirExists(DataDir) and not UninstallSilent then
+        MsgBox('部分本地数据未能删除，可在卸载完成后手动删除：' + #13#10 + DataDir,
+               mbInformation, MB_OK);
     end;
   end;
 end;
