@@ -28,11 +28,16 @@ class ShellEnvironmentCache;
 // 灵动岛与宿主之间的文件暂存动作：存储与持久化由应用层统一处理。
 struct IslandActions {
     std::function<void(const std::vector<std::wstring>&)> add_files;
-    std::function<void(const std::wstring&)> remove_file;
+    // 返回是否真的移除了条目：拖出成功后的提示必须与真实结果一致
+    std::function<bool(const std::wstring&)> remove_file;
+    // 拖出移动的异步收尾：原数据确认与外壳删除在工作线程执行，
+    // 完成后经 NotifyMoveFinalized 回投结果，界面线程全程不阻塞
+    std::function<void(const std::wstring&, bool)> finalize_move;
     std::function<void()> clear_files;
     std::function<void(const std::wstring&)> open_path;
     std::function<void(const std::wstring&)> reveal_path;
-    std::function<void(const std::wstring&)> ensure_file_icon;
+    // 图标尺寸由窗口按当前 DPI 决定，应用层按尺寸取图并缓存
+    std::function<void(const std::wstring&, int)> ensure_file_icon;
 };
 
 // 灵动岛：胶囊、速览、面板三态形变。
@@ -72,6 +77,8 @@ public:
     void OnStagingChanged();
     void OnImagesReady();
     void OnFileStatusChanged();
+    // 拖出移动收尾回投：应用层按确认结果决定条目去留，这里只做结果反馈与列表收敛
+    void NotifyMoveFinalized(bool moved);
     // 闲置看护：由应用层每秒驱动一次，纯时间判定，不依赖任何交互事件的配对
     void TickIdleWatch();
 
@@ -87,7 +94,6 @@ protected:
     void Draw(Painter& painter, float width_dip, float height_dip) override;
     void OnLeftButtonDown(POINT point) override;
     bool OnLeftButtonUp(POINT point) override;
-    void OnLeftButtonDoubleClick(POINT point) override;
     void OnRightClick(POINT point) override;
     void OnMouseMove(POINT point) override;
     void OnMouseLeave() override;
@@ -147,9 +153,12 @@ private:
     // 巡检在悬停期间常驻，避免每次鼠标移动都重置系统计时器
     void StartHoverAudit();
     void StopHoverAudit();
-    void BeginPress(const IslandHit& hit, float y);
+    void BeginPress(const IslandHit& hit, float x, float y);
     void ActivateHit(const IslandHit& hit);
     void CancelPress();
+    // 暂存格拖出：返回 true 表示手势已被消费（已进入拖拽或已给出失效提示），
+    // 返回 false 时调用方回落到滚动判定（触摸端不支持 OLE 拖出）
+    bool TryBeginDragOut();
     void ClearInteraction();
     void HandleTab(IslandTab tab);
     void HandleClipboardClick(std::uint64_t id);
@@ -158,9 +167,11 @@ private:
     void RemoveScreenshotEntry(std::uint64_t id);
     // 列表页条目数：滚动边界与命中都以该入口为准
     int ItemCountFor(IslandTab tab) const;
-    // 卡片右键面板：复制、查看、打开、定位与删除都收敛到同一处
+    // 卡片与格子右键面板：复制、定位与删除等操作都收敛到同一处
     bool OpenContextMenu(POINT client);
-    void ApplyMenuCommand(int command, IslandTab tab, std::uint64_t entry_id);
+    // 暂存格没有数字 id，菜单回调按路径分发
+    void ApplyMenuCommand(int command, IslandTab tab, std::uint64_t entry_id,
+                          const std::wstring& path);
     bool ContextMenuOpen() const;
     void CloseContextMenu();
     void ClearList(IslandTab tab);
@@ -168,11 +179,19 @@ private:
     void UpdateScrollDrag(float y);
     void EndScrollDrag();
     float MaxScrollFor(IslandTab tab) const;
+    // 网格页的滚动行步长：大于 0 表示按整行步进并在停手时吸附；
+    // 列表页返回 0，保持原有的固定像素步长
+    float GridScrollStep(IslandTab tab) const;
+    // 图标请求像素：48dip 在缩放显示器上需要更高的源分辨率才不会发虚
+    int FileIconPixelSize() const;
     float* ScrollValue(IslandTab tab);
     float* ScrollTarget(IslandTab tab);
     void ClampScrolls();
     void CancelSeek();
     void ShowToast(std::wstring text, bool success);
+    // 拖出模态闸门的统一收口：OLE 拖拽循环重入期间禁止重入渲染，
+    // 数据变更照常落地，绘制统一由拖拽收尾的 Refresh 一次性补齐
+    void RefreshUnlessDragOut();
     // 反馈只有一个定时器：统一按最近到期的截止时间布防
     void ArmFeedbackTimer();
     void ClearToast();
@@ -205,7 +224,8 @@ private:
                        const D2D1_COLOR_F& color, float scale);
     void DrawSkipGlyph(Painter& painter, const RectF& rect, bool forward,
                        const D2D1_COLOR_F& color);
-    void DrawFileRowIcon(Painter& painter, const std::wstring& path, const RectF& rect);
+    void DrawFileIcon(Painter& painter, const std::wstring& path, const RectF& rect,
+                      float opacity);
     void DrawEmptyMedia(Painter& painter, const IslandLayout& layout);
 
     static constexpr UINT kHoverEnterTimer = 0x4951;
@@ -257,6 +277,7 @@ private:
 
     HoverFade hover_;
     int hover_id_{-1};
+    // 悬停条目索引：列表页为行号，暂存网格页为格子索引，与命中结果同源
     int hover_row_{-1};
     std::wstring selected_file_;
     bool cursor_inside_{false};
@@ -308,11 +329,25 @@ private:
     IslandHit pressed_hit_{};
     bool pressed_{false};
     bool press_inside_{false};
+    float press_x_{0.0f};
     float press_y_{0.0f};
     float press_scroll_{0.0f};
+    // 暂存格按下时的路径快照：拖出只依赖快照，不依赖可能变化的格子索引
+    std::wstring pressed_file_;
     bool dragging_scroll_{false};
     float drag_last_y_{0.0f};
     double drag_last_ms_{0.0};
+    // 拖出会话状态：active 只在 DoDragDrop 执行期间为真，同时用于
+    // 自身拖放目标拦截与外部点击关闭抑制；blocked 表示本次手势已否决拖出
+    bool drag_out_active_{false};
+    bool drag_out_blocked_{false};
+    // 拖出模态循环内到达的场景光/主题令牌变更：只记录待应用，拖出收尾后一次结算
+    bool theme_apply_deferred_{false};
+    // 出界起点：每次指针从窗口内移到窗口外都重新记录，
+    // 滚动中转出的"继续外移"距离按本次出界起算
+    bool outside_seen_{false};
+    float outside_origin_x_{0.0f};
+    float outside_origin_y_{0.0f};
 
     bool seeking_{false};
     double seek_fraction_{0.0};
@@ -349,6 +384,7 @@ private:
     bool drop_active_{false};
     bool drop_acceptable_{false};
     std::vector<std::wstring> drop_paths_;
+    // 已发起请求的图标键（含尺寸）：DPI 变化后旧键不影响新尺寸的提取
     std::vector<std::wstring> requested_icons_;
     IslandDropTarget* drop_target_{nullptr};
     bool drop_registered_{false};

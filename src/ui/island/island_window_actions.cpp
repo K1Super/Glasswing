@@ -54,7 +54,7 @@ void IslandWindow::OnCopyCompleted() {
         }
     }
     ArmFeedbackTimer();
-    Refresh();
+    RefreshUnlessDragOut();
 }
 void IslandWindow::HandleScreenshotCopy(std::uint64_t id) {
     if (id == 0) {
@@ -132,9 +132,6 @@ void IslandWindow::ActivateHit(const IslandHit& hit) {
         }
         case IslandHit::Kind::Progress:
             return;
-        case IslandHit::Kind::Clear:
-            ClearList(tab_);
-            return;
         case IslandHit::Kind::ClipboardRow: {
             const auto& entries = clipboard_.entries();
             if (hit.index >= 0 && hit.index < static_cast<int>(entries.size())) {
@@ -163,33 +160,12 @@ void IslandWindow::ActivateHit(const IslandHit& hit) {
             }
             return;
         }
-        case IslandHit::Kind::FileRow: {
+        case IslandHit::Kind::FileCell: {
+            // 网格语义：单击只负责选中；定位与移除统一收进右键菜单
             const auto& files = staging_.items();
             if (hit.index >= 0 && hit.index < static_cast<int>(files.size())) {
                 selected_file_ = files[static_cast<size_t>(hit.index)];
                 Refresh();
-            }
-            return;
-        }
-        case IslandHit::Kind::FileShow: {
-            const auto& files = staging_.items();
-            if (hit.index >= 0 && hit.index < static_cast<int>(files.size()) &&
-                actions_.reveal_path) {
-                actions_.reveal_path(files[static_cast<size_t>(hit.index)]);
-            }
-            return;
-        }
-        case IslandHit::Kind::FileRemove: {
-            const auto& files = staging_.items();
-            if (hit.index >= 0 && hit.index < static_cast<int>(files.size())) {
-                const std::wstring path = files[static_cast<size_t>(hit.index)];
-                if (selected_file_ == path) {
-                    selected_file_.clear();
-                }
-                CancelPress();
-                if (actions_.remove_file) {
-                    actions_.remove_file(path);
-                }
             }
             return;
         }

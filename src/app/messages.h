@@ -28,6 +28,8 @@ inline constexpr UINT kSceneSampleReady = WM_APP + 217;
 inline constexpr UINT kPointerPress = WM_APP + 218;
 // 全局按压观察安装结果：wparam 为 1 表示已安装、0 表示安装失败
 inline constexpr UINT kPointerReady = WM_APP + 219;
+// 拖出移动收尾完成：工作线程确认原数据状态后回投，界面线程移除条目并反馈
+inline constexpr UINT kStagingMoveDone = WM_APP + 220;
 
 inline constexpr wchar_t kSingleInstanceMessage[] = L"Glasswing.SingleInstance.OpenIsland";
 

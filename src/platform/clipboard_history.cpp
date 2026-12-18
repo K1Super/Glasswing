@@ -3,6 +3,7 @@
 #include "app/messages.h"
 #include "platform/async_job.h"
 #include "platform/clipboard_marker.h"
+#include "platform/drop_files.h"
 #include "platform/image_decode.h"
 #include "platform/log.h"
 #include "platform/store_format.h"
@@ -251,28 +252,6 @@ void BackupUnreadableIndex(const std::wstring& path) {
     } else {
         Log::Warn("剪贴板索引无法解析且备份失败: " + WideToUtf8(path));
     }
-}
-
-bool BuildDropFilesBuffer(const std::vector<std::wstring>& files,
-                          std::vector<std::uint8_t>* out) {
-    if (out == nullptr) {
-        return false;
-    }
-    size_t characters = 1;
-    for (const auto& file : files) {
-        characters += file.size() + 1;
-    }
-    const size_t header = sizeof(DROPFILES);
-    out->assign(header + characters * sizeof(wchar_t), 0);
-    auto* drop = reinterpret_cast<DROPFILES*>(out->data());
-    drop->pFiles = static_cast<DWORD>(header);
-    drop->fWide = TRUE;
-    wchar_t* target = reinterpret_cast<wchar_t*>(out->data() + header);
-    for (const auto& file : files) {
-        std::memcpy(target, file.c_str(), (file.size() + 1) * sizeof(wchar_t));
-        target += file.size() + 1;
-    }
-    return true;
 }
 
 struct ClipboardBlock {

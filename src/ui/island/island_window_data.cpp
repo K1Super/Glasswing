@@ -11,21 +11,30 @@
 
 namespace gw {
 
+void IslandWindow::RefreshUnlessDragOut() {
+    if (!drag_out_active_) {
+        Refresh();
+    }
+}
+
 void IslandWindow::RequestFileIcons() {
+    // 请求尺寸随显示器 DPI 变化：去重键必须包含尺寸，
+    // 否则 DPI 切换后同一路径会被误判为"已请求"而长期缺图
+    const int size = FileIconPixelSize();
     for (const auto& path : staging_.items()) {
         // 状态探测与图标提取都走后台线程，绘制只读缓存
         file_status_.Query(path);
-        const std::wstring key = IconKey(path, L"", 48);
+        const std::wstring key = IconKey(path, L"", size);
         if (icons_.Peek(key)) {
             continue;
         }
-        if (std::find(requested_icons_.begin(), requested_icons_.end(), path) !=
+        if (std::find(requested_icons_.begin(), requested_icons_.end(), key) !=
             requested_icons_.end()) {
             continue;
         }
-        requested_icons_.push_back(path);
+        requested_icons_.push_back(key);
         if (actions_.ensure_file_icon) {
-            actions_.ensure_file_icon(path);
+            actions_.ensure_file_icon(path, size);
         }
     }
 }
@@ -74,8 +83,10 @@ void IslandWindow::OnMediaChanged() {
         SetTimer(hwnd(), kHoverLeaveTimer, island_timing::kPeekLeaveMs, nullptr);
     }
     // 播放态会改变徽记目标形态，必须推进帧循环才能看到振翅过渡
-    StartFrames();
-    Refresh();
+    if (!drag_out_active_) {
+        StartFrames();
+    }
+    RefreshUnlessDragOut();
 }
 
 void IslandWindow::OnClipboardChanged() {
@@ -100,7 +111,7 @@ void IslandWindow::OnClipboardChanged() {
         hover_id_ = -1;
         hover_.Set(-1);
     }
-    Refresh();
+    RefreshUnlessDragOut();
 }
 
 void IslandWindow::OnScreenshotsChanged() {
@@ -138,7 +149,7 @@ void IslandWindow::OnScreenshotsChanged() {
         hover_.Set(-1);
     }
     ArmFeedbackTimer();
-    Refresh();
+    RefreshUnlessDragOut();
 }
 
 void IslandWindow::OnStagingChanged() {
@@ -151,8 +162,9 @@ void IslandWindow::OnStagingChanged() {
             staging_.items().end()) {
         selected_file_.clear();
     }
-    if (tab_ == IslandTab::Files &&
-        hover_row_ >= static_cast<int>(staging_.items().size())) {
+    // 暂存集合发生任何变化都会重排索引：悬停高亮必须重新建立，
+    // 否则会继续挂在同索引的另一个文件上
+    if (tab_ == IslandTab::Files) {
         hover_row_ = -1;
         hover_id_ = -1;
         hover_.Set(-1);
@@ -160,7 +172,7 @@ void IslandWindow::OnStagingChanged() {
     if (state_ == IslandState::Expanded && tab_ == IslandTab::Files) {
         RequestFileIcons();
     }
-    Refresh();
+    RefreshUnlessDragOut();
 }
 
 void IslandWindow::OnImagesReady() {
@@ -169,13 +181,13 @@ void IslandWindow::OnImagesReady() {
     if (state_ == IslandState::Expanded && tab_ == IslandTab::Files) {
         RequestFileIcons();
     }
-    Refresh();
+    RefreshUnlessDragOut();
 }
 
 void IslandWindow::OnFileStatusChanged() {
     // 每次探测完成都只做一次重绘；隐藏时不产生任何渲染开销
     if (visible_) {
-        Refresh();
+        RefreshUnlessDragOut();
     }
 }
 
@@ -197,6 +209,12 @@ void IslandWindow::SetSceneSample(const SceneSample& capsule_scene,
 }
 
 void IslandWindow::ApplyRoleTokens(bool animate) {
+    if (drag_out_active_) {
+        // 拖出模态循环内禁止重入绘制：令牌变更留到拖出收尾后统一应用
+        theme_apply_deferred_ = true;
+        return;
+    }
+    theme_apply_deferred_ = false;
     const bool panel = state_ == IslandState::Expanded;
     const SurfaceRole role = panel ? SurfaceRole::IslandPanel : SurfaceRole::IslandCapsule;
     const SceneSample& sample = panel ? panel_scene_ : capsule_scene_;

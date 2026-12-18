@@ -1,4 +1,4 @@
-// 灵动岛列表绘制职责：剪贴板与暂存页的行、空态、拖放提示与清空入口。
+// 灵动岛列表绘制职责：剪贴板、截图与暂存页的列表/网格、空态与拖放提示。
 #include "ui/island/island_window.h"
 
 #include "platform/file_status.h"
@@ -12,23 +12,6 @@ namespace gw {
 namespace {
 
 using namespace island_draw;
-
-void DrawClearButton(Painter& painter,
-                     const RectF& rect,
-                     float hover_alpha,
-                     bool pressed,
-                     const IslandPalette& island) {
-    if (rect.width() <= 0.0f) {
-        return;
-    }
-    if (pressed) {
-        painter.FillRounded(rect, 6.0f, island.fill_strong);
-    } else if (hover_alpha > 0.01f) {
-        painter.FillRounded(rect, 6.0f, ScaleAlpha(island.fill, hover_alpha));
-    }
-    painter.DrawText(L"清空", TextStyle::Caption, island.danger, rect,
-                     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-}
 
 // 位图按比例适配到目标框：截图画幅差异极大，直接拉伸会破坏内容比例
 RectF FitImageRect(const ImageRef& image, const RectF& box) {
@@ -119,7 +102,7 @@ void IslandWindow::DrawClipboard(Painter& painter, const IslandLayout& layout) {
 
     painter.PushRoundedClip(layout.list, 10.0f);
     const float scroll = scroll_[static_cast<int>(IslandTab::Clipboard)];
-    const float step = layout.row_height + 4.0f;
+    const float step = layout.row_height + layout.row_gap;
     const int first = std::max(0, static_cast<int>(scroll / step) - 1);
     const int last = std::min(static_cast<int>(entries.size()),
                               first + layout.visible_rows + 2);
@@ -190,35 +173,44 @@ void IslandWindow::DrawClipboard(Painter& painter, const IslandLayout& layout) {
     painter.PopRoundedClip();
 }
 
-void IslandWindow::DrawFileRowIcon(Painter& painter,
-                                   const std::wstring& path,
-                                   const RectF& rect) {
-    const ImageRef icon = icons_.Peek(IconKey(path, L"", 48));
+void IslandWindow::DrawFileIcon(Painter& painter,
+                                const std::wstring& path,
+                                const RectF& rect,
+                                float opacity) {
+    const ImageRef icon = icons_.Peek(IconKey(path, L"", FileIconPixelSize()));
     if (icon) {
-        painter.DrawImage(icon, rect, 1.0f, 0.0f);
+        painter.DrawImage(icon, rect, opacity, 0.0f);
         return;
     }
-    // 绘制只读后台缓存：文件系统查询绝不在界面线程执行
+    // 绘制只读后台缓存：文件系统查询绝不在界面线程执行。
+    // 占位图形按框尺寸等比缩放，缩放显示器与大图标格子里都不会变成小图形
     const bool folder = file_status_.Peek(path) == FileStatusCache::State::Folder;
-    const D2D1_COLOR_F color = WithAlpha(island_.text_tertiary, 0.9f);
+    const D2D1_COLOR_F color = WithAlpha(island_.text_tertiary, 0.9f * opacity);
+    const float scale = std::min(rect.width(), rect.height()) / 26.0f;
+    const float cx = (rect.left + rect.right) * 0.5f;
+    const float cy = (rect.top + rect.bottom) * 0.5f;
     if (folder) {
-        const float cx = (rect.left + rect.right) * 0.5f;
-        const float cy = (rect.top + rect.bottom) * 0.5f;
-        painter.FillRounded({cx - 9.0f, cy - 8.0f, cx - 1.0f, cy - 3.0f}, 1.0f, color);
-        painter.FillRounded({cx - 9.0f, cy - 5.0f, cx + 9.0f, cy + 8.0f}, 2.0f, color);
+        painter.FillRounded({cx - 9.0f * scale, cy - 8.0f * scale, cx - 1.0f * scale,
+                             cy - 3.0f * scale}, 1.0f * scale, color);
+        painter.FillRounded({cx - 9.0f * scale, cy - 5.0f * scale, cx + 9.0f * scale,
+                             cy + 8.0f * scale}, 2.0f * scale, color);
         return;
     }
-    const RectF page{rect.left + 7.0f, rect.top + 4.0f, rect.right - 7.0f, rect.bottom - 4.0f};
-    painter.DrawRoundedHairline(page, 2.0f, color, 1.0f);
-    painter.DrawLine(page.left + 4.0f, page.top + 8.0f, page.right - 4.0f, page.top + 8.0f,
-                     color, 1.0f);
-    painter.DrawLine(page.left + 4.0f, page.top + 12.0f, page.right - 6.0f, page.top + 12.0f,
-                     color, 1.0f);
+    const RectF page{rect.left + 7.0f * scale, rect.top + 4.0f * scale,
+                     rect.right - 7.0f * scale, rect.bottom - 4.0f * scale};
+    painter.DrawRoundedHairline(page, 2.0f * scale, color, std::max(1.0f, scale));
+    painter.DrawLine(page.left + 4.0f * scale, page.top + 8.0f * scale,
+                     page.right - 4.0f * scale, page.top + 8.0f * scale, color,
+                     std::max(1.0f, scale));
+    painter.DrawLine(page.left + 4.0f * scale, page.top + 12.0f * scale,
+                     page.right - 6.0f * scale, page.top + 12.0f * scale, color,
+                     std::max(1.0f, scale));
 }
 
 void IslandWindow::DrawFiles(Painter& painter, const IslandLayout& layout) {
     const auto& files = staging_.items();
-    const RectF header{layout.list.left, layout.list.top - 26.0f, layout.list.right,
+    // 与「最近复制」同款行头：只有标题；网格左内边与标题对齐
+    const RectF header{layout.list.left + 4.0f, layout.list.top - 26.0f, layout.list.right,
                        layout.list.top - 4.0f};
     if (drop_active_ && drop_acceptable_) {
         painter.DrawText(
@@ -228,129 +220,82 @@ void IslandWindow::DrawFiles(Painter& painter, const IslandLayout& layout) {
     } else {
         painter.DrawText(L"暂存文件", TextStyle::Caption, island_.text_tertiary, header,
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        if (!files.empty()) {
-            painter.DrawText(std::to_wstring(files.size()) + L" 个", TextStyle::Micro,
-                             island_.text_tertiary,
-                             {layout.list.left + 54.0f, header.top, layout.list.left + 120.0f,
-                              header.bottom},
-                             DWRITE_TEXT_ALIGNMENT_LEADING,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            DrawClearButton(painter, layout.clear_button, hover_.Alpha(21),
-                            IsPressed(IslandHit{IslandHit::Kind::Clear, -1, true}), island_);
-        }
     }
 
-    if (files.empty() || layout.drop_zone.width() > 0.0f) {
-        const bool empty = files.empty();
-        RectF zone = empty ? layout.drop_zone : layout.list;
-        if (empty) {
-            painter.FillRounded(zone, 14.0f,
-                                drop_active_ && drop_acceptable_
-                                    ? WithAlpha(island_.text_primary, 0.07f)
-                                    : WithAlpha(island_.text_primary, 0.035f));
-            painter.DrawRoundedHairline(zone, 14.0f,
-                                        drop_active_ && drop_acceptable_
-                                            ? WithAlpha(island_.text_primary, 0.30f)
-                                            : WithAlpha(island_.text_primary, 0.10f));
-            const float cx = (zone.left + zone.right) * 0.5f;
-            const float cy = (zone.top + zone.bottom) * 0.5f;
-            painter.DrawLine(cx, cy - 38.0f, cx, cy - 18.0f,
-                             WithAlpha(island_.text_secondary, 0.85f), 1.5f);
-            painter.DrawLine(cx - 6.0f, cy - 24.0f, cx, cy - 18.0f,
-                             WithAlpha(island_.text_secondary, 0.85f), 1.5f);
-            painter.DrawLine(cx + 6.0f, cy - 24.0f, cx, cy - 18.0f,
-                             WithAlpha(island_.text_secondary, 0.85f), 1.5f);
-            painter.DrawLine(cx - 12.0f, cy - 14.0f, cx + 12.0f, cy - 14.0f,
-                             WithAlpha(island_.text_secondary, 0.85f), 1.5f);
-            painter.DrawText(L"拖入文件暂存", TextStyle::BodyStrong, island_.text_primary,
-                             {zone.left, cy - 2.0f, zone.right, cy + 22.0f},
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            painter.DrawText(L"仅记录路径，不复制文件", TextStyle::Micro, island_.text_tertiary,
-                             {zone.left, cy + 22.0f, zone.right, cy + 40.0f},
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            return;
-        }
-    }
-
-    if (drop_active_ && drop_acceptable_) {
-        painter.FillRounded(layout.list, 10.0f, WithAlpha(island_.text_primary, 0.04f));
-        painter.DrawRoundedHairline(layout.list, 10.0f,
-                                    WithAlpha(island_.text_primary, 0.28f));
+    if (files.empty()) {
+        // 空态与剪贴板/截图一致：纯笔画加两行字，不铺底色与描边
+        const RectF zone = layout.drop_zone;
+        const bool dropping = drop_active_ && drop_acceptable_;
+        const float cx = (zone.left + zone.right) * 0.5f;
+        const float cy = (zone.top + zone.bottom) * 0.5f;
+        const D2D1_COLOR_F glyph =
+            WithAlpha(island_.text_secondary, dropping ? 1.0f : 0.85f);
+        painter.DrawLine(cx, cy - 38.0f, cx, cy - 18.0f, glyph, 1.2f);
+        painter.DrawLine(cx - 6.0f, cy - 24.0f, cx, cy - 18.0f, glyph, 1.2f);
+        painter.DrawLine(cx + 6.0f, cy - 24.0f, cx, cy - 18.0f, glyph, 1.2f);
+        painter.DrawLine(cx - 12.0f, cy - 14.0f, cx + 12.0f, cy - 14.0f, glyph, 1.2f);
+        painter.DrawText(L"拖入文件暂存", TextStyle::Body, island_.text_secondary,
+                         {zone.left, cy - 2.0f, zone.right, cy + 22.0f},
+                         DWRITE_TEXT_ALIGNMENT_CENTER,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        painter.DrawText(L"仅记录路径，不复制文件", TextStyle::Micro, island_.text_tertiary,
+                         {zone.left, cy + 22.0f, zone.right, cy + 40.0f},
+                         DWRITE_TEXT_ALIGNMENT_CENTER,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        return;
     }
 
     painter.PushRoundedClip(layout.list, 10.0f);
     const float scroll = scroll_[static_cast<int>(IslandTab::Files)];
-    const float step = layout.row_height + 4.0f;
-    const int first = std::max(0, static_cast<int>(scroll / step) - 1);
-    const int last = std::min(static_cast<int>(files.size()),
-                              first + layout.visible_rows + 2);
-    for (int index = first; index < last; ++index) {
-        const std::wstring& path = files[static_cast<size_t>(index)];
-        const RectF row = ListRowRect(layout, index, scroll);
-        if (row.bottom < layout.list.top || row.top > layout.list.bottom) {
-            continue;
-        }
-        const bool hovered = hover_row_ == index;
-        const bool row_pressed = IsPressed(IslandHit{IslandHit::Kind::FileRow, index, true});
-        const float hover_alpha = hover_.Alpha(200 + index);
-        const bool selected = selected_file_ == path;
-        if (row_pressed) {
-            painter.FillRounded(row, 8.0f, island_.fill_strong);
-        } else if (selected) {
-            painter.FillRounded(row, 8.0f, ScaleAlpha(island_.fill, 0.8f));
-        } else if (hovered) {
-            painter.FillRounded(row, 8.0f, ScaleAlpha(island_.fill, 0.65f));
-        } else if (hover_alpha > 0.01f) {
-            painter.FillRounded(row, 8.0f, ScaleAlpha(island_.fill, hover_alpha));
-        }
-
-        const RectF icon_rect{row.left + 10.0f, row.top + 13.0f, row.left + 36.0f,
-                              row.bottom - 13.0f};
-        DrawFileRowIcon(painter, path, icon_rect);
-
-        const FileStatusCache::State state = file_status_.Peek(path);
-        const bool missing = state == FileStatusCache::State::Missing;
-        const bool folder = state == FileStatusCache::State::Folder;
-        const bool actions_visible = hovered;
-        const float name_right = row.right - (actions_visible ? 104.0f : 12.0f);
-        painter.DrawText(FileDisplayName(path), TextStyle::Body,
-                         missing ? island_.text_secondary : island_.text_primary,
-                         {row.left + 46.0f, row.top + 8.0f, name_right, row.top + 32.0f},
-                         DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                         true);
-        painter.DrawText(missing ? L"文件已移动或删除" : (folder ? L"文件夹" : L"文件"),
-                         TextStyle::Micro,
-                         missing ? island_.danger : island_.text_tertiary,
-                         {row.left + 46.0f, row.top + 30.0f, name_right, row.bottom - 6.0f},
-                         DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-
-        if (actions_visible) {
-            const RectF show = FileShowRect(row);
-            const RectF remove = FileRemoveRect(row);
-            const bool show_pressed =
-                IsPressed(IslandHit{IslandHit::Kind::FileShow, index, true});
-            const bool remove_pressed =
-                IsPressed(IslandHit{IslandHit::Kind::FileRemove, index, true});
-            if (show_pressed) {
-                painter.FillRounded(show, 6.0f, island_.fill_strong);
-            } else if (hover_.Alpha(300 + index) > 0.01f) {
-                painter.FillRounded(show, 6.0f,
-                                    ScaleAlpha(island_.fill, hover_.Alpha(300 + index)));
+    const float step = layout.row_height + layout.row_gap;
+    const int rows = GridRowCount(static_cast<int>(files.size()), layout.columns);
+    const int first_row = std::max(0, static_cast<int>(scroll / step) - 1);
+    const int last_row = std::min(rows, first_row + layout.visible_rows + 2);
+    for (int row = first_row; row < last_row; ++row) {
+        for (int column = 0; column < layout.columns; ++column) {
+            const int index = row * layout.columns + column;
+            if (index >= static_cast<int>(files.size())) {
+                break;
             }
-            if (remove_pressed) {
-                painter.FillRounded(remove, 6.0f, island_.fill_strong);
-            } else if (hover_.Alpha(400 + index) > 0.01f) {
-                painter.FillRounded(remove, 6.0f,
-                                    ScaleAlpha(island_.fill, hover_.Alpha(400 + index)));
+            const std::wstring& path = files[static_cast<size_t>(index)];
+            const RectF cell = GridCellRect(layout, index, scroll);
+            if (cell.bottom < layout.list.top || cell.top > layout.list.bottom) {
+                continue;
             }
-            painter.DrawText(L"显示", TextStyle::MicroStrong, island_.text_secondary, show,
+            const bool hovered = hover_row_ == index;
+            const bool cell_pressed = IsPressed(IslandHit{IslandHit::Kind::FileCell, index, true});
+            const bool selected = selected_file_ == path;
+            // 背景块固定包住图标与单行文件名：宽度吃掉格子内边，文件名可读性优先；
+            // 悬停、选中与按下共用同一种颜色，悬停即时生效，不做淡出
+            const RectF block{cell.left + 4.0f, cell.top + 2.0f, cell.right - 4.0f,
+                              cell.top + 76.0f};
+            if (hovered || selected || cell_pressed) {
+                painter.FillRounded(block, 8.0f, island_.fill_strong);
+            }
+
+            const FileStatusCache::State state = file_status_.Peek(path);
+            const bool missing = state == FileStatusCache::State::Missing;
+            const float icon_left = cell.left + (cell.width() - 48.0f) * 0.5f;
+            const RectF icon_rect{icon_left, cell.top + 4.0f, icon_left + 48.0f,
+                                  cell.top + 52.0f};
+            // 按下反馈落在图标明度上：不改背景、不改几何、不引入第二种颜色
+            DrawFileIcon(painter, path, icon_rect,
+                         cell_pressed ? 0.90f : (missing ? 0.30f : 1.0f));
+
+            // 文件名显示完整名称与后缀（去掉目录路径）。
+            // 单行省略 + 轴向裁剪兜底，文字宽由块决定，绝不溢出背景
+            const D2D1_COLOR_F name_color =
+                missing ? island_.danger
+                        : (hovered || selected ? island_.text_primary : island_.text_secondary);
+            // 字重恒定：选中与悬停只改颜色，不改变字体
+            const TextStyle name_style = TextStyle::Caption;
+            const RectF label{block.left + 4.0f, cell.top + 56.0f, block.right - 4.0f,
+                              cell.top + 72.0f};
+            painter.PushAxisClip(label);
+            painter.DrawText(FileDisplayName(path), name_style, name_color, label,
                              DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            painter.DrawText(L"移除", TextStyle::MicroStrong, island_.danger, remove,
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+            painter.PopAxisClip();
         }
     }
     painter.PopRoundedClip();
@@ -380,7 +325,7 @@ void IslandWindow::DrawScreenshots(Painter& painter, const IslandLayout& layout)
 
     painter.PushRoundedClip(layout.list, 10.0f);
     const float scroll = scroll_[static_cast<int>(IslandTab::Screenshots)];
-    const float step = layout.row_height + 4.0f;
+    const float step = layout.row_height + layout.row_gap;
     const int first = std::max(0, static_cast<int>(scroll / step) - 1);
     const int last = std::min(static_cast<int>(entries.size()),
                               first + layout.visible_rows + 2);

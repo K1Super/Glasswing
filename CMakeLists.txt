@@ -38,7 +38,9 @@ set(GW_SOURCES
     src/platform/clipboard_index.cpp
     src/platform/clipboard_history.cpp
     src/platform/clipboard_marker.cpp
+    src/platform/drop_files.cpp
     src/platform/drop_paths.cpp
+    src/platform/drag_source.cpp
     src/platform/file_status.cpp
     src/platform/folder_watch.cpp
     src/platform/icon_cache.cpp
@@ -63,6 +65,7 @@ set(GW_SOURCES
     src/ui/core/composited_window_animation.cpp
     src/ui/core/composited_window_device.cpp
     src/ui/core/contrast.cpp
+    src/ui/core/drag_image.cpp
     src/ui/core/entrance_timeline.cpp
     src/ui/core/frame_clock.cpp
     src/ui/core/geometry.cpp
@@ -80,6 +83,7 @@ set(GW_SOURCES
     src/ui/island/island_window_actions.cpp
     src/ui/island/island_window_click_away.cpp
     src/ui/island/island_window_data.cpp
+    src/ui/island/island_window_drag_out.cpp
     src/ui/island/island_window_draw.cpp
     src/ui/island/island_window_drop.cpp
     src/ui/island/island_window_input.cpp
@@ -131,6 +135,9 @@ add_executable(GlasswingTests
     src/platform/async_job.cpp
     src/platform/backdrop_stats.cpp
     src/platform/clipboard_index.cpp
+    src/platform/drag_source.cpp
+    src/platform/drop_files.cpp
+    src/platform/drop_paths.cpp
     src/platform/icon_cache.cpp
     src/platform/image_decode.cpp
     src/platform/log.cpp

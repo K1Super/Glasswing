@@ -27,7 +27,6 @@ IslandHit IslandWindow::ResolveHit(float x, float y) const {
     input.clipboard_count = static_cast<int>(clipboard_.entries().size());
     input.file_count = static_cast<int>(staging_.items().size());
     input.screenshot_count = static_cast<int>(screenshots_.entries().size());
-    input.hover_row = hover_row_;
     input.scroll = scroll_[static_cast<int>(tab_)];
     const MediaSnapshot* snapshot = MediaNow();
     if (snapshot != nullptr) {
@@ -138,9 +137,6 @@ void IslandWindow::UpdateCursorHover(float x, float y) {
                     next_id = 13;
                 }
                 break;
-            case IslandHit::Kind::Clear:
-                next_id = 20 + static_cast<int>(tab_);
-                break;
             case IslandHit::Kind::ClipboardRow:
                 next_id = 100 + hit.index;
                 next_row = hit.index;
@@ -151,16 +147,8 @@ void IslandWindow::UpdateCursorHover(float x, float y) {
                 next_id = 800 + hit.index;
                 next_row = hit.index;
                 break;
-            case IslandHit::Kind::FileRow:
-                next_id = 200 + hit.index;
-                next_row = hit.index;
-                break;
-            case IslandHit::Kind::FileShow:
-                next_id = 300 + hit.index;
-                next_row = hit.index;
-                break;
-            case IslandHit::Kind::FileRemove:
-                next_id = 400 + hit.index;
+            // 暂存格子：悬停即时生效、无淡入淡出，只同步悬停索引
+            case IslandHit::Kind::FileCell:
                 next_row = hit.index;
                 break;
             default:
@@ -221,12 +209,22 @@ void IslandWindow::ArmPeekLeaveIfPointerOutside() {
     SetTimer(hwnd(), kHoverLeaveTimer, island_timing::kPeekLeaveMs, nullptr);
 }
 
-void IslandWindow::BeginPress(const IslandHit& hit, float y) {
+void IslandWindow::BeginPress(const IslandHit& hit, float x, float y) {
     pressed_ = true;
     press_inside_ = true;
     pressed_hit_ = hit;
+    press_x_ = x;
     press_y_ = y;
     press_scroll_ = *ScrollValue(tab_);
+    // 每次按下都是新手势：上一次的拖出否决与出界起点不得残留
+    drag_out_blocked_ = false;
+    outside_seen_ = false;
+    pressed_file_.clear();
+    if (hit.kind == IslandHit::Kind::FileCell && hit.index >= 0 &&
+        hit.index < static_cast<int>(staging_.items().size())) {
+        // 按下瞬间快照路径：拖出只依赖快照，行集合变化不会让目标错位
+        pressed_file_ = staging_.items()[static_cast<size_t>(hit.index)];
+    }
     // 按下瞬间冻结平滑滚动，拖动位移必须从当前实际位置起算
     *ScrollTarget(tab_) = press_scroll_;
     dragging_scroll_ = false;
@@ -247,6 +245,7 @@ void IslandWindow::CancelPress() {
     pressed_ = false;
     press_inside_ = false;
     pressed_hit_ = {};
+    pressed_file_.clear();
     dragging_scroll_ = false;
     if (had_press && GetCapture() == hwnd()) {
         ReleaseCapture();
@@ -306,6 +305,12 @@ void IslandWindow::EndScrollDrag() {
     if (std::abs(scroll_velocity_) < 80.0f) {
         scroll_velocity_ = 0.0f;
     }
+    // 停顿松手即落位：网格页把目标对齐到整行；有惯性时由惯性停止点收尾
+    const float grid_step = GridScrollStep(tab_);
+    if (grid_step > 0.0f) {
+        float* target = ScrollTarget(tab_);
+        *target = SnapScrollToRow(*target, grid_step, MaxScrollFor(tab_));
+    }
     dragging_scroll_ = false;
     pressed_ = false;
     press_inside_ = false;
@@ -322,6 +327,10 @@ void IslandWindow::EndScrollDrag() {
 
 void IslandWindow::OnLeftButtonDown(POINT point) {
     if (presence() != Presence::Shown || !visible_) {
+        return;
+    }
+    // 拖出期间 OLE 模态循环可能重入分发本窗口消息：不接受新的按下
+    if (drag_out_active_) {
         return;
     }
     // 右键面板打开时，岛内第一次左键只负责收起面板，不触发卡片动作
@@ -347,7 +356,7 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
                 cursor_x_ = x;
                 cursor_y_ = y;
                 cursor_inside_ = true;
-                BeginPress(hit, y);
+                BeginPress(hit, x, y);
             }
         }
         return;
@@ -380,16 +389,20 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
     }
     if (hit.kind == IslandHit::Kind::Blank) {
         // 空白区按下先给反馈，释放仍落在空白才关闭，拖动到面板外不会误关
-        BeginPress(hit, y);
+        BeginPress(hit, x, y);
         return;
     }
     if (!hit.actionable() && !hit.scrollable()) {
         return;
     }
-    BeginPress(hit, y);
+    BeginPress(hit, x, y);
 }
 
 bool IslandWindow::OnLeftButtonUp(POINT point) {
+    // 拖出会话期间释放属于 OLE 拖拽循环，不能当成一次点击收尾
+    if (drag_out_active_) {
+        return true;
+    }
     if (seeking_) {
         seeking_ = false;
         const double duration = DisplayDuration();
@@ -442,27 +455,13 @@ bool IslandWindow::OnLeftButtonUp(POINT point) {
     return true;
 }
 
-void IslandWindow::OnLeftButtonDoubleClick(POINT point) {
-    if (presence() != Presence::Shown || state_ != IslandState::Expanded ||
-        tab_ != IslandTab::Files || morphing_) {
-        return;
-    }
-    const float unit = static_cast<float>(dpi());
-    const float x = static_cast<float>(point.x) * 96.0f / unit;
-    const float y = static_cast<float>(point.y) * 96.0f / unit;
-    const IslandHit hit = ResolveHit(x, y);
-    if (hit.kind != IslandHit::Kind::FileRow || !hit.enabled) {
-        return;
-    }
-    const auto& files = staging_.items();
-    if (hit.index < 0 || hit.index >= static_cast<int>(files.size()) || !actions_.open_path) {
-        return;
-    }
-    actions_.open_path(files[static_cast<size_t>(hit.index)]);
-}
-
 void IslandWindow::OnMouseMove(POINT point) {
     if (presence() != Presence::Shown) {
+        return;
+    }
+    // 拖出期间 OLE 模态循环可能重入分发本窗口消息：
+    // 此时指针属于系统拖拽，不接受新的悬停与手势输入
+    if (drag_out_active_) {
         return;
     }
     const float unit = static_cast<float>(dpi());
@@ -477,6 +476,24 @@ void IslandWindow::OnMouseMove(POINT point) {
     const bool was_inside = cursor_inside_;
     cursor_inside_ =
         point.x >= 0 && point.y >= 0 && point.x < client.right && point.y < client.bottom;
+    // 出界判定取原始客户区结果：cursor_inside_ 会被顶端热区分支按屏幕矩形放宽，
+    // 拖出手势必须按真实的"离开面板"判定
+    const bool pointer_outside = !cursor_inside_;
+    float outside_extra = 0.0f;
+    if (pointer_outside) {
+        if (!outside_seen_) {
+            // 每次出界都重新记录起点：回内再出界的外移距离按本次出界起算
+            outside_seen_ = true;
+            outside_origin_x_ = x;
+            outside_origin_y_ = y;
+        } else {
+            const float ox = x - outside_origin_x_;
+            const float oy = y - outside_origin_y_;
+            outside_extra = std::sqrt(ox * ox + oy * oy);
+        }
+    } else {
+        outside_seen_ = false;
+    }
     // 光标落在顶端边缘条上：进入顶端热区，唤出过程中保持在交互态
     if (cursor_inside_ && dock_hidden_ > 0.5f) {
         top_hot_zone_ = true;
@@ -520,6 +537,20 @@ void IslandWindow::OnMouseMove(POINT point) {
     }
     if (pressed_) {
         if (!dragging_scroll_ && pressed_hit_.scrollable()) {
+            // 暂存格子先裁决拖出：指针离开面板是拖出的物理前提，
+            // 面板内纵向移动仍然归滚动，两条手势互不抢占
+            if (pressed_hit_.kind == IslandHit::Kind::FileCell && !pressed_file_.empty() &&
+                !drag_out_blocked_) {
+                const RowDragIntent intent = ClassifyRowDrag(
+                    x - press_x_, y - press_y_, pointer_outside, outside_extra, false);
+                if (intent == RowDragIntent::DragOut) {
+                    if (TryBeginDragOut()) {
+                        return;
+                    }
+                    // 触摸端不支持 OLE 拖出：本次手势剩余部分回落滚动
+                    drag_out_blocked_ = true;
+                }
+            }
             const float dy = y - press_y_;
             if (std::abs(dy) > island_timing::kDragThresholdDip) {
                 if (BeginScrollDrag(y)) {
@@ -528,6 +559,19 @@ void IslandWindow::OnMouseMove(POINT point) {
             }
         }
         if (dragging_scroll_) {
+            // 滚动中把指针拖出面板并继续外移：转入拖出；
+            // 门槛按本次出界之后的额外位移计算，正常滚动不会达到
+            if (pressed_hit_.kind == IslandHit::Kind::FileCell && !pressed_file_.empty() &&
+                !drag_out_blocked_) {
+                const RowDragIntent intent = ClassifyRowDrag(
+                    x - press_x_, y - press_y_, pointer_outside, outside_extra, true);
+                if (intent == RowDragIntent::DragOut) {
+                    if (TryBeginDragOut()) {
+                        return;
+                    }
+                    drag_out_blocked_ = true;
+                }
+            }
             UpdateScrollDrag(y);
             return;
         }
@@ -618,7 +662,7 @@ void IslandWindow::OnMouseLeave() {
 
 void IslandWindow::OnMouseWheel(POINT point, int delta) {
     if (presence() != Presence::Shown || state_ != IslandState::Expanded || morphing_ ||
-        dragging_scroll_ || pressed_ || seeking_) {
+        dragging_scroll_ || pressed_ || seeking_ || drag_out_active_) {
         return;
     }
     const float unit = static_cast<float>(dpi());
@@ -632,9 +676,16 @@ void IslandWindow::OnMouseWheel(POINT point, int delta) {
     if (max_scroll <= 0.5f) {
         return;
     }
+    // 网格页按整行步进；细粒度滚轮增量保持比例且不吸附，
+    // 否则小于一格阈值的触控板滚动会被 round 吞掉而无法滚动
+    const float grid_step = GridScrollStep(tab_);
+    const float wheel_step = grid_step > 0.0f ? grid_step : 64.0f;
     float* target = ScrollTarget(tab_);
-    *target = std::clamp(*target - static_cast<float>(delta) / 120.0f * 64.0f, 0.0f,
+    *target = std::clamp(*target - static_cast<float>(delta) / 120.0f * wheel_step, 0.0f,
                          max_scroll);
+    if (grid_step > 0.0f && std::abs(delta) >= 120) {
+        *target = SnapScrollToRow(*target, grid_step, max_scroll);
+    }
     scroll_velocity_ = 0.0f;
     if (!AnimationsEnabled()) {
         // 减少动效：滚轮直接落到目标位置，不做平滑追赶
@@ -647,12 +698,12 @@ void IslandWindow::OnMouseWheel(POINT point, int delta) {
 }
 
 void IslandWindow::OnRightClick(POINT point) {
-    if (!visible_ || morphing_ || presence() != Presence::Shown) {
+    if (!visible_ || morphing_ || presence() != Presence::Shown || drag_out_active_) {
         return;
     }
     if (state_ == IslandState::Expanded) {
-        // 截图与剪贴板的卡片、缩略图与列表空白打开操作面板；
-        // 其余位置（媒体页、暂存页、标题区）保持右键收起
+        // 截图、剪贴板与暂存页的卡片/格子/列表空白打开操作面板；
+        // 媒体页与标题区保持右键收起
         if (!OpenContextMenu(point)) {
             CloseContextMenu();
             Dismiss();
@@ -671,6 +722,7 @@ void IslandWindow::OnCaptureChanged() {
         pressed_ = false;
         press_inside_ = false;
         pressed_hit_ = {};
+        pressed_file_.clear();
         dragging_scroll_ = false;
         scroll_velocity_ = 0.0f;
         Refresh();
@@ -680,6 +732,11 @@ void IslandWindow::OnCaptureChanged() {
 }
 
 void IslandWindow::OnTimer(UINT timer_id) {
+    // 拖出模态闸门：OLE 拖拽循环重入期间除关闭观察外的全部定时器静默，
+    // 形变、重绘与周期探测由拖拽收尾统一补齐，避免与拖拽影像窗口交错
+    if (drag_out_active_ && timer_id != kClickAwayTimer) {
+        return;
+    }
     if (timer_id == kHoverEnterTimer) {
         hover_enter_armed_ = false;
         if (cursor_inside_ && state_ == IslandState::Compact && !morphing_ &&

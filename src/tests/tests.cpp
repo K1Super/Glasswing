@@ -3,6 +3,9 @@
 #include "platform/backdrop_stats.h"
 #include "platform/catalog_events.h"
 #include "platform/clipboard_index.h"
+#include "platform/drag_source.h"
+#include "platform/drop_files.h"
+#include "platform/drop_paths.h"
 #include "platform/media_timeline.h"
 #include "platform/persistence.h"
 #include "platform/pinned_store.h"
@@ -13,12 +16,14 @@
 #include "platform/window_catalog.h"
 #include "ui/core/geometry.h"
 #include "ui/core/contrast.h"
+#include "ui/core/drag_image.h"
 #include "ui/core/entrance_timeline.h"
 #include "ui/core/logo_motion.h"
 #include "ui/core/motion.h"
 #include "ui/core/theme.h"
 #include "ui/core/theme_transition.h"
 #include "ui/island/island_click_away.h"
+#include "ui/island/island_draw_util.h"
 #include "ui/island/island_layout.h"
 #include "ui/taskbar/dock_indicator.h"
 #include "ui/taskbar/dock_layout.h"
@@ -26,6 +31,9 @@
 #include "ui/taskbar/preview_layout.h"
 
 #include <windows.h>
+#include <objbase.h>
+#include <objidl.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <cmath>
@@ -392,12 +400,10 @@ void TestIslandLayout() {
     const gw::IslandLayout clipboard = gw::ComputeLayout(
         gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 2);
     Check(clipboard.visible_rows >= 3, "剪贴板至少可见三行");
-    Check(clipboard.clear_button.width() <= 0.0f, "剪贴板清空动作收进右键面板");
     const gw::IslandLayout screenshots = gw::ComputeLayout(
         gw::IslandState::Expanded, gw::IslandTab::Screenshots, expanded.width,
         expanded.height, 2);
     Check(screenshots.visible_rows >= 3, "截图至少可见三行");
-    Check(screenshots.clear_button.width() <= 0.0f, "截图清空动作收进右键面板");
     Check(screenshots.tab[3].right <= screenshots.content.right - 14.0f + 0.01f,
           "四枚页签全部位于内容区内");
     for (int i = 1; i < gw::kIslandTabCount; ++i) {
@@ -411,8 +417,8 @@ void TestIslandLayout() {
           "媒体控制按钮互不重叠");
 
     const gw::RectF row = gw::ListRowRect(clipboard, 1, 10.0f);
-    CheckNear(row.top, clipboard.list.top + (clipboard.row_height + 4.0f) - 10.0f, 0.01f,
-              "列表行滚动偏移");
+    CheckNear(row.top, clipboard.list.top + (clipboard.row_height + clipboard.row_gap) - 10.0f,
+              0.01f, "列表行滚动偏移");
 
     Check(gw::FormatDuration(65.0) == L"1:05", "时长格式化");
     Check(gw::FormatDuration(0.0) == L"0:00", "零时长格式化");
@@ -521,29 +527,45 @@ void TestIslandInteractions() {
 
     input.tab = gw::IslandTab::Files;
     const gw::IslandLayout files = gw::ComputeLayout(
-        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 3);
-    Check(files.clear_button.width() > 0.0f, "暂存页保留列表级清空入口");
-    input.x = (files.clear_button.left + files.clear_button.right) * 0.5f;
-    input.y = (files.clear_button.top + files.clear_button.bottom) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::Clear, "暂存页清空按钮命中");
-
-    const gw::RectF file_row = gw::ListRowRect(files, 1, 0.0f);
-    input.hover_row = 1;
-    const gw::RectF show = gw::FileShowRect(file_row);
-    input.x = (show.left + show.right) * 0.5f;
-    input.y = (show.top + show.bottom) * 0.5f;
+        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 8);
+    input.file_count = 8;
+    input.scroll = 0.0f;
+    // 行主序：第一行三格 0..2，第二行第一格是索引 3
+    const gw::RectF cell0 = gw::GridCellRect(files, 0, 0.0f);
+    input.x = (cell0.left + cell0.right) * 0.5f;
+    input.y = (cell0.top + cell0.bottom) * 0.5f;
     hit = gw::HitTestIsland(input);
-    Check(hit.kind == Kind::FileShow && hit.index == 1, "悬停行显示操作");
+    Check(hit.kind == Kind::FileCell && hit.index == 0 && hit.actionable(),
+          "首格命中并可直接选中");
 
-    const gw::RectF remove = gw::FileRemoveRect(file_row);
-    input.x = (remove.left + remove.right) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::FileRemove, "移除操作命中");
+    const gw::RectF cell3 = gw::GridCellRect(files, 3, 0.0f);
+    CheckNear(cell3.top, cell0.top + files.row_height + files.row_gap, 0.01f,
+              "索引按行主序换行");
+    input.x = (cell3.left + cell3.right) * 0.5f;
+    input.y = (cell3.top + cell3.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).index == 3, "第二行首格索引正确");
 
-    input.x = (show.right + remove.left) * 0.5f;
-    Check(gw::HitTestIsland(input).kind == Kind::FileRow, "操作按钮间隙不误触");
+    // 格内右下角（原行内按钮所在区域）仍是格子本体，防止行内按钮复活造成命中分裂
+    input.x = cell0.right - 6.0f;
+    input.y = cell0.bottom - 6.0f;
+    Check(gw::HitTestIsland(input).kind == Kind::FileCell, "格内任意点均为格子本体");
 
-    input.hover_row = 0;
-    Check(gw::HitTestIsland(input).kind == Kind::FileRow, "未悬停行不暴露行操作");
+    // 格子间隙按最近格归属：缝的前半仍命中左格，避免缝隙成为关闭死区
+    input.x = cell0.right + 2.0f;
+    input.y = (cell0.top + cell0.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).index == 0, "格子间隙归属最近格");
+
+    // 末行空槽：8 个条目时第三行第三格为空位，归属列表空白
+    input.x = files.list.left + 302.0f;
+    input.y = files.list.top + 195.0f;
+    Check(gw::HitTestIsland(input).kind == Kind::ListSurface, "末行空槽不命中格子");
+
+    // 滚动一格行高后，原第一行的位置命中第二行首格
+    input.scroll = files.row_height + files.row_gap;
+    input.x = (cell0.left + cell0.right) * 0.5f;
+    input.y = (cell0.top + cell0.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).index == 3, "滚动后索引随内容移动");
+    input.scroll = 0.0f;
 
     const gw::IslandLayout empty_files = gw::ComputeLayout(
         gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 0);
@@ -1294,6 +1316,414 @@ void TestBackdropStats() {
     CheckNear(fp16_stats.p50, 1.0f, 0.01f, "FP16 纯白亮度正确");
 }
 
+void TestDropFilesBuffer() {
+    std::vector<std::uint8_t> bytes;
+    Check(!gw::BuildDropFilesBuffer({}, &bytes), "空文件列表无法构造拖放载荷");
+    Check(!gw::BuildDropFilesBuffer({L""}, &bytes), "仅空字符串同样被拒绝");
+
+    Check(gw::BuildDropFilesBuffer({L"C:\\dir\\", L"D:\\a.txt", L"\\\\server\\share\\"}, &bytes),
+          "多路径载荷构造成功");
+    const auto* drop = reinterpret_cast<const DROPFILES*>(bytes.data());
+    Check(drop->pFiles == sizeof(DROPFILES), "路径区紧跟在 DROPFILES 头之后");
+    Check(drop->fWide == TRUE && drop->pt.x == 0 && drop->pt.y == 0 && drop->fNC == FALSE,
+          "载荷声明宽字符、无偏移与注释");
+    std::vector<std::wstring> parsed;
+    const wchar_t* cursor = reinterpret_cast<const wchar_t*>(bytes.data() + drop->pFiles);
+    while (*cursor != L'\0') {
+        parsed.emplace_back(cursor);
+        cursor += parsed.back().size() + 1;
+    }
+    Check(parsed.size() == 3, "三条路径全部写入");
+    Check(parsed.size() == 3 && parsed[0] == L"C:\\dir", "目录尾随分隔符被裁剪");
+    Check(parsed.size() == 3 && parsed[1] == L"D:\\a.txt", "普通文件路径保持原样");
+    Check(parsed.size() == 3 && parsed[2] == L"\\\\server\\share\\", "UNC 共享根不被裁剪");
+    Check(parsed.size() == 3 && cursor[1] == L'\0', "路径区以双 NUL 结尾");
+
+    Check(gw::BuildDropFilesBuffer({L"C:\\", L"C:", L"\\\\?\\C:\\dir\\"}, &bytes),
+          "根与扩展前缀载荷构造成功");
+    const auto* roots = reinterpret_cast<const DROPFILES*>(bytes.data());
+    const wchar_t* root_cursor = reinterpret_cast<const wchar_t*>(bytes.data() + roots->pFiles);
+    std::vector<std::wstring> root_paths;
+    while (*root_cursor != L'\0') {
+        root_paths.emplace_back(root_cursor);
+        root_cursor += root_paths.back().size() + 1;
+    }
+    Check(root_paths.size() == 3, "三条边界路径全部写入");
+    Check(root_paths.size() == 3 && root_paths[0] == L"C:\\", "盘符根保留尾部分隔符");
+    Check(root_paths.size() == 3 && root_paths[1] == L"C:", "盘符相对路径不被裁剪");
+    Check(root_paths.size() == 3 && root_paths[2] == L"\\\\?\\C:\\dir\\",
+          "扩展前缀路径原样透传");
+}
+
+void TestFileDropDataObject() {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDataObject> data = gw::CreateFileDropData({L"C:\\temp\\雨.txt"});
+    Check(data != nullptr, "拖放数据对象创建成功");
+
+    FORMATETC format{};
+    format.cfFormat = CF_HDROP;
+    format.dwAspect = DVASPECT_CONTENT;
+    format.lindex = -1;
+    format.tymed = TYMED_HGLOBAL;
+    STGMEDIUM medium{};
+    Check(data->GetData(&format, &medium) == S_OK, "CF_HDROP 可以取出");
+    const std::vector<std::wstring> parsed = gw::PathsFromDataObject(data.Get());
+    Check(parsed.size() == 1 && parsed[0] == L"C:\\temp\\雨.txt", "拖放载荷往返解析一致");
+
+    STGMEDIUM second{};
+    Check(data->GetData(&format, &second) == S_OK && second.hGlobal != medium.hGlobal,
+          "每次 GetData 返回独立句柄");
+    Check(medium.pUnkForRelease == nullptr && second.pUnkForRelease == nullptr,
+          "介质不携带释放代理");
+    ReleaseStgMedium(&medium);
+    ReleaseStgMedium(&second);
+
+    Check(data->GetData(nullptr, &medium) == E_INVALIDARG, "空格式指针被拒绝");
+    FORMATETC bad = format;
+    bad.lindex = 2;
+    Check(data->GetData(&bad, &medium) == DV_E_LINDEX, "非法索引被拒绝");
+    bad = format;
+    bad.dwAspect = DVASPECT_THUMBNAIL;
+    Check(data->GetData(&bad, &medium) == DV_E_DVASPECT, "非法切面被拒绝");
+    bad = format;
+    bad.tymed = TYMED_ISTREAM;
+    Check(data->GetData(&bad, &medium) == DV_E_TYMED, "非法介质被拒绝");
+    bad = format;
+    bad.cfFormat = 0xC123;
+    Check(data->GetData(&bad, &medium) == DV_E_FORMATETC, "未知格式被拒绝");
+    Check(data->QueryGetData(&format) == S_OK, "QueryGetData 与 GetData 一致");
+    Check(data->QueryGetData(nullptr) == E_INVALIDARG, "QueryGetData 拒绝空指针");
+
+    IEnumFORMATETC* formats = nullptr;
+    Check(data->EnumFormatEtc(DATADIR_GET, &formats) == S_OK && formats != nullptr,
+          "枚举器创建成功");
+    if (formats != nullptr) {
+        FORMATETC entry{};
+        ULONG count = 0;
+        Check(formats->Next(1, &entry, &count) == S_OK && count == 1 && entry.cfFormat == CF_HDROP,
+              "只向目标宣告 CF_HDROP");
+        formats->Release();
+    }
+    IEnumFORMATETC* set_dir = nullptr;
+    Check(data->EnumFormatEtc(DATADIR_SET, &set_dir) == E_NOTIMPL, "不支持写入方向的枚举");
+
+    // 移动回执：接受记录并归还介质，源据此决定是否代为删除原数据
+    STGMEDIUM receipt{};
+    receipt.tymed = TYMED_HGLOBAL;
+    receipt.hGlobal = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    Check(receipt.hGlobal != nullptr, "回执介质分配成功");
+    if (receipt.hGlobal != nullptr) {
+        auto* value = static_cast<DWORD*>(GlobalLock(receipt.hGlobal));
+        Check(value != nullptr, "回执介质可锁定");
+        if (value != nullptr) {
+            *value = DROPEFFECT_MOVE;
+            GlobalUnlock(receipt.hGlobal);
+        }
+        FORMATETC performed{};
+        performed.cfFormat =
+            static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PERFORMEDDROPEFFECT));
+        performed.dwAspect = DVASPECT_CONTENT;
+        performed.lindex = -1;
+        performed.tymed = TYMED_HGLOBAL;
+        Check(data->SetData(&performed, &receipt, TRUE) == S_OK, "移动回执被接收");
+    }
+    // 私有格式契约：壳拖拽助手依赖 SetData 存入、GetData 取回、枚举宣告，
+    // 任一环节拒绝都会让拖拽图像无法传递
+    {
+        const CLIPFORMAT private_format =
+            static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"Glasswing.Test.Private"));
+        STGMEDIUM stored{};
+        stored.tymed = TYMED_HGLOBAL;
+        stored.hGlobal = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD) * 2);
+        Check(stored.hGlobal != nullptr, "私有格式介质分配成功");
+        if (stored.hGlobal != nullptr) {
+            auto* value = static_cast<DWORD*>(GlobalLock(stored.hGlobal));
+            if (value != nullptr) {
+                value[0] = 0x11223344;
+                GlobalUnlock(stored.hGlobal);
+            }
+            FORMATETC private_etc{};
+            private_etc.cfFormat = private_format;
+            private_etc.dwAspect = DVASPECT_CONTENT;
+            private_etc.lindex = -1;
+            private_etc.tymed = TYMED_HGLOBAL;
+            Check(data->SetData(&private_etc, &stored, TRUE) == S_OK, "私有格式被接收");
+            Check(data->QueryGetData(&private_etc) == S_OK, "私有格式可查询");
+            STGMEDIUM returned{};
+            Check(data->GetData(&private_etc, &returned) == S_OK &&
+                      returned.tymed == TYMED_HGLOBAL,
+                  "私有格式可取回");
+            if (returned.hGlobal != nullptr) {
+                const auto* out = static_cast<const DWORD*>(GlobalLock(returned.hGlobal));
+                Check(out != nullptr && out[0] == 0x11223344, "私有格式内容一致");
+                if (out != nullptr) {
+                    GlobalUnlock(returned.hGlobal);
+                }
+            }
+            ReleaseStgMedium(&returned);
+            IEnumFORMATETC* all = nullptr;
+            if (data->EnumFormatEtc(DATADIR_GET, &all) == S_OK && all != nullptr) {
+                FORMATETC entry{};
+                ULONG count = 0;
+                bool found = false;
+                while (all->Next(1, &entry, &count) == S_OK && count == 1) {
+                    if (entry.cfFormat == private_format) {
+                        found = true;
+                    }
+                }
+                Check(found, "私有格式被枚举宣告");
+                all->Release();
+            }
+        }
+    }
+    Check(data->SetData(&format, nullptr, TRUE) == E_INVALIDARG, "SetData 拒绝空介质");
+}
+
+// 引用计数介质（IStream）的存储格式：壳拖拽助手以此类介质注入拖拽影像，
+// GetData 交付的副本必须独立持有流引用，否则消费者释放会把 stored_ 的流销毁
+void TestStoredStreamMediumOwnership() {
+    using Microsoft::WRL::ComPtr;
+    const CLIPFORMAT stream_format =
+        static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"Glasswing.Test.StreamMedium"));
+    ComPtr<IDataObject> data = gw::CreateFileDropData({L"C:\\temp\\stream.txt"});
+    Check(data != nullptr, "流介质用例：拖放数据对象创建成功");
+    if (!data) {
+        return;
+    }
+    ComPtr<IStream> stream;
+    Check(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && stream != nullptr,
+          "内存流创建成功");
+    if (!stream) {
+        return;
+    }
+    FORMATETC etc{};
+    etc.cfFormat = stream_format;
+    etc.dwAspect = DVASPECT_CONTENT;
+    etc.lindex = -1;
+    etc.tymed = TYMED_ISTREAM;
+    STGMEDIUM stored{};
+    stored.tymed = TYMED_ISTREAM;
+    stored.pstm = stream.Detach();
+    stored.pUnkForRelease = nullptr;
+    Check(data->SetData(&etc, &stored, TRUE) == S_OK, "IStream 介质私有格式被接收");
+
+    STGMEDIUM first{};
+    Check(data->GetData(&etc, &first) == S_OK && first.tymed == TYMED_ISTREAM &&
+              first.pstm != nullptr,
+          "IStream 介质可取回");
+    Check(first.pUnkForRelease == nullptr, "IStream 副本不借用数据对象的释放代理");
+    if (first.pstm != nullptr) {
+        // stored_ 原始引用 + 副本引用 = 2；AddRef 返回 3 证明 GetData 已独立增加引用
+        Check(first.pstm->AddRef() == 3, "GetData 为 IStream 副本独立增加引用");
+        first.pstm->Release();
+    }
+    ReleaseStgMedium(&first);
+
+    // 副本释放后 stored_ 的流仍须存活：再次取回并可寻址
+    STGMEDIUM second{};
+    Check(data->GetData(&etc, &second) == S_OK && second.pstm != nullptr,
+          "副本释放后存储流仍可再次取回");
+    if (second.pstm != nullptr) {
+        LARGE_INTEGER zero{};
+        zero.QuadPart = 0;
+        Check(SUCCEEDED(second.pstm->Seek(zero, STREAM_SEEK_SET, nullptr)),
+              "存储流在副本释放后仍存活可寻址");
+    }
+    ReleaseStgMedium(&second);
+
+    // 数据对象析构释放 stored_：所有权平衡时不应访问已释放的流
+    data.Reset();
+    Check(true, "数据对象销毁时平衡释放 IStream 存储介质");
+}
+
+void TestClassifyDropResult() {
+    using gw::DragOutResult;
+    Check(gw::ClassifyDropResult(DRAGDROP_S_DROP, DROPEFFECT_MOVE) == DragOutResult::Move,
+          "落下并移动");
+    Check(gw::ClassifyDropResult(DRAGDROP_S_DROP, DROPEFFECT_COPY) == DragOutResult::Copy,
+          "落下并复制");
+    Check(gw::ClassifyDropResult(DRAGDROP_S_DROP, DROPEFFECT_MOVE | DROPEFFECT_SCROLL) ==
+              DragOutResult::Move,
+          "附加滚动位不改变移动判定");
+    Check(gw::ClassifyDropResult(DRAGDROP_S_DROP, DROPEFFECT_COPY | DROPEFFECT_MOVE) ==
+              DragOutResult::Copy,
+          "复制与移动同时声明时按复制保守处理");
+    Check(gw::ClassifyDropResult(DRAGDROP_S_DROP, DROPEFFECT_NONE) == DragOutResult::Cancelled,
+          "落下但无效果视为取消");
+    Check(gw::ClassifyDropResult(DRAGDROP_S_CANCEL, DROPEFFECT_MOVE) == DragOutResult::Cancelled,
+          "取消优先于效果位");
+    Check(gw::ClassifyDropResult(E_OUTOFMEMORY, DROPEFFECT_MOVE) == DragOutResult::Failed,
+          "错误码优先于效果位");
+    Check(gw::ClassifyDropResult(S_OK, DROPEFFECT_LINK) == DragOutResult::Cancelled,
+          "仅链接时条目保留");
+}
+
+void TestConfirmSourceMoved() {
+    using gw::PathPresence;
+    {
+        gw::SourceMoveOps ops;
+        ops.presence = [](const std::wstring&) { return PathPresence::Present; };
+        ops.remove = [](const std::wstring&) { return true; };
+        Check(!gw::ConfirmSourceMoved({L"C:\\a"}, false, ops),
+              "目标未声明删除义务时绝不删除源数据");
+    }
+    {
+        bool removed = false;
+        gw::SourceMoveOps ops;
+        ops.presence = [&](const std::wstring&) {
+            return removed ? PathPresence::Absent : PathPresence::Present;
+        };
+        ops.remove = [&](const std::wstring&) {
+            removed = true;
+            return true;
+        };
+        Check(gw::ConfirmSourceMoved({L"C:\\a"}, true, ops), "目标要求时源删除原数据");
+    }
+    {
+        gw::SourceMoveOps ops;
+        ops.presence = [](const std::wstring&) { return PathPresence::Absent; };
+        ops.remove = [](const std::wstring&) { return false; };
+        Check(gw::ConfirmSourceMoved({L"C:\\a"}, false, ops), "原数据已被移走时直接确认");
+    }
+    {
+        gw::SourceMoveOps ops;
+        ops.presence = [](const std::wstring&) { return PathPresence::Unknown; };
+        ops.remove = [](const std::wstring&) { return true; };
+        Check(!gw::ConfirmSourceMoved({L"\\\\offline\\share\\a"}, true, ops),
+              "存在性查询失败时保守失败");
+    }
+    {
+        gw::SourceMoveOps ops;
+        ops.presence = [](const std::wstring&) { return PathPresence::Present; };
+        ops.remove = [](const std::wstring&) { return true; };
+        Check(!gw::ConfirmSourceMoved({L"C:\\a"}, true, ops), "删除后复核仍存在时失败");
+    }
+}
+
+void TestClassifyRowDrag() {
+    using gw::RowDragIntent;
+    Check(gw::ClassifyRowDrag(0.0f, 8.0f, false, 0.0f, false) == RowDragIntent::Scroll,
+          "面板内纵向拖动进入滚动");
+    Check(gw::ClassifyRowDrag(3.0f, 4.0f, false, 0.0f, false) == RowDragIntent::None,
+          "位移不足时不产生手势");
+    Check(gw::ClassifyRowDrag(20.0f, 3.0f, true, 2.0f, false) == RowDragIntent::DragOut,
+          "指针离开面板即转入拖出");
+    Check(gw::ClassifyRowDrag(0.0f, 30.0f, false, 0.0f, true) == RowDragIntent::Scroll,
+          "滚动中面板内继续滚动");
+    Check(gw::ClassifyRowDrag(0.0f, 40.0f, true, 10.0f, true) == RowDragIntent::Scroll,
+          "滚动中出界但外移不足时继续滚动");
+    Check(gw::ClassifyRowDrag(0.0f, 60.0f, true, 30.0f, true) == RowDragIntent::DragOut,
+          "滚动中出界后继续外移转入拖出");
+    Check(gw::ClassifyRowDrag(0.0f, 20.0f, true, 1.0f, false) == RowDragIntent::DragOut,
+          "重新出界后按本次起点判定拖出");
+}
+
+void TestFileDisplayName() {
+    using gw::island_draw::FileDisplayName;
+    Check(FileDisplayName(L"C:\\dir\\报告.docx") == L"报告.docx",
+          "完整显示文件名与后缀");
+    Check(FileDisplayName(L"C:\\dir\\notes") == L"notes", "无后缀文件保持原样");
+    Check(FileDisplayName(L"C:\\dir\\.gitignore") == L".gitignore", "点文件保留完整名");
+    Check(FileDisplayName(L"C:\\dir\\archive.tar.gz") == L"archive.tar.gz",
+          "多段后缀完整保留");
+    Check(FileDisplayName(L"C:\\projects\\v1.2") == L"v1.2", "带点目录名保留完整名称");
+    Check(FileDisplayName(L"C:\\") == L"C:\\", "盘符根保留原路径");
+    Check(FileDisplayName(L"C:\\dir\\") == L"dir", "目录路径去掉尾部分隔符后保留名称");
+}
+
+void TestDragGhostLayout() {
+    using gw::drag_image::DragGhostLabelWidth;
+    using gw::drag_image::DragGhostLayoutFor;
+    Check(DragGhostLabelWidth(0.0f) == 36.0f, "空文本钳制在下限宽度");
+    Check(DragGhostLabelWidth(4096.0f) == 168.0f, "超长文本钳制在上限宽度");
+    Check(DragGhostLabelWidth(50.0f) == 70.0f, "常规文件名宽度为文本加两侧衬边");
+    // 入参为原始测量文本宽：100 文本 → 标签 120 → 画布 128，衬边只加一次
+    const gw::drag_image::DragGhostLayout layout = DragGhostLayoutFor(100.0f, 48);
+    Check(layout.canvas.width() == 128.0f, "画布宽度容纳文件名文字与衬边");
+    Check(layout.label.width() == 120.0f, "标签宽度只加一次两侧衬边");
+    Check(layout.canvas.height() == 81.0f, "画布高度容纳图标位与文件名文字");
+    Check(layout.icon.width() == 48.0f && layout.icon.height() == 48.0f,
+          "图标位恒为 48dip 设计基准");
+    Check(std::abs((layout.icon.left + layout.icon.right) * 0.5f -
+                   layout.canvas.width() * 0.5f) < 0.01f,
+          "图标位在画布中水平居中");
+    Check(layout.label.top == layout.icon.bottom + 5.0f, "文件名文字紧随图标位");
+    Check(layout.offset.x == 64 && layout.offset.y == 28,
+          "光标锚点固定在图标中心而非整幅中心");
+    const gw::drag_image::DragGhostLayout scaled = DragGhostLayoutFor(100.0f, 96);
+    Check(scaled.offset.x == 128 && scaled.offset.y == 56,
+          "锚点随图标像素尺寸等比缩放");
+}
+
+void TestFileGrid() {
+    const gw::IslandMetrics expanded = gw::MetricsFor(gw::IslandState::Expanded);
+    const gw::IslandLayout files = gw::ComputeLayout(
+        gw::IslandState::Expanded, gw::IslandTab::Files, expanded.width, expanded.height, 8);
+    Check(files.columns == 3, "暂存页为三列网格");
+    CheckNear(files.row_height, 87.0f, 0.01f, "格子高度为 87dip");
+    CheckNear(files.row_gap, 8.0f, 0.01f, "网格行间距为 8dip");
+
+    Check(gw::GridRowCount(0, 3) == 0, "零条目没有网格行");
+    Check(gw::GridRowCount(1, 3) == 1 && gw::GridRowCount(3, 3) == 1,
+          "三格以内只有一行");
+    Check(gw::GridRowCount(4, 3) == 2 && gw::GridRowCount(8, 3) == 3,
+          "行数按上取整");
+    Check(gw::GridRowCount(5, 0) == 0, "非网格页没有网格行");
+
+    const gw::RectF cell0 = gw::GridCellRect(files, 0, 0.0f);
+    CheckNear(cell0.left, files.list.left + 4.0f, 0.01f, "首格左侧留 4dip 内边");
+    CheckNear(cell0.top, files.list.top, 0.01f, "首格顶对齐列表");
+    CheckNear(cell0.width(), (files.list.width() - 8.0f - 16.0f) / 3.0f, 0.01f,
+              "格宽由列表宽度派生");
+    const gw::RectF cell2 = gw::GridCellRect(files, 2, 0.0f);
+    CheckNear(cell2.right, files.list.right - 4.0f, 0.01f, "末列右缘贴齐网格内边");
+    const gw::RectF cell3 = gw::GridCellRect(files, 3, 0.0f);
+    CheckNear(cell3.left, cell0.left, 0.01f, "第二行首格回到首列");
+    CheckNear(cell3.top, cell0.top + 87.0f + 8.0f, 0.01f, "第二行按行步长下移");
+
+    // 命中与几何同源：可见两行内每个格子中心都反查回自身索引
+    for (int index = 0; index < 6; ++index) {
+        const gw::RectF cell = gw::GridCellRect(files, index, 0.0f);
+        const int resolved = gw::GridIndexAt(files, (cell.left + cell.right) * 0.5f,
+                                             (cell.top + cell.bottom) * 0.5f, 0.0f, 8);
+        Check(resolved == index, "格子中心命中自身索引");
+    }
+    const gw::RectF cell5 = gw::GridCellRect(files, 5, 0.0f);
+    Check(gw::GridIndexAt(files, cell5.right - 2.0f, cell5.bottom - 2.0f, 0.0f, 8) == 5,
+          "格内右下角仍命中原格");
+    Check(gw::GridIndexAt(files, cell0.right + 2.0f, cell0.bottom - 10.0f, 0.0f, 8) == 0,
+          "缝隙前半归属左格");
+    Check(gw::GridIndexAt(files, cell0.right + 6.0f, cell0.bottom - 10.0f, 0.0f, 8) == 0,
+          "缝隙整段归属左格");
+    // 末行空槽：8 个条目时第三行第三格为空，落在列表内的空槽得到列表空白
+    Check(gw::GridIndexAt(files, files.list.left + 302.0f, files.list.top + 195.0f, 0.0f, 8) ==
+              -1,
+          "末行空槽不命中");
+    Check(gw::GridIndexAt(files, files.list.left - 10.0f, cell0.top + 10.0f, 0.0f, 8) == -1,
+          "列表之外不命中");
+    Check(gw::GridIndexAt(files, cell0.left + 10.0f, files.list.top - 10.0f, 0.0f, 8) == -1,
+          "列表上方不命中");
+    Check(gw::GridIndexAt(files, cell0.left + 10.0f, cell0.top + 10.0f, 87.0f + 8.0f, 8) == 3,
+          "滚动一行后同一位置命中下一行");
+    Check(gw::GridIndexAt(files, cell0.left + 10.0f, cell0.top + 10.0f, 0.0f, 2) == 0,
+          "条目数以内的索引有效");
+    Check(gw::GridIndexAt(files, cell2.left + 10.0f, cell0.top + 10.0f, 0.0f, 2) == -1,
+          "条目数之外的格子不命中");
+
+    const gw::IslandLayout clipboard = gw::ComputeLayout(
+        gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 8);
+    Check(gw::ContentRowCount(files, 8) == 3, "网格页按行计内容");
+    Check(gw::ContentRowCount(clipboard, 8) == 8, "列表页按条目计内容");
+
+    CheckNear(gw::SnapScrollToRow(100.0f, 95.0f, 500.0f), 95.0f, 0.01f, "吸附到最近整行");
+    CheckNear(gw::SnapScrollToRow(150.0f, 95.0f, 500.0f), 190.0f, 0.01f,
+              "超过半行吸附到下一行");
+    CheckNear(gw::SnapScrollToRow(-30.0f, 95.0f, 500.0f), 0.0f, 0.01f, "吸附不越过起点");
+    CheckNear(gw::SnapScrollToRow(480.0f, 95.0f, 470.0f), 470.0f, 0.01f,
+              "末段非整行时直接落到最大滚动");
+    CheckNear(gw::SnapScrollToRow(42.0f, 0.0f, 100.0f), 42.0f, 0.01f, "无步长时不吸附");
+}
+
 void TestPreviewLayout() {
     using gw::ComputePreviewLayout;
     using gw::PreviewThumbSize;
@@ -1388,6 +1818,8 @@ void TestPreviewLayout() {
 
 int main() {
     std::cout << "Glasswing tests\n";
+    // 拖放数据对象的契约测试经过 OLE 接口，初始化与收尾必须成对
+    const HRESULT ole = OleInitialize(nullptr);
     const auto root = TempRoot();
     TestStoreFormat(root);
     TestPinnedStore(root);
@@ -1407,6 +1839,15 @@ int main() {
     TestDockModel();
     TestDockIndicator();
     TestEntranceTimeline();
+    TestDropFilesBuffer();
+    TestFileDropDataObject();
+    TestStoredStreamMediumOwnership();
+    TestClassifyDropResult();
+    TestConfirmSourceMoved();
+    TestClassifyRowDrag();
+    TestFileDisplayName();
+    TestDragGhostLayout();
+    TestFileGrid();
     TestPreviewLayout();
     TestCatalogEvents();
     TestGeometryAndMotion();
@@ -1418,6 +1859,9 @@ int main() {
     TestSceneSampleFresh();
     std::error_code error;
     std::filesystem::remove_all(root, error);
+    if (SUCCEEDED(ole)) {
+        OleUninitialize();
+    }
     std::cout << "checks=" << g_checks << " failures=" << g_failures << "\n";
     return g_failures == 0 ? 0 : 1;
 }

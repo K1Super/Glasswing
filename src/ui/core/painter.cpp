@@ -348,15 +348,25 @@ void Painter::DrawLine(float x1, float y1, float x2, float y2, const D2D1_COLOR_
                       D2D1::Point2F(x2 + offset_x_, y2 + offset_y_), brush, stroke_width);
 }
 
-IDWriteInlineObject* Painter::EllipsisSign() {
-    if (ellipsis_attempted_) {
-        return ellipsis_.Get();
+IDWriteInlineObject* Painter::EllipsisSign(TextStyle style) {
+    const size_t index = static_cast<size_t>(style);
+    if (index >= ellipsis_signs_.size()) {
+        return nullptr;
     }
-    ellipsis_attempted_ = true;
-    if (graphics_.dwrite() != nullptr) {
-        graphics_.dwrite()->CreateEllipsisTrimmingSign(nullptr, &ellipsis_);
+    if (ellipsis_attempted_[index]) {
+        return ellipsis_signs_[index].Get();
     }
-    return ellipsis_.Get();
+    ellipsis_attempted_[index] = true;
+    IDWriteTextFormat* format = graphics_.format(style);
+    if (graphics_.dwrite() != nullptr && format != nullptr) {
+        const HRESULT hr =
+            graphics_.dwrite()->CreateEllipsisTrimmingSign(format, &ellipsis_signs_[index]);
+        if (FAILED(hr)) {
+            // 签名失败会让单行截断退化为硬裁：必须可观测，否则长文本会静默被切字
+            Log::Warn("省略号裁剪签名创建失败 hr=" + std::to_string(hr));
+        }
+    }
+    return ellipsis_signs_[index].Get();
 }
 
 IDWriteTextLayout* Painter::LayoutFor(const std::wstring& text, TextStyle style, float width,
@@ -403,7 +413,7 @@ IDWriteTextLayout* Painter::LayoutFor(const std::wstring& text, TextStyle style,
     layout->SetTextAlignment(alignment);
     layout->SetParagraphAlignment(paragraph);
     if (ellipsis) {
-        if (IDWriteInlineObject* sign = EllipsisSign()) {
+        if (IDWriteInlineObject* sign = EllipsisSign(style)) {
             const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
             layout->SetTrimming(&trimming, sign);
         }
@@ -423,8 +433,8 @@ void Painter::DrawText(const std::wstring& text, TextStyle style, const D2D1_COL
     if (brush == nullptr) {
         return;
     }
-    IDWriteTextLayout* layout =
-        LayoutFor(text, style, rect.width(), rect.height(), alignment, paragraph, ellipsis);
+    IDWriteTextLayout* layout = LayoutFor(text, style, rect.width(), rect.height(), alignment,
+                                          paragraph, ellipsis);
     if (layout == nullptr) {
         return;
     }

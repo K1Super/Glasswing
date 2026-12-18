@@ -17,7 +17,6 @@
 namespace gw {
 namespace {
 
-constexpr float kRowGap = 4.0f;
 // 顶部入场行程：岛屿高度加顶距，确保起点完全在屏幕之外
 constexpr float kIslandEnterOffsetDip = 60.0f;
 constexpr float kIslandEnterShellSeconds = 0.45f;
@@ -181,6 +180,10 @@ void IslandWindow::ResetToCompact() {
     pressed_ = false;
     pressed_hit_ = {};
     press_inside_ = false;
+    pressed_file_.clear();
+    drag_out_blocked_ = false;
+    theme_apply_deferred_ = false;
+    outside_seen_ = false;
     dragging_scroll_ = false;
     seeking_ = false;
     pending_seek_seconds_ = -1.0;
@@ -485,8 +488,23 @@ float IslandWindow::MaxScrollFor(IslandTab tab) const {
     const IslandLayout layout = ComputeLayout(
         IslandState::Expanded, tab, expanded.width, expanded.height,
         static_cast<int>(staging_.items().size()));
-    return MaxScrollOffset(ItemCountFor(tab), layout.row_height, kRowGap,
-                           layout.list.height());
+    return MaxScrollOffset(ContentRowCount(layout, ItemCountFor(tab)), layout.row_height,
+                           layout.row_gap, layout.list.height());
+}
+
+float IslandWindow::GridScrollStep(IslandTab tab) const {
+    const IslandMetrics expanded = MetricsFor(IslandState::Expanded);
+    const IslandLayout layout = ComputeLayout(
+        IslandState::Expanded, tab, expanded.width, expanded.height,
+        static_cast<int>(staging_.items().size()));
+    return layout.columns > 0 ? layout.row_height + layout.row_gap : 0.0f;
+}
+
+int IslandWindow::FileIconPixelSize() const {
+    // 请求分辨率跟随显示器 DPI：48dip 在 150% 缩放下需要 72px 源图，
+    // 直接放大 48px 位图会让整页图标发虚
+    const int size = static_cast<int>(std::lround(48.0 * static_cast<double>(dpi_) / 96.0));
+    return std::max(16, size);
 }
 
 void IslandWindow::ClampScrolls() {
@@ -539,8 +557,11 @@ void IslandWindow::ShowToast(std::wstring text, bool success) {
     toast_success_ = success;
     toast_started_ = AnimationClockSeconds();
     toast_until_ = toast_started_ + island_timing::kToastSeconds;
-    StartFrames();
-    Refresh();
+    if (!drag_out_active_) {
+        // 拖出会话期间只记录状态不触发绘制：收尾 Refresh 按剩余寿命呈现
+        StartFrames();
+        Refresh();
+    }
 }
 
 void IslandWindow::ClearToast() {
@@ -612,6 +633,9 @@ void IslandWindow::ClearInteraction() {
     pressed_ = false;
     pressed_hit_ = {};
     press_inside_ = false;
+    pressed_file_.clear();
+    drag_out_blocked_ = false;
+    outside_seen_ = false;
     dragging_scroll_ = false;
     seeking_ = false;
     scroll_velocity_ = 0.0f;
@@ -628,6 +652,11 @@ void IslandWindow::ClearInteraction() {
 }
 
 bool IslandWindow::OnFrame(float delta_seconds) {
+    // 拖出会话期间帧循环停止推进：形变、轮播与提示重绘一律不得在
+    // OLE 模态循环内重入执行，由拖拽收尾的 Refresh/StartFrames 统一接管
+    if (drag_out_active_) {
+        return false;
+    }
     bool busy = false;
     // 入场/退场时间线：内容先隐，壳体在延迟之后向上收回；与底部任务栏镜像
     if (exit_slide_pending_) {
@@ -671,7 +700,7 @@ bool IslandWindow::OnFrame(float delta_seconds) {
             // 形变结束按目标几何重绘一次：轮播需求也在此次绘制里重新裁决
             Refresh();
             // 形变结束时指针可能正停在目标形态的控件上，立即重新解析一次悬停目标
-            if (cursor_inside_) {
+            if (cursor_inside_ && !drag_out_active_) {
                 UpdateCursorHover(cursor_x_, cursor_y_);
             }
             Refresh();
@@ -729,6 +758,11 @@ bool IslandWindow::OnFrame(float delta_seconds) {
                 if (std::abs(scroll_velocity_) < 30.0f || *value <= 0.0f ||
                     *value >= max_scroll) {
                     scroll_velocity_ = 0.0f;
+                    // 惯性停止即落位：网格页对齐到整行，列表页保持自由位置
+                    const float step = GridScrollStep(tab_);
+                    if (step > 0.0f && !pressed_) {
+                        *value = SnapScrollToRow(*value, step, max_scroll);
+                    }
                 }
                 *target = *value;
                 scrolled = true;
@@ -745,7 +779,7 @@ bool IslandWindow::OnFrame(float delta_seconds) {
                     busy = true;
                 }
             }
-            if (scrolled && cursor_inside_) {
+            if (scrolled && cursor_inside_ && !drag_out_active_) {
                 UpdateCursorHover(cursor_x_, cursor_y_);
             }
         }
@@ -795,8 +829,13 @@ bool IslandWindow::OnFrame(float delta_seconds) {
 
 void IslandWindow::OnDpiChanged(unsigned) {
     environment_.Invalidate();
+    // 图标请求分辨率跟随 DPI：先同步几何拿到新 DPI，再清空去重表按新尺寸重取
+    requested_icons_.clear();
     if (!morphing_) {
         ApplyGeometry();
+    }
+    if (state_ == IslandState::Expanded && tab_ == IslandTab::Files) {
+        RequestFileIcons();
     }
 }
 

@@ -38,7 +38,10 @@ bool IslandWindow::ScreenPointInside(POINT screen) const {
 }
 
 bool IslandWindow::ClickAwayGestureBusy() const {
-    return pressed_ || dragging_scroll_ || seeking_ || drop_active_;
+    // 拖出会话也属于进行中的手势：全局钩子安装失败回退 60ms 轮询时，
+    // 极快的甩出可能在指针离窗后才被首次采样成"窗口外按下"，
+    // 不把拖出态计入忙碌会让松手误关面板
+    return pressed_ || dragging_scroll_ || seeking_ || drop_active_ || drag_out_active_;
 }
 
 void IslandWindow::ArmClickAway() {
@@ -174,6 +177,12 @@ void IslandWindow::PollClickAway() {
 }
 
 bool IslandWindow::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) {
+    if (message == WM_SETCURSOR && drag_out_active_) {
+        // 拖拽期间光标保持普通箭头：指针回到岛上也不切换手型或禁止光标
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        result = TRUE;
+        return true;
+    }
     if (message == msg::kPointerPress) {
         OnClickAwayEvent(static_cast<unsigned long long>(wparam));
         result = 0;

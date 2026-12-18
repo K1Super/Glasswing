@@ -37,7 +37,8 @@ inline D2D1_COLOR_F MixColor(const D2D1_COLOR_F& from,
                         from.a + (to.a - from.a) * unit);
 }
 
-// 列表与速览共用同一显示名：去掉目录与末尾分隔符，盘符根目录保留原路径
+// 列表、暂存格与拖拽影像共用同一显示名：去掉目录与末尾分隔符，
+// 保留完整文件名与后缀，盘符根目录保留原路径
 inline std::wstring FileDisplayName(const std::wstring& path) {
     size_t end = path.size();
     while (end > 0 && (path[end - 1] == L'\\' || path[end - 1] == L'/')) {

@@ -101,7 +101,7 @@ private:
                                  DWRITE_TEXT_ALIGNMENT alignment,
                                  DWRITE_PARAGRAPH_ALIGNMENT paragraph,
                                  bool ellipsis);
-    IDWriteInlineObject* EllipsisSign();
+    IDWriteInlineObject* EllipsisSign(TextStyle style);
     bool EnsureClipLayer(int depth);
     // 圆角裁剪几何按矩形缓存：滑动与静止期间图标矩形不变，
     // 每帧重建几何会让每帧产生数十次几何分配
@@ -136,8 +136,12 @@ private:
     std::unordered_map<std::wstring, LayoutEntry> layouts_;
     // 单调使用计数：所有缓存共用一条时间线，命中即刷新，淘汰只看相对新旧
     std::uint64_t use_clock_{0};
-    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis_;
-    bool ellipsis_attempted_{false};
+    // 省略号裁剪签名按文本样式缓存：省略号字形取自对应样式的文本格式，
+    // 空格式必然创建失败；失败按样式记录，不影响其它样式
+    std::array<Microsoft::WRL::ComPtr<IDWriteInlineObject>,
+               static_cast<size_t>(TextStyle::Count)>
+        ellipsis_signs_;
+    std::array<bool, static_cast<size_t>(TextStyle::Count)> ellipsis_attempted_{};
     Microsoft::WRL::ComPtr<ID2D1Layer> fade_layer_;
     float fade_width_{0.0f};
     float fade_height_{0.0f};

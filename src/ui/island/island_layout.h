@@ -44,9 +44,12 @@ struct IslandLayout {
     RectF play{};
     RectF next{};
     RectF list{};
-    RectF clear_button{};
     RectF drop_zone{};
     float row_height{56.0f};
+    // 行间距按页取值：列表页 4dip，暂存网格 8dip；绘制、命中与滚动只能读该字段
+    float row_gap{4.0f};
+    // 网格列数：仅暂存页大于 0，其余页为 0 表示单列列表
+    int columns{0};
     int visible_rows{0};
 };
 
@@ -57,11 +60,21 @@ IslandLayout ComputeLayout(IslandState state,
                            int file_count);
 RectF ListRowRect(const IslandLayout& layout, int index, float scroll_offset);
 RectF HoverPlayButton(const IslandMetrics& metrics);
-// 文件行操作按钮几何：绘制与命中同源
-RectF FileShowRect(const RectF& row);
-RectF FileRemoveRect(const RectF& row);
 // 截图卡片的缩略图区域：点击它用默认照片查看器打开原图
 RectF ScreenshotThumbRect(const RectF& row);
+
+// 暂存网格：行的数量、格子几何与坐标反查。
+// 索引约定为行主序（index = 行 × 列数 + 列），绘制、命中与拖出快照共用。
+int GridRowCount(int count, int columns);
+RectF GridCellRect(const IslandLayout& layout, int index, float scroll_offset);
+// 返回格子索引；格子间隙归前一格，末行空槽与列表外返回 -1
+int GridIndexAt(const IslandLayout& layout, float x, float y, float scroll_offset, int count);
+// 内容行数：网格页按行、列表页按条目，滚动边界统一经由该入口
+int ContentRowCount(const IslandLayout& layout, int count);
+
+// 滚动吸附：把滚动目标对齐到整行步长；末段允许非整行，clamp 优先，
+// 保证 max_scroll 不是步长整数倍时最后一行仍能完整到达。
+float SnapScrollToRow(float value, float step, float max_scroll);
 
 // 交互命中：绘制层与输入层共用同一几何契约，避免三处各自推导命中区域。
 struct IslandHit {
@@ -74,14 +87,12 @@ struct IslandHit {
         Previous,
         Next,
         Progress,
-        Clear,
         ClipboardRow,
         ScreenshotRow,
         // 截图卡片缩略图：点击用默认照片查看器打开原图
         ScreenshotImage,
-        FileRow,
-        FileShow,
-        FileRemove,
+        // 暂存网格的单个格子：单击选中、右键菜单操作、按住外拖
+        FileCell,
         ListSurface,
         DropZone,
         Blank,
@@ -109,7 +120,6 @@ struct IslandHitInput {
     int screenshot_count{0};
     // 当前页的滚动偏移：命中只发生在单页上，无需按页分别传入
     float scroll{0.0f};
-    int hover_row{-1};
     bool media_available{false};
     bool media_can_toggle{false};
     bool media_can_previous{false};
@@ -119,6 +129,16 @@ struct IslandHitInput {
 
 // 命中点位于胶囊/面板之外时返回 None。
 IslandHit HitTestIsland(const IslandHitInput& input);
+
+// 暂存格子按住后的手势归属：点击、拖动滚动与拖出三者互斥。
+// 拖出以"指针离开面板"为物理前提；滚动中要转入拖出，
+// 指针必须在离开面板之后继续外移一段距离，避免正常滚动被劫持成文件拖拽。
+enum class RowDragIntent { None, Scroll, DragOut };
+RowDragIntent ClassifyRowDrag(float dx,
+                              float dy,
+                              bool pointer_outside,
+                              float outside_extra,
+                              bool scrolling);
 
 // 形态切换的内容交接：旧内容先退场、新内容后入场，两段不重叠，
 // 避免两个完整布局在同一个窗口里叠画产生重影。
@@ -144,6 +164,12 @@ constexpr float kToastInSeconds = 0.16f;
 constexpr float kToastOutSeconds = 0.22f;
 // 按下后移动超过该距离才进入滚动，避免点击时的手抖被识别成拖动
 constexpr float kDragThresholdDip = 6.0f;
+// 拖出的出界位移门槛：格子内任意点距面板边缘至少 18dip，
+// 因此"离开面板"本身已满足该门槛，它只用于兜住几何变更后的假出界
+constexpr float kDragOutTravelDip = 12.0f;
+// 滚动中转出：离开面板后还需继续外移的径向距离；
+// 常规滚动在面板内完成，不会达到该门槛
+constexpr float kDragOutOutsideExtraDip = 24.0f;
 
 constexpr int kPeekIntentMs = 160;
 constexpr int kPeekLeaveMs = 160;

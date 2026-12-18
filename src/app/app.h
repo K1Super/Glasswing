@@ -54,6 +54,12 @@ public:
 private:
     struct PinDropResult;
     struct PinDropState;
+    // 拖出移动的共享收尾队列：工作线程只触碰该状态（shared_ptr 保活），
+    // 超时分离后也不访问 App 成员，与 pin_drop_ 同一生命周期纪律
+    struct StagingMoveQueue {
+        std::mutex mutex;
+        std::vector<std::pair<std::wstring, bool>> results;
+    };
 
     static LRESULT CALLBACK HostProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -93,9 +99,12 @@ private:
     void PlayExitAndWait(uint32_t budget_ms, bool shutdown);
     void PumpFor(uint32_t duration_ms);
     void PreloadPinnedIcons();
-    void QueueFileIcon(const std::wstring& path);
+    void QueueFileIcon(const std::wstring& path, int size);
     void ApplyPinDropResult(PinDropResult& result);
     void AddStagedFiles(const std::vector<std::wstring>& paths);
+    // 拖出移动收尾：提交工作线程确认原数据，完成后回投界面移除条目
+    void FinalizeStagingMove(const std::wstring& path, bool source_delete_required);
+    void TakeStagingMoveResults();
     void SetDockVisible(bool visible);
     void SetIslandVisible(bool visible);
     void ShowIslandFromTray();
@@ -159,6 +168,10 @@ private:
     std::unique_ptr<AsyncJob> icon_job_;
     std::unique_ptr<AsyncJob> action_job_;
     std::unique_ptr<AsyncJob> pin_job_;
+    // 拖出移动收尾专用线程：确认与外壳删除不得与图标提取排队竞争，
+    // 否则网络路径上的删除会拖住整个图标管线
+    std::unique_ptr<AsyncJob> drag_move_job_;
+    std::shared_ptr<StagingMoveQueue> drag_move_queue_{std::make_shared<StagingMoveQueue>()};
     std::set<std::wstring> pending_icons_;
     // 图标提取节流：失败后冷却 30 秒再重试，而不是整个会话永久缺图标
     std::map<std::wstring, std::uint64_t> icon_attempts_;

@@ -10,9 +10,15 @@ namespace {
 constexpr float kContentPad = 14.0f;
 constexpr float kArtworkSize = 108.0f;
 constexpr float kClipboardRow = 56.0f;
-constexpr float kFilesRow = 52.0f;
 constexpr float kScreenshotRow = 60.0f;
-constexpr float kRowGap = 4.0f;
+
+// 暂存页网格：三列、格子 116×87、间距 8、左右各留 4dip。
+// 背景块宽度由格子内边决定，文件名始终单行省略，不会因长名改变块尺寸。
+constexpr int kFileGridColumns = 3;
+constexpr float kFileCellHeight = 87.0f;
+constexpr float kFileCellGap = 8.0f;
+constexpr float kFileGridMargin = 4.0f;
+constexpr float kFileIconSize = 48.0f;
 
 // G1 展开态导航：四枚 40×32 图标页签水平居中。
 constexpr float kTabW = 40.0f;
@@ -47,7 +53,7 @@ IslandHit MakeHit(IslandHit::Kind kind, int index = -1, bool enabled = true) {
     return hit;
 }
 
-// 行命中只落在行本体上，行间 4dip 间隙归属列表空白。
+// 行命中只落在行本体上，行间间隙归属列表空白。
 int RowIndexAt(const IslandLayout& layout, float y, float scroll_offset, int count) {
     if (layout.row_height <= 0.0f || count <= 0) {
         return -1;
@@ -56,13 +62,33 @@ int RowIndexAt(const IslandLayout& layout, float y, float scroll_offset, int cou
     if (local < 0.0f) {
         return -1;
     }
-    const float step = layout.row_height + kRowGap;
+    const float step = layout.row_height + layout.row_gap;
     const int index = static_cast<int>(local / step);
     if (index < 0 || index >= count) {
         return -1;
     }
     const RectF row = ListRowRect(layout, index, scroll_offset);
     return y >= row.top && y <= row.bottom ? index : -1;
+}
+
+// 格子列宽由列表宽度派生，绘制与命中共用同一份结果，避免两处各自推导
+struct GridMetrics {
+    float cell_width{0.0f};
+    float pitch_x{0.0f};
+    float pitch_y{0.0f};
+};
+
+GridMetrics GridFor(const IslandLayout& layout) {
+    GridMetrics metrics;
+    if (layout.columns <= 0) {
+        return metrics;
+    }
+    const float usable = layout.list.width() - kFileGridMargin * 2.0f -
+                         static_cast<float>(layout.columns - 1) * layout.row_gap;
+    metrics.cell_width = std::max(0.0f, usable / static_cast<float>(layout.columns));
+    metrics.pitch_x = metrics.cell_width + layout.row_gap;
+    metrics.pitch_y = layout.row_height + layout.row_gap;
+    return metrics;
 }
 
 }  // namespace
@@ -151,35 +177,32 @@ IslandLayout ComputeLayout(IslandState state,
                        layout.play.right + 52.0f, controls_top + 39.0f};
         layout.row_height = 0.0f;
         layout.visible_rows = 0;
-        layout.clear_button = {};
         layout.drop_zone = {};
     } else if (tab == IslandTab::Clipboard) {
         layout.row_height = kClipboardRow;
         layout.list.top += 30.0f;
         layout.visible_rows = std::max(
-            0, static_cast<int>((layout.list.height() + kRowGap) / (kClipboardRow + kRowGap)));
-        // 清空与行操作都收进右键面板，列表头不再保留按钮
-        layout.clear_button = {};
+            0, static_cast<int>((layout.list.height() + layout.row_gap) /
+                                (layout.row_height + layout.row_gap)));
+        // 清空与行操作都收进右键面板，列表头不保留按钮
         layout.drop_zone = {};
     } else if (tab == IslandTab::Screenshots) {
         layout.row_height = kScreenshotRow;
         layout.list.top += 30.0f;
         layout.visible_rows = std::max(
-            0, static_cast<int>((layout.list.height() + kRowGap) / (kScreenshotRow + kRowGap)));
-        // 清空与行操作都收进右键面板，列表头不再保留按钮
-        layout.clear_button = {};
+            0, static_cast<int>((layout.list.height() + layout.row_gap) /
+                                (layout.row_height + layout.row_gap)));
+        // 清空与行操作都收进右键面板，列表头不保留按钮
         layout.drop_zone = {};
     } else {
-        layout.row_height = kFilesRow;
+        // 暂存页：桌面式图标网格，行高即格子高，行间距更大
+        layout.row_height = kFileCellHeight;
+        layout.row_gap = kFileCellGap;
+        layout.columns = kFileGridColumns;
         layout.list.top += 30.0f;
         layout.visible_rows = std::max(
-            0, static_cast<int>((layout.list.height() + kRowGap) / (kFilesRow + kRowGap)));
-        layout.clear_button = {layout.list.right - 52.0f,
-                               content.top + kContentTop + 4.0f, layout.list.right,
-                               content.top + kContentTop + 26.0f};
-        if (file_count <= 0) {
-            layout.clear_button = {};
-        }
+            0, static_cast<int>((layout.list.height() + layout.row_gap) /
+                                (layout.row_height + layout.row_gap)));
         layout.drop_zone = {layout.list.left, layout.list.top, layout.list.right,
                             layout.list.bottom};
         if (file_count > 0) {
@@ -190,9 +213,70 @@ IslandLayout ComputeLayout(IslandState state,
 }
 
 RectF ListRowRect(const IslandLayout& layout, int index, float scroll_offset) {
-    const float top = layout.list.top + static_cast<float>(index) * (layout.row_height + kRowGap) -
-                      scroll_offset;
+    const float top =
+        layout.list.top + static_cast<float>(index) * (layout.row_height + layout.row_gap) -
+        scroll_offset;
     return {layout.list.left, top, layout.list.right, top + layout.row_height};
+}
+
+int GridRowCount(int count, int columns) {
+    if (count <= 0 || columns <= 0) {
+        return 0;
+    }
+    return (count + columns - 1) / columns;
+}
+
+RectF GridCellRect(const IslandLayout& layout, int index, float scroll_offset) {
+    const GridMetrics grid = GridFor(layout);
+    if (layout.columns <= 0 || index < 0 || grid.cell_width <= 0.0f) {
+        return {};
+    }
+    const int column = index % layout.columns;
+    const int row = index / layout.columns;
+    const float left =
+        layout.list.left + kFileGridMargin + static_cast<float>(column) * grid.pitch_x;
+    const float top = layout.list.top + static_cast<float>(row) * grid.pitch_y - scroll_offset;
+    return {left, top, left + grid.cell_width, top + layout.row_height};
+}
+
+int GridIndexAt(const IslandLayout& layout, float x, float y, float scroll_offset, int count) {
+    const GridMetrics grid = GridFor(layout);
+    if (layout.columns <= 0 || count <= 0 || grid.cell_width <= 0.0f) {
+        return -1;
+    }
+    if (!Contains(layout.list, x, y)) {
+        return -1;
+    }
+    const float local_x = x - layout.list.left - kFileGridMargin;
+    const float local_y = y - layout.list.top + scroll_offset;
+    if (local_x < 0.0f || local_y < 0.0f) {
+        return -1;
+    }
+    // 格子间隙统一归属左格（左上格）：网格起点带 4dip 内边、格距按完整 pitch 推导，
+    // 缝隙整段落入前一格；否则每条缝都会变成点击即关闭面板的死区
+    int column = static_cast<int>(local_x / grid.pitch_x);
+    column = std::clamp(column, 0, layout.columns - 1);
+    const int row = static_cast<int>(local_y / grid.pitch_y);
+    if (row < 0) {
+        return -1;
+    }
+    const int index = row * layout.columns + column;
+    if (index < 0 || index >= count) {
+        return -1;
+    }
+    return index;
+}
+
+int ContentRowCount(const IslandLayout& layout, int count) {
+    return layout.columns > 0 ? GridRowCount(count, layout.columns) : count;
+}
+
+float SnapScrollToRow(float value, float step, float max_scroll) {
+    const float limit = std::max(0.0f, max_scroll);
+    if (step <= 0.0f) {
+        return std::clamp(value, 0.0f, limit);
+    }
+    return std::clamp(std::round(value / step) * step, 0.0f, limit);
 }
 
 RectF HoverPlayButton(const IslandMetrics& metrics) {
@@ -200,14 +284,6 @@ RectF HoverPlayButton(const IslandMetrics& metrics) {
     const float right = metric::kWindowPad + metrics.width - 13.0f;
     const float top = metric::kWindowPad + (metrics.height - size) * 0.5f;
     return {right - size, top, right, top + size};
-}
-
-RectF FileShowRect(const RectF& row) {
-    return {row.right - 96.0f, row.top + 14.0f, row.right - 52.0f, row.top + 38.0f};
-}
-
-RectF FileRemoveRect(const RectF& row) {
-    return {row.right - 48.0f, row.top + 14.0f, row.right - 4.0f, row.top + 38.0f};
 }
 
 RectF ScreenshotThumbRect(const RectF& row) {
@@ -226,13 +302,10 @@ bool IslandHit::actionable() const {
         case Kind::Previous:
         case Kind::Next:
         case Kind::Progress:
-        case Kind::Clear:
         case Kind::ClipboardRow:
         case Kind::ScreenshotRow:
         case Kind::ScreenshotImage:
-        case Kind::FileRow:
-        case Kind::FileShow:
-        case Kind::FileRemove:
+        case Kind::FileCell:
             return true;
         default:
             return false;
@@ -241,7 +314,7 @@ bool IslandHit::actionable() const {
 
 bool IslandHit::scrollable() const {
     return kind == Kind::ClipboardRow || kind == Kind::ScreenshotRow ||
-           kind == Kind::ScreenshotImage || kind == Kind::FileRow ||
+           kind == Kind::ScreenshotImage || kind == Kind::FileCell ||
            kind == Kind::ListSurface;
 }
 
@@ -289,11 +362,6 @@ IslandHit HitTestIsland(const IslandHitInput& input) {
         return MakeHit(IslandHit::Kind::Blank, -1, false);
     }
 
-    if (layout.clear_button.width() > 0.0f &&
-        Contains(layout.clear_button, input.x, input.y, kHitSlop)) {
-        return MakeHit(IslandHit::Kind::Clear);
-    }
-
     if (!Contains(layout.list, input.x, input.y)) {
         return MakeHit(IslandHit::Kind::Blank, -1, false);
     }
@@ -326,22 +394,36 @@ IslandHit HitTestIsland(const IslandHitInput& input) {
         return MakeHit(IslandHit::Kind::ListSurface, -1, false);
     }
 
-    const int row = RowIndexAt(layout, input.y, input.scroll, input.file_count);
-    if (row >= 0) {
-        const RectF row_rect = ListRowRect(layout, row, input.scroll);
-        if (input.hover_row == row) {
-            // 行操作只在悬停行上可见；可见时才是可命中控件。
-            // 两个按钮之间只留 4dip，命中不外扩，避免“显示/移除”互相抢占。
-            if (Contains(FileShowRect(row_rect), input.x, input.y)) {
-                return MakeHit(IslandHit::Kind::FileShow, row);
-            }
-            if (Contains(FileRemoveRect(row_rect), input.x, input.y)) {
-                return MakeHit(IslandHit::Kind::FileRemove, row);
-            }
-        }
-        return MakeHit(IslandHit::Kind::FileRow, row);
+    const int cell = GridIndexAt(layout, input.x, input.y, input.scroll, input.file_count);
+    if (cell >= 0) {
+        return MakeHit(IslandHit::Kind::FileCell, cell);
     }
     return MakeHit(IslandHit::Kind::ListSurface, -1, false);
+}
+
+RowDragIntent ClassifyRowDrag(float dx,
+                              float dy,
+                              bool pointer_outside,
+                              float outside_extra,
+                              bool scrolling) {
+    if (scrolling) {
+        // 滚动中把指针拖出面板并继续外移：外拖意图成立，转入拖出；
+        // 面板内始终继续滚动，纵向摆动手腕不会劫持成 OLE 拖拽
+        return pointer_outside &&
+                       outside_extra > island_timing::kDragOutOutsideExtraDip
+                   ? RowDragIntent::DragOut
+                   : RowDragIntent::Scroll;
+    }
+    if (pointer_outside) {
+        const float travel = std::sqrt(dx * dx + dy * dy);
+        if (travel > island_timing::kDragOutTravelDip) {
+            return RowDragIntent::DragOut;
+        }
+    }
+    if (std::abs(dy) > island_timing::kDragThresholdDip) {
+        return RowDragIntent::Scroll;
+    }
+    return RowDragIntent::None;
 }
 
 float ContentOutAlpha(float morph_unit) {

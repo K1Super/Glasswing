@@ -4,6 +4,7 @@
 #include "platform/app_identity.h"
 #include "platform/autostart.h"
 #include "platform/catalog_events.h"
+#include "platform/drag_source.h"
 #include "platform/log.h"
 #include "platform/shell_icon.h"
 #include "platform/shortcut.h"
@@ -447,6 +448,10 @@ int App::Run(HINSTANCE instance) {
         [host]() { PostMessageW(host, msg::kImagesReady, 0, 0); });
     action_job_ = std::make_unique<AsyncJob>();
     pin_job_ = std::make_unique<AsyncJob>();
+    // 拖出移动收尾独立成线：外壳删除可能落在网络路径上，
+    // 与图标提取共用队列会让一次慢删除拖住全部图标管线
+    drag_move_job_ = std::make_unique<AsyncJob>(
+        [host]() { PostMessageW(host, msg::kStagingMoveDone, 0, 0); });
 
     if (!CreateUi()) {
         Log::Error("界面创建失败");
@@ -573,14 +578,16 @@ bool App::CreateUi() {
     actions.add_files = [this](const std::vector<std::wstring>& paths) {
         AddStagedFiles(paths);
     };
-    actions.remove_file = [this](const std::wstring& path) {
+    actions.remove_file = [this](const std::wstring& path) -> bool {
         if (staging_.Remove(path)) {
             if (file_status_) {
                 file_status_->Forget(path);
             }
             QueueStagingSave();
             island_->OnStagingChanged();
+            return true;
         }
+        return false;
     };
     actions.clear_files = [this]() {
         if (file_status_) {
@@ -603,7 +610,12 @@ bool App::CreateUi() {
             Log::Warn("定位任务投递失败: " + WideToUtf8(path));
         }
     };
-    actions.ensure_file_icon = [this](const std::wstring& path) { QueueFileIcon(path); };
+    actions.ensure_file_icon = [this](const std::wstring& path, int size) {
+        QueueFileIcon(path, size);
+    };
+    actions.finalize_move = [this](const std::wstring& path, bool source_delete_required) {
+        FinalizeStagingMove(path, source_delete_required);
+    };
     island_->SetActions(std::move(actions));
     return true;
 }
@@ -656,6 +668,9 @@ void App::Shutdown() {
     if (pin_job_) {
         pin_job_->RequestStop();
     }
+    if (drag_move_job_) {
+        drag_move_job_->RequestStop();
+    }
 
     const uint64_t deadline = GetTickCount64() + 2000;
     clipboard_.WaitStopped(RemainingMs(deadline));
@@ -675,6 +690,9 @@ void App::Shutdown() {
     if (pin_job_) {
         pin_job_->JoinFor(RemainingMs(deadline));
     }
+    if (drag_move_job_) {
+        drag_move_job_->JoinFor(RemainingMs(deadline));
+    }
     if (persistence_) {
         persistence_->Flush();
     }
@@ -682,6 +700,7 @@ void App::Shutdown() {
     icon_job_.reset();
     action_job_.reset();
     pin_job_.reset();
+    drag_move_job_.reset();
     if (pin_drop_) {
         // 共享状态与 App 解耦：置为不可用后，被分离的线程不会再投递结果
         std::lock_guard<std::mutex> lock(pin_drop_->mutex);
@@ -931,6 +950,10 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             }
             return 0;
         }
+        case msg::kStagingMoveDone:
+            // 拖出移动收尾回投：条目移除与反馈只在真实结果上执行
+            TakeStagingMoveResults();
+            return 0;
         case WM_QUERYENDSESSION:
             // 关机/注销：压缩退场并在有界预算内泵消息，超时也立即放行
             if (!shutting_down_) {
@@ -1247,11 +1270,11 @@ void App::PreloadPinnedIcons() {
     }
 }
 
-void App::QueueFileIcon(const std::wstring& path) {
+void App::QueueFileIcon(const std::wstring& path, int size) {
     if (!icon_job_) {
         return;
     }
-    const std::wstring key = IconKey(path, L"", 48);
+    const std::wstring key = IconKey(path, L"", size);
     if (icons_->Peek(key) || pending_icons_.find(key) != pending_icons_.end()) {
         return;
     }
@@ -1260,8 +1283,8 @@ void App::QueueFileIcon(const std::wstring& path) {
     }
     pending_icons_.insert(key);
     auto icons = icons_;
-    if (!icon_job_->SubmitCommand([icons, key, path]() {
-            icons->Ensure(key, path, L"", 48);
+    if (!icon_job_->SubmitCommand([icons, key, path, size]() {
+            icons->Ensure(key, path, L"", size);
         })) {
         pending_icons_.erase(key);
     }
@@ -1298,7 +1321,6 @@ void App::AddStagedFiles(const std::vector<std::wstring>& paths) {
     for (const auto& path : paths) {
         if (staging_.Add(path)) {
             changed = true;
-            QueueFileIcon(path);
         }
     }
     if (!changed) {
@@ -1306,7 +1328,80 @@ void App::AddStagedFiles(const std::vector<std::wstring>& paths) {
     }
     QueueStagingSave();
     if (island_) {
+        // 图标请求由灵动岛按当前 DPI 发起：暂存页可见时立即提取新条目
         island_->OnStagingChanged();
+    }
+}
+
+void App::FinalizeStagingMove(const std::wstring& path, bool source_delete_required) {
+    if (!drag_move_job_ || !drag_move_queue_ || path.empty()) {
+        return;
+    }
+    // 提交前复核条目仍存在：拖出与收尾之间用户可能已通过菜单移除
+    if (!staging_.items().empty() &&
+        std::find_if(staging_.items().begin(), staging_.items().end(),
+                     [&path](const std::wstring& item) {
+                         return item.size() == path.size() &&
+                                _wcsicmp(item.c_str(), path.c_str()) == 0;
+                     }) == staging_.items().end()) {
+        return;
+    }
+    const std::wstring target = path;
+    const bool delete_required = source_delete_required;
+    const HWND host = host_;
+    std::shared_ptr<StagingMoveQueue> queue = drag_move_queue_;
+    if (!drag_move_job_->SubmitCommand([queue, host, target, delete_required]() {
+            // 跨进程确认与外壳删除全部在工作线程执行：
+            // 存在性查询与 SHFileOperation 在网络路径上都可能是秒级阻塞
+            SourceMoveOps ops;
+            ops.presence = [](const std::wstring& item) {
+                return QueryPathPresence(item);
+            };
+            ops.remove = [](const std::wstring& item) {
+                return RemovePathViaShell(item);
+            };
+            const bool moved = ConfirmSourceMoved({target}, delete_required, ops);
+            {
+                std::lock_guard<std::mutex> lock(queue->mutex);
+                queue->results.emplace_back(target, moved);
+            }
+            PostMessageW(host, msg::kStagingMoveDone, 0, 0);
+        })) {
+        // 队列已满：保留条目并给出真实反馈，绝不静默吞掉失败
+        if (island_) {
+            island_->NotifyMoveFinalized(false);
+        }
+    }
+}
+
+void App::TakeStagingMoveResults() {
+    if (!drag_move_queue_) {
+        return;
+    }
+    std::vector<std::pair<std::wstring, bool>> results;
+    {
+        std::lock_guard<std::mutex> lock(drag_move_queue_->mutex);
+        results.swap(drag_move_queue_->results);
+    }
+    for (const auto& [path, moved] : results) {
+        if (!moved) {
+            // 未能确认原数据已移走：保留条目与持久化，只反馈失败
+            if (island_) {
+                island_->NotifyMoveFinalized(false);
+            }
+            continue;
+        }
+        if (!staging_.Remove(path)) {
+            // 条目已被用户提前移除或清空：数据一致，无需反馈
+            continue;
+        }
+        if (file_status_) {
+            file_status_->Forget(path);
+        }
+        QueueStagingSave();
+        if (island_) {
+            island_->NotifyMoveFinalized(true);
+        }
     }
 }
 

@@ -48,6 +48,14 @@ public:
                                         DWORD,
                                         POINTL point,
                                         DWORD* effect) override {
+        // 自身拖出：把暂存文件拖回面板时必须拒绝，
+        // 否则会被当成一次外部拖入重新暂存并给出错误提示
+        if (RejectsSelfDrag()) {
+            if (effect != nullptr) {
+                *effect = DROPEFFECT_NONE;
+            }
+            return S_OK;
+        }
         paths_ = PathsFromDataObject(data);
         acceptable_ = !paths_.empty();
         if (owner_ != nullptr && acceptable_) {
@@ -61,6 +69,12 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL point, DWORD* effect) override {
+        if (RejectsSelfDrag()) {
+            if (effect != nullptr) {
+                *effect = DROPEFFECT_NONE;
+            }
+            return S_OK;
+        }
         if (owner_ != nullptr && acceptable_) {
             owner_->ExternalDragOver(POINT{point.x, point.y}, true);
         }
@@ -71,6 +85,10 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE DragLeave() override {
+        // 自身拖出的离开不改变任何拖入状态：进入时从未登记过
+        if (RejectsSelfDrag()) {
+            return S_OK;
+        }
         if (owner_ != nullptr) {
             owner_->ExternalDragLeave();
         }
@@ -80,6 +98,12 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Drop(IDataObject*, DWORD, POINTL point, DWORD* effect) override {
+        if (RejectsSelfDrag()) {
+            if (effect != nullptr) {
+                *effect = DROPEFFECT_NONE;
+            }
+            return S_OK;
+        }
         if (owner_ != nullptr) {
             owner_->ExternalDrop(POINT{point.x, point.y}, acceptable_);
         }
@@ -93,6 +117,17 @@ public:
 
 private:
     ~IslandDropTarget() = default;
+
+    // 拖出在本线程模态阻塞，期间不存在外部拖入：拖出态即自身拖拽。
+    // 四个入口统一清空残留数据，避免进入早退时 acceptable_ 被后续 DragOver 复用
+    bool RejectsSelfDrag() {
+        if (owner_ != nullptr && owner_->drag_out_active_) {
+            paths_.clear();
+            acceptable_ = false;
+            return true;
+        }
+        return false;
+    }
 
     std::atomic<ULONG> references_{1};
     IslandWindow* owner_{nullptr};

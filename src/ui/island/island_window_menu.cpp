@@ -55,7 +55,7 @@ bool IslandWindow::OpenContextMenu(POINT client) {
     if (menu_ == nullptr || state_ != IslandState::Expanded) {
         return false;
     }
-    if (tab_ != IslandTab::Clipboard && tab_ != IslandTab::Screenshots) {
+    if (tab_ == IslandTab::Media) {
         return false;
     }
     const float unit = static_cast<float>(dpi());
@@ -64,6 +64,7 @@ bool IslandWindow::OpenContextMenu(POINT client) {
     const IslandHit hit = ResolveHit(x, y);
 
     std::uint64_t entry_id = 0;
+    std::wstring path;
     std::vector<MenuItem> items;
     if (tab_ == IslandTab::Clipboard) {
         if (hit.kind == IslandHit::Kind::ClipboardRow) {
@@ -83,7 +84,7 @@ bool IslandWindow::OpenContextMenu(POINT client) {
         } else {
             return false;
         }
-    } else {
+    } else if (tab_ == IslandTab::Screenshots) {
         if (hit.kind == IslandHit::Kind::ScreenshotRow ||
             hit.kind == IslandHit::Kind::ScreenshotImage) {
             const auto& entries = screenshots_.entries();
@@ -106,6 +107,27 @@ bool IslandWindow::OpenContextMenu(POINT client) {
             items.push_back(Divider());
             items.push_back(Action(L"清理全部截图", IslandMenuCommand::Clear, true));
         }
+    } else {
+        // 暂存页与「最近复制」同一设计：格子操作与清空全部收进右键面板
+        if (hit.kind == IslandHit::Kind::FileCell) {
+            const auto& files = staging_.items();
+            if (hit.index < 0 || hit.index >= static_cast<int>(files.size())) {
+                return false;
+            }
+            path = files[static_cast<size_t>(hit.index)];
+            // 选中跟随右键目标：避免高亮停在另一个格子上造成"操作了高亮项"的错觉
+            selected_file_ = path;
+            Refresh();
+            items.push_back(Action(L"在文件夹中显示", IslandMenuCommand::RevealFile));
+            items.push_back(Divider());
+            items.push_back(Action(L"移除", IslandMenuCommand::Remove, true));
+            items.push_back(Divider());
+            items.push_back(Action(L"清理全部暂存", IslandMenuCommand::Clear, true));
+        } else if (hit.kind == IslandHit::Kind::ListSurface && ItemCountFor(tab_) > 0) {
+            items.push_back(Action(L"清理全部暂存", IslandMenuCommand::Clear, true));
+        } else {
+            return false;
+        }
     }
     if (items.empty()) {
         return false;
@@ -117,14 +139,15 @@ bool IslandWindow::OpenContextMenu(POINT client) {
     }
     const IslandTab tab = tab_;
     menu_->Open(anchor, std::move(items),
-                [this, tab, entry_id](int command) {
-                    ApplyMenuCommand(command, tab, entry_id);
+                [this, tab, entry_id, path](int command) {
+                    ApplyMenuCommand(command, tab, entry_id, path);
                 },
                 MenuPlacement::AtAnchor);
     return true;
 }
 
-void IslandWindow::ApplyMenuCommand(int command, IslandTab tab, std::uint64_t entry_id) {
+void IslandWindow::ApplyMenuCommand(int command, IslandTab tab, std::uint64_t entry_id,
+                                    const std::wstring& path) {
     switch (static_cast<IslandMenuCommand>(command)) {
         case IslandMenuCommand::Copy:
             if (tab == IslandTab::Clipboard) {
@@ -137,27 +160,41 @@ void IslandWindow::ApplyMenuCommand(int command, IslandTab tab, std::uint64_t en
             if (entry_id == 0 || !actions_.open_path) {
                 return;
             }
-            const std::wstring path = screenshots_.FilePath(entry_id);
-            if (!path.empty()) {
-                actions_.open_path(path);
+            const std::wstring file = screenshots_.FilePath(entry_id);
+            if (!file.empty()) {
+                actions_.open_path(file);
             }
             return;
         }
         case IslandMenuCommand::RevealFile: {
+            if (tab == IslandTab::Files) {
+                if (!path.empty() && actions_.reveal_path) {
+                    actions_.reveal_path(path);
+                }
+                return;
+            }
             if (entry_id == 0 || !actions_.reveal_path) {
                 return;
             }
-            const std::wstring path = screenshots_.FilePath(entry_id);
-            if (!path.empty()) {
-                actions_.reveal_path(path);
+            const std::wstring file = screenshots_.FilePath(entry_id);
+            if (!file.empty()) {
+                actions_.reveal_path(file);
             }
             return;
         }
         case IslandMenuCommand::Remove:
             if (tab == IslandTab::Clipboard) {
                 RemoveClipboardEntry(entry_id);
-            } else {
+            } else if (tab == IslandTab::Screenshots) {
                 RemoveScreenshotEntry(entry_id);
+            } else if (!path.empty()) {
+                // 暂存格移除统一收进右键菜单
+                if (selected_file_ == path) {
+                    selected_file_.clear();
+                }
+                if (actions_.remove_file) {
+                    actions_.remove_file(path);
+                }
             }
             return;
         case IslandMenuCommand::Clear:
