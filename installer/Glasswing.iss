@@ -22,6 +22,10 @@ UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=classic
+; 编译器默认把向导放大到 120% 并按 DPI 额外加宽，显式回到 100% 并关闭宽高比补偿，
+; 安装与卸载窗口保持经典尺寸
+WizardSizePercent=100,100
+WizardKeepAspectRatio=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
@@ -33,6 +37,16 @@ VersionInfoVersion={#AppVersion}.0
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+
+[LangOptions]
+; 编译器默认把界面字体改为 9 点 Segoe UI 并按字体放大整套版式，仅调百分比仍偏大；
+; 显式恢复 8 点 Tahoma 与原始换算基准，安装与卸载窗口回到紧凑的经典尺寸
+DialogFontName=Tahoma
+DialogFontSize=8
+DialogFontBaseScaleHeight=13
+DialogFontBaseScaleWidth=6
+WelcomeFontName=Verdana
+WelcomeFontSize=12
 
 [Tasks]
 Name: "autostart"; Description: "开机时自动启动 Glasswing"; GroupDescription: "启动选项:"; Flags: checkedonce

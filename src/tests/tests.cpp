@@ -1337,7 +1337,10 @@ void TestDropFilesBuffer() {
     Check(parsed.size() == 3 && parsed[0] == L"C:\\dir", "目录尾随分隔符被裁剪");
     Check(parsed.size() == 3 && parsed[1] == L"D:\\a.txt", "普通文件路径保持原样");
     Check(parsed.size() == 3 && parsed[2] == L"\\\\server\\share\\", "UNC 共享根不被裁剪");
-    Check(parsed.size() == 3 && cursor[1] == L'\0', "路径区以双 NUL 结尾");
+    // 循环停在末尾填充的 NUL 上，cursor 之后恰好是缓冲区末尾才算双 NUL 收尾
+    const auto* path_end = reinterpret_cast<const wchar_t*>(bytes.data() + bytes.size());
+    Check(parsed.size() == 3 && cursor[0] == L'\0' && cursor + 1 == path_end,
+          "路径区以双 NUL 结尾");
 
     Check(gw::BuildDropFilesBuffer({L"C:\\", L"C:", L"\\\\?\\C:\\dir\\"}, &bytes),
           "根与扩展前缀载荷构造成功");
