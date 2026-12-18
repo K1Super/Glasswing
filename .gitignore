@@ -8,3 +8,4 @@ dist/
 .idea/
 *.user
 CMakeUserPresets.json
+build-full.log
