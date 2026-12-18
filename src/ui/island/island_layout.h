@@ -77,6 +77,8 @@ int ContentRowCount(const IslandLayout& layout, int count);
 float SnapScrollToRow(float value, float step, float max_scroll);
 
 // 交互命中：绘制层与输入层共用同一几何契约，避免三处各自推导命中区域。
+// 表面分为四层：控件、内容表面、壳层留白、窗口之外；
+// 只有壳层留白是面板内的关闭目标，内容表面一律惰性。
 struct IslandHit {
     enum class Kind {
         None,
@@ -91,24 +93,36 @@ struct IslandHit {
         ScreenshotRow,
         // 截图卡片缩略图：点击用默认照片查看器打开原图
         ScreenshotImage,
-        // 暂存网格的单个格子：单击选中、右键菜单操作、按住外拖
+        // 暂存网格的单个格子：悬停高亮、右键菜单操作、按住外拖
         FileCell,
-        ListSurface,
+        // 内容表面：封面、文字、控件与页签之间的缝隙、页头带、行间隙、
+        // 列表空区、网格空槽。惰性表面既不关闭面板也不穿透，
+        // 列表视口内的惰性面仍可发起拖动滚动。
+        ContentSurface,
+        // 空暂存投放区：文件投放表面，按下不关闭也不滚动
         DropZone,
-        Blank,
+        // 壳层留白：内边距环、圆角衬边、页签带两侧留白，
+        // 这是面板内唯一的关闭目标
+        ShellBlank,
     };
 
     Kind kind{Kind::None};
     int index{-1};
     // 控件存在但当前不可执行（例如不可切歌）时为 false：光标保持箭头，
-    // 按下也不会被当成空白区关闭面板。
+    // 按下也不会被当成关闭目标。
     bool enabled{false};
 
     bool operator==(const IslandHit& other) const = default;
     bool actionable() const;
-    // 列表行与列表空白都可以发起拖动滚动
+    // 控件、行、格子与列表视口的内容表面都可以发起拖动滚动
     bool scrollable() const;
 };
+
+// 壳层留白带：面板内唯一可关闭区域。
+// 判定为正向集合——只有内边距环与圆角衬边（落在圆角内容之外）、
+// 以及页签带内页签行两侧的留白属于该带，其余位置一律是内容表面。
+// 传入坐标须已确认落在窗口矩形之内。
+bool ShellBlankContains(const IslandLayout& layout, float radius, float x, float y);
 
 struct IslandHitInput {
     IslandState state{IslandState::Compact};

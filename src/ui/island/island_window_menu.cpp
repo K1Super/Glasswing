@@ -79,7 +79,7 @@ bool IslandWindow::OpenContextMenu(POINT client) {
             items.push_back(Action(L"移除", IslandMenuCommand::Remove, true));
             items.push_back(Divider());
             items.push_back(Action(L"清理全部剪贴板", IslandMenuCommand::Clear, true));
-        } else if (hit.kind == IslandHit::Kind::ListSurface && ItemCountFor(tab_) > 0) {
+        } else if (hit.kind == IslandHit::Kind::ContentSurface && ItemCountFor(tab_) > 0) {
             items.push_back(Action(L"清理全部剪贴板", IslandMenuCommand::Clear, true));
         } else {
             return false;
@@ -92,7 +92,7 @@ bool IslandWindow::OpenContextMenu(POINT client) {
                 return false;
             }
             entry_id = entries[static_cast<size_t>(hit.index)].meta.id;
-        } else if (hit.kind == IslandHit::Kind::ListSurface && ItemCountFor(tab_) > 0) {
+        } else if (hit.kind == IslandHit::Kind::ContentSurface && ItemCountFor(tab_) > 0) {
             items.push_back(Action(L"清理全部截图", IslandMenuCommand::Clear, true));
         } else {
             return false;
@@ -115,15 +115,12 @@ bool IslandWindow::OpenContextMenu(POINT client) {
                 return false;
             }
             path = files[static_cast<size_t>(hit.index)];
-            // 选中跟随右键目标：避免高亮停在另一个格子上造成"操作了高亮项"的错觉
-            selected_file_ = path;
-            Refresh();
             items.push_back(Action(L"在文件夹中显示", IslandMenuCommand::RevealFile));
             items.push_back(Divider());
             items.push_back(Action(L"移除", IslandMenuCommand::Remove, true));
             items.push_back(Divider());
             items.push_back(Action(L"清理全部暂存", IslandMenuCommand::Clear, true));
-        } else if (hit.kind == IslandHit::Kind::ListSurface && ItemCountFor(tab_) > 0) {
+        } else if (hit.kind == IslandHit::Kind::ContentSurface && ItemCountFor(tab_) > 0) {
             items.push_back(Action(L"清理全部暂存", IslandMenuCommand::Clear, true));
         } else {
             return false;
@@ -189,9 +186,6 @@ void IslandWindow::ApplyMenuCommand(int command, IslandTab tab, std::uint64_t en
                 RemoveScreenshotEntry(entry_id);
             } else if (!path.empty()) {
                 // 暂存格移除统一收进右键菜单
-                if (selected_file_ == path) {
-                    selected_file_.clear();
-                }
                 if (actions_.remove_file) {
                     actions_.remove_file(path);
                 }

@@ -45,4 +45,47 @@ bool IsScreenshotClipboardSource(std::wstring_view exe_name,
 // 截图目录中的候选文件：只接受常见位图扩展名。
 bool IsScreenshotImageFile(std::wstring_view file_name);
 
+// 显示器尺寸快照：单屏与并集尺寸都参与 explorer 整屏截图判定。
+struct MonitorSize {
+    int width{0};
+    int height{0};
+};
+// 仅由界面线程调用：避免在工作线程并发枚举显示器。
+std::vector<MonitorSize> EnumerateMonitorSizes();
+bool MonitorSizesMatch(const std::vector<MonitorSize>& sizes, int width, int height);
+
+// 截图提示去重：同像素画面在时间窗内只提示一次，跨通道共用同一份历史。
+inline constexpr std::uint64_t kScreenshotNoticeCoalesceMs = 8000;
+inline constexpr std::uint64_t kScreenshotFileFreshMs = 15000;
+
+struct ScreenshotSignalRecord {
+    std::uint64_t hash{0};
+    std::uint64_t event_ms{0};
+};
+
+class ScreenshotSignalHistory {
+public:
+    static constexpr std::size_t kCapacity = 16;
+
+    // 未命中同哈希记录时接受并登记；超容量淘汰最旧记录
+    bool Record(std::uint64_t hash, std::uint64_t event_ms, std::uint64_t window_ms);
+    void Clear();
+    const std::vector<ScreenshotSignalRecord>& records() const { return records_; }
+
+private:
+    std::vector<ScreenshotSignalRecord> records_;
+};
+
+bool ShouldAcceptScreenshotNotice(ScreenshotSignalHistory& history,
+                                  std::uint64_t hash,
+                                  std::uint64_t event_ms,
+                                  std::uint64_t window_ms);
+
+// 文件写入时间落在事件时间前 15s 至后 2s 之间视为本次截图的新鲜写入
+bool IsFreshScreenshotWrite(std::uint64_t write_ms,
+                            std::uint64_t event_ms,
+                            std::uint64_t window_ms);
+// 读取文件最后写入时间（Unix 毫秒）；失败返回 0
+std::uint64_t FileLastWriteUnixMs(const std::wstring& path);
+
 }  // namespace gw

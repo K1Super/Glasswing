@@ -39,9 +39,10 @@ IslandHit IslandWindow::ResolveHit(float x, float y) const {
     IslandHit hit = HitTestIsland(input);
     if (hit.kind == IslandHit::Kind::None && state_ == IslandState::Expanded &&
         ExpandedSurfaceContains(x, y)) {
-        // 展开面板独占整个窗口矩形：圆角外的透明衬边按空白处理，
+        // 展开面板独占整个窗口矩形：圆角外的透明衬边属于壳层留白，
         // 点击它必须关闭面板，不能穿透到桌面形成无法关闭的死区
-        hit.kind = IslandHit::Kind::Blank;
+        hit.kind = IslandHit::Kind::ShellBlank;
+        hit.enabled = false;
     }
     return hit;
 }
@@ -66,7 +67,7 @@ bool IslandWindow::HasPeekContent() const {
 }
 
 bool IslandWindow::IsBlocked(POINT client) const {
-    if (!visible_ || morphing_) {
+    if (!visible_ || immersive_suppressed_ || morphing_) {
         return false;
     }
     const float unit = static_cast<float>(dpi());
@@ -83,7 +84,7 @@ bool IslandWindow::IsBlocked(POINT client) const {
 bool IslandWindow::HitTest(POINT client) const {
     // 可见即可命中：形变期间的点击由各输入处理器内部忽略，
     // 不能整窗返回 HTTRANSPARENT，否则点击会穿透到下方窗口并误触
-    if (!visible_ || presence() != Presence::Shown) {
+    if (!visible_ || immersive_suppressed_ || presence() != Presence::Shown) {
         return false;
     }
     const float unit = static_cast<float>(dpi());
@@ -91,7 +92,7 @@ bool IslandWindow::HitTest(POINT client) const {
     const float y = static_cast<float>(client.y) * 96.0f / unit;
     if (state_ == IslandState::Expanded) {
         // 展开面板独占整个窗口矩形：圆角之外的透明衬边也属于面板表面，
-        // 命中它才能按空白关闭，不会穿透到桌面
+        // 命中它才能按壳层留白关闭，不会穿透到桌面
         return ExpandedSurfaceContains(x, y);
     }
     const float width = static_cast<float>(final_rect().right - final_rect().left) * 96.0f / unit;
@@ -103,7 +104,7 @@ bool IslandWindow::HitTest(POINT client) const {
 }
 
 bool IslandWindow::IsInteractive(POINT client) const {
-    if (!visible_ || morphing_) {
+    if (!visible_ || immersive_suppressed_ || morphing_) {
         return false;
     }
     const float unit = static_cast<float>(dpi());
@@ -112,7 +113,24 @@ bool IslandWindow::IsInteractive(POINT client) const {
     return ResolveHit(x, y).actionable();
 }
 
+bool IslandWindow::OverrideCursor(POINT, LPCWSTR& cursor) const {
+    if (!drag_out_active_) {
+        return false;
+    }
+    // 拖拽期间光标保持普通箭头：不因经过岛内可交互控件而切换手型或禁止光标
+    cursor = IDC_ARROW;
+    return true;
+}
+
+bool IslandWindow::DefersRender() const {
+    // 拖出会话在 OLE 模态循环内执行：禁止重入同步绘制，收尾后统一补绘
+    return drag_out_active_;
+}
+
 void IslandWindow::UpdateCursorHover(float x, float y) {
+    if (!IsSurfaceActive()) {
+        return;
+    }
     const IslandHit hit = ResolveHit(x, y);
     int next_id = -1;
     int next_row = -1;
@@ -173,7 +191,7 @@ void IslandWindow::UpdateCursorHover(float x, float y) {
 }
 
 void IslandWindow::StartHoverAudit() {
-    if (hover_audit_armed_ || hwnd() == nullptr) {
+    if (!IsSurfaceActive() || hover_audit_armed_ || hwnd() == nullptr) {
         return;
     }
     if (SetTimer(hwnd(), kHoverAuditTimer, island_timing::kHoverAuditMs, nullptr) != 0) {
@@ -192,7 +210,7 @@ void IslandWindow::StopHoverAudit() {
 }
 
 void IslandWindow::ArmPeekLeaveIfPointerOutside() {
-    if (!visible_ || presence() != Presence::Shown || state_ != IslandState::Peek ||
+    if (!IsSurfaceActive() || presence() != Presence::Shown || state_ != IslandState::Peek ||
         morphing_ || pressed_ || seeking_ || dragging_scroll_ || hover_leave_armed_) {
         return;
     }
@@ -232,8 +250,11 @@ void IslandWindow::BeginPress(const IslandHit& hit, float x, float y) {
     drag_last_y_ = y;
     drag_last_ms_ = AnimationClockSeconds();
     SetCapture(hwnd());
-    if (hit.kind == IslandHit::Kind::Expand) {
-        // 胶囊按下即振翅，与任务栏徽记共用同一条点击脉冲曲线
+    const bool logo_tab_press =
+        state_ == IslandState::Expanded && hit.kind == IslandHit::Kind::Tab &&
+        hit.index == static_cast<int>(IslandTab::Media);
+    if (hit.kind == IslandHit::Kind::Expand || logo_tab_press) {
+        // 胶囊与展开面板品牌页签按下即振翅，与任务栏徽记共用同一条点击脉冲曲线
         logo_motion_.Pulse(AnimationClockSeconds(), kLogoClickPulse);
     }
     StartFrames();
@@ -326,7 +347,7 @@ void IslandWindow::EndScrollDrag() {
 }
 
 void IslandWindow::OnLeftButtonDown(POINT point) {
-    if (presence() != Presence::Shown || !visible_) {
+    if (presence() != Presence::Shown || !visible_ || immersive_suppressed_) {
         return;
     }
     // 拖出期间 OLE 模态循环可能重入分发本窗口消息：不接受新的按下
@@ -344,15 +365,15 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
         if (to_state_ == IslandState::Peek) {
             SetState(IslandState::Expanded);
         } else if (to_state_ == IslandState::Expanded) {
-            // 展开形变途中点击空白仍是一次关闭意图：
+            // 展开形变途中点击壳层留白仍是一次关闭意图：
             // 紧跟展开之后的点击不能被形变时长吞掉
             const float unit = static_cast<float>(dpi());
             const float x = static_cast<float>(point.x) * 96.0f / unit;
             const float y = static_cast<float>(point.y) * 96.0f / unit;
             const IslandHit hit = ResolveHit(x, y);
-            if (!hit.actionable()) {
-                // 形变途中控件不可用，只有落在控件上的点击被忽略；
-                // 其余位置都按空白关闭处理，避免动画期间出现无响应区域
+            if (IsDismissSurface(hit.kind)) {
+                // 形变途中控件不可用，只有落在壳层留白上的点击才算关闭意图；
+                // 内容表面保持惰性，避免面板刚长出来就被误关
                 cursor_x_ = x;
                 cursor_y_ = y;
                 cursor_inside_ = true;
@@ -387,8 +408,8 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
         Refresh();
         return;
     }
-    if (hit.kind == IslandHit::Kind::Blank) {
-        // 空白区按下先给反馈，释放仍落在空白才关闭，拖动到面板外不会误关
+    if (hit.kind == IslandHit::Kind::ShellBlank) {
+        // 壳层留白按下先给反馈，释放仍落在留白才关闭，拖动到面板外不会误关
         BeginPress(hit, x, y);
         return;
     }
@@ -401,6 +422,9 @@ void IslandWindow::OnLeftButtonDown(POINT point) {
 bool IslandWindow::OnLeftButtonUp(POINT point) {
     // 拖出会话期间释放属于 OLE 拖拽循环，不能当成一次点击收尾
     if (drag_out_active_) {
+        return true;
+    }
+    if (immersive_suppressed_ || !visible_) {
         return true;
     }
     if (seeking_) {
@@ -435,7 +459,7 @@ bool IslandWindow::OnLeftButtonUp(POINT point) {
     const float y = static_cast<float>(point.y) * 96.0f / unit;
     const IslandHit hit = ResolveHit(x, y);
     const IslandHit action = pressed_hit_;
-    // 空白与列表空白同属关闭目标：在两者之间轻微移动不应取消这次关闭
+    // 只有按下与释放都落在壳层留白才关闭；其间移到内容表面即取消这次关闭
     const bool dismiss = IsDismissSurface(action.kind);
     const bool same = hit == action || (dismiss && IsDismissSurface(hit.kind));
     pressed_ = false;
@@ -456,7 +480,7 @@ bool IslandWindow::OnLeftButtonUp(POINT point) {
 }
 
 void IslandWindow::OnMouseMove(POINT point) {
-    if (presence() != Presence::Shown) {
+    if (presence() != Presence::Shown || !visible_ || immersive_suppressed_) {
         return;
     }
     // 拖出期间 OLE 模态循环可能重入分发本窗口消息：
@@ -479,6 +503,10 @@ void IslandWindow::OnMouseMove(POINT point) {
     // 出界判定取原始客户区结果：cursor_inside_ 会被顶端热区分支按屏幕矩形放宽，
     // 拖出手势必须按真实的"离开面板"判定
     const bool pointer_outside = !cursor_inside_;
+    if (pointer_outside) {
+        // 指针真实离窗即解除恢复悬停守卫，下一次进入才允许速览
+        resume_hover_guard_ = false;
+    }
     float outside_extra = 0.0f;
     if (pointer_outside) {
         if (!outside_seen_) {
@@ -514,6 +542,10 @@ void IslandWindow::OnMouseMove(POINT point) {
         hover_inside_since_ = 0.0;
     } else if (!was_inside) {
         hover_inside_since_ = AnimationClockSeconds();
+    }
+    if (cursor_inside_ && signal_phase_ != SignalPhase::Idle) {
+        // 真实鼠标进入胶囊视为用户交互：唤醒后不再自动回隐
+        signal_interacted_ = true;
     }
     if (cursor_inside_) {
         // 指针进入壳体即开始/延续交互：重置闲置起点，并在收起状态下立即唤出
@@ -588,7 +620,7 @@ void IslandWindow::OnMouseMove(POINT point) {
     UpdateCursorHover(x, y);
 
     if (cursor_inside_ && state_ == IslandState::Compact && HasPeekContent() &&
-        !peek_suppressed_) {
+        !peek_suppressed_ && !resume_hover_guard_) {
         // 只有明显位移才重置意图计时：小幅抖动不应无限推迟展开，
         // 明显移动仍会取消计时，保留路过岛面不展开的抑制
         const float dx = x - hover_intent_x_;
@@ -617,6 +649,14 @@ void IslandWindow::OnMouseMove(POINT point) {
 }
 
 void IslandWindow::OnMouseLeave() {
+    if (immersive_suppressed_ || !visible_) {
+        top_hot_zone_ = false;
+        cursor_inside_ = false;
+        hover_intent_valid_ = false;
+        hover_inside_since_ = 0.0;
+        resume_hover_guard_ = false;
+        return;
+    }
     // 顶端热区：壳体下滑离开光标不是“用户离开”，保持交互态让速览继续
     if (top_hot_zone_) {
         POINT cursor{};
@@ -633,6 +673,7 @@ void IslandWindow::OnMouseLeave() {
     cursor_inside_ = false;
     hover_intent_valid_ = false;
     hover_inside_since_ = 0.0;
+    resume_hover_guard_ = false;
     if (pressed_ || dragging_scroll_ || seeking_) {
         return;
     }
@@ -661,8 +702,9 @@ void IslandWindow::OnMouseLeave() {
 }
 
 void IslandWindow::OnMouseWheel(POINT point, int delta) {
-    if (presence() != Presence::Shown || state_ != IslandState::Expanded || morphing_ ||
-        dragging_scroll_ || pressed_ || seeking_ || drag_out_active_) {
+    if (presence() != Presence::Shown || !visible_ || immersive_suppressed_ ||
+        state_ != IslandState::Expanded || morphing_ || dragging_scroll_ || pressed_ ||
+        seeking_ || drag_out_active_) {
         return;
     }
     const float unit = static_cast<float>(dpi());
@@ -698,12 +740,13 @@ void IslandWindow::OnMouseWheel(POINT point, int delta) {
 }
 
 void IslandWindow::OnRightClick(POINT point) {
-    if (!visible_ || morphing_ || presence() != Presence::Shown || drag_out_active_) {
+    if (!visible_ || immersive_suppressed_ || morphing_ || presence() != Presence::Shown ||
+        drag_out_active_) {
         return;
     }
     if (state_ == IslandState::Expanded) {
-        // 截图、剪贴板与暂存页的卡片/格子/列表空白打开操作面板；
-        // 媒体页与标题区保持右键收起
+        // 截图、剪贴板与暂存页的卡片、格子与内容表面打开操作面板；
+        // 媒体页与壳层留白保持右键收起
         if (!OpenContextMenu(point)) {
             CloseContextMenu();
             Dismiss();
@@ -714,6 +757,16 @@ void IslandWindow::OnRightClick(POINT point) {
 }
 
 void IslandWindow::OnCaptureChanged() {
+    if (immersive_suppressed_ || !visible_) {
+        seeking_ = false;
+        pressed_ = false;
+        press_inside_ = false;
+        pressed_hit_ = {};
+        pressed_file_.clear();
+        dragging_scroll_ = false;
+        scroll_velocity_ = 0.0f;
+        return;
+    }
     if (seeking_) {
         seeking_ = false;
         Refresh();
@@ -737,10 +790,14 @@ void IslandWindow::OnTimer(UINT timer_id) {
     if (drag_out_active_ && timer_id != kClickAwayTimer) {
         return;
     }
+    if (immersive_suppressed_ || !visible_) {
+        return;
+    }
     if (timer_id == kHoverEnterTimer) {
         hover_enter_armed_ = false;
         if (cursor_inside_ && state_ == IslandState::Compact && !morphing_ &&
-            !peek_suppressed_ && HasPeekContent() && presence() == Presence::Shown) {
+            !peek_suppressed_ && !resume_hover_guard_ && HasPeekContent() &&
+            presence() == Presence::Shown) {
             SetState(IslandState::Peek);
         }
         return;
@@ -790,6 +847,13 @@ void IslandWindow::OnTimer(UINT timer_id) {
         }
         // 胶囊态：兜住离开消息丢失后的抑制残留，以及形变/呈现切换吞掉的展开意图
         if (!inside) {
+            resume_hover_guard_ = false;
+        }
+        if (resume_hover_guard_) {
+            cursor_inside_ = inside;
+            return;
+        }
+        if (!inside) {
             ResetMouseTracking();
             if (cursor_inside_) {
                 OnMouseLeave();
@@ -808,7 +872,7 @@ void IslandWindow::OnTimer(UINT timer_id) {
         const bool long_hover =
             now - hover_inside_since_ >=
             static_cast<double>(island_timing::kHoverMaxDwellMs) / 1000.0;
-        if (!peek_suppressed_ && HasPeekContent() &&
+        if (!peek_suppressed_ && !resume_hover_guard_ && HasPeekContent() &&
             (long_hover || !hover_enter_armed_)) {
             if (long_hover) {
                 // 持续在岛内移动超过兜底时长：直接进入速览，避免抖动无限推迟
@@ -830,8 +894,8 @@ void IslandWindow::OnTimer(UINT timer_id) {
         return;
     }
     if (timer_id == kTimelineTimer) {
-        // 壳体已收进顶端边缘时不再逐秒重绘不可见内容
-        if (dock_hidden_ < 0.999f) {
+        // 信号提示覆盖常驻内容时不重新布防/重绘，等相位结束再恢复
+        if (!SignalCoversResidentContent() && dock_hidden_ < 0.999f) {
             Refresh();
         }
         return;
@@ -864,6 +928,7 @@ void IslandWindow::OnTimer(UINT timer_id) {
         if (changed) {
             Refresh();
         }
+        AdvanceSignalDeadline(now);
         // 截止时间统一由 ArmFeedbackTimer 计算，避免多处各自推进同一枚定时器
         ArmFeedbackTimer();
         return;

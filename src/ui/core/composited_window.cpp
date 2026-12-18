@@ -482,7 +482,22 @@ bool CompositedWindow::EnsureSurface(int width, int height) {
 }
 
 void CompositedWindow::Render() {
-    if (hwnd_ == nullptr || !EnsureTarget()) {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    // 隐藏窗口没有可见输出：任何尺寸、DPI、显示或设备路径都不得触发整面绘制。
+    if (IsWindowVisible(hwnd_) == FALSE && presence_ != Presence::Appearing) {
+        render_pending_ = false;
+        return;
+    }
+    if (DefersRender()) {
+        // 模态手势期间禁止重入同步绘制：保留脏标记，手势结束后由 Refresh 统一补绘
+        render_pending_ = true;
+        return;
+    }
+    // 本帧开始绘制即兑现此前登记的脏标记；绘制过程中再产生的刷新请求继续保留到下一帧
+    render_pending_ = false;
+    if (!EnsureTarget()) {
         return;
     }
     RECT client{};
@@ -666,11 +681,13 @@ LRESULT CompositedWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lpar
                 GetCursorPos(&point);
                 ScreenToClient(hwnd_, &point);
                 LPCWSTR cursor = IDC_ARROW;
-                if (HitTest(point)) {
-                    if (IsBlocked(point)) {
-                        cursor = IDC_NO;
-                    } else if (IsInteractive(point)) {
-                        cursor = IDC_HAND;
+                if (!OverrideCursor(point, cursor)) {
+                    if (HitTest(point)) {
+                        if (IsBlocked(point)) {
+                            cursor = IDC_NO;
+                        } else if (IsInteractive(point)) {
+                            cursor = IDC_HAND;
+                        }
                     }
                 }
                 SetCursor(LoadCursorW(nullptr, cursor));

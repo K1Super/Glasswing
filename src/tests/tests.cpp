@@ -42,6 +42,18 @@
 #include <string>
 #include <vector>
 
+struct SignalTestSummary {
+    int checks{0};
+    int failures{0};
+};
+SignalTestSummary RunSignalTests();
+
+struct ImmersiveTestSummary {
+    int checks{0};
+    int failures{0};
+};
+ImmersiveTestSummary RunImmersiveTests();
+
 namespace {
 
 int g_failures = 0;
@@ -481,6 +493,45 @@ void TestIslandInteractions() {
     input.y = (media.progress_track.top + media.progress_track.bottom) * 0.5f;
     Check(!gw::HitTestIsland(input).actionable(), "不可拖动时进度条不响应");
 
+    // 内容表面：封面、标题、歌手、元信息与控件之间的空隙都不关闭面板
+    input.x = (media.art.left + media.art.right) * 0.5f;
+    input.y = (media.art.top + media.art.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface, "封面属于内容表面");
+    input.x = (media.title.left + media.title.right) * 0.5f;
+    input.y = (media.title.top + media.title.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface, "标题属于内容表面");
+    input.y = (media.artist.top + media.artist.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface, "歌手属于内容表面");
+    input.y = (media.meta.top + media.meta.bottom) * 0.5f;
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface, "元信息属于内容表面");
+    input.x = (media.play.left + media.play.right) * 0.5f;
+    input.y = media.progress_hit.bottom + 2.0f;
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface, "控件之间的空隙属于内容表面");
+
+    // 页签缝隙归内容表面，页签带两侧才是壳层留白
+    const float band_center = media.segmented.top + media.segmented.height() * 0.5f;
+    input.x = (media.tab[0].right + media.tab[1].left) * 0.5f;
+    input.y = band_center;
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface, "页签缝隙不关闭面板");
+    input.x = media.content.left + 6.0f;
+    input.y = band_center;
+    Check(gw::HitTestIsland(input).kind == Kind::ShellBlank, "页签带左侧留白是关闭目标");
+    input.x = media.content.right - 6.0f;
+    Check(gw::HitTestIsland(input).kind == Kind::ShellBlank, "页签带右侧留白是关闭目标");
+    Check(gw::ShellBlankContains(media, expanded.radius, 2.0f, 150.0f),
+          "内边距环与圆角衬边属于壳层留白");
+    Check(!gw::ShellBlankContains(media, expanded.radius, 200.0f, 160.0f),
+          "面板内容区不属于壳层留白");
+
+    // 无媒体时整页是内容表面：空态由内容占据，点击不得收起面板
+    gw::IslandHitInput empty_media = input;
+    empty_media.tab = gw::IslandTab::Media;
+    empty_media.media_available = false;
+    empty_media.x = (media.list.left + media.list.right) * 0.5f;
+    empty_media.y = (media.list.top + media.list.bottom) * 0.5f;
+    Check(gw::HitTestIsland(empty_media).kind == Kind::ContentSurface,
+          "无媒体空态整页属于内容表面");
+
     input.tab = gw::IslandTab::Clipboard;
     const gw::IslandLayout clipboard = gw::ComputeLayout(
         gw::IslandState::Expanded, gw::IslandTab::Clipboard, expanded.width, expanded.height, 3);
@@ -501,11 +552,13 @@ void TestIslandInteractions() {
 
     input.y = row0.bottom + 2.0f;
     input.x = row0.left + 20.0f;
-    Check(gw::HitTestIsland(input).kind == Kind::ListSurface, "行间隙归属列表空白");
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface, "行间隙属于内容表面");
 
     input.y = clipboard.list.top - 12.0f;
     input.x = clipboard.list.left + 20.0f;
-    Check(gw::HitTestIsland(input).kind == Kind::Blank, "标题空白区关闭面板");
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface,
+          "页签带与列表之间的页头带属于内容表面");
+    Check(!gw::IsDismissSurface(gw::HitTestIsland(input).kind), "页头带点击不关闭面板");
 
     input.tab = gw::IslandTab::Screenshots;
     input.scroll = 0.0f;
@@ -555,10 +608,10 @@ void TestIslandInteractions() {
     input.y = (cell0.top + cell0.bottom) * 0.5f;
     Check(gw::HitTestIsland(input).index == 0, "格子间隙归属最近格");
 
-    // 末行空槽：8 个条目时第三行第三格为空位，归属列表空白
+    // 末行空槽：8 个条目时第三行第三格为空位，属于内容表面
     input.x = files.list.left + 302.0f;
     input.y = files.list.top + 195.0f;
-    Check(gw::HitTestIsland(input).kind == Kind::ListSurface, "末行空槽不命中格子");
+    Check(gw::HitTestIsland(input).kind == Kind::ContentSurface, "末行空槽不命中格子");
 
     // 滚动一格行高后，原第一行的位置命中第二行首格
     input.scroll = files.row_height + files.row_gap;
@@ -592,11 +645,12 @@ void TestIslandInteractions() {
 
 void TestIslandClickAway() {
     using Kind = gw::IslandHit::Kind;
-    Check(gw::IsDismissSurface(Kind::Blank), "面板空白属于关闭目标");
-    Check(gw::IsDismissSurface(Kind::ListSurface), "列表空白属于关闭目标");
+    Check(gw::IsDismissSurface(Kind::ShellBlank), "壳层留白属于关闭目标");
+    Check(!gw::IsDismissSurface(Kind::ContentSurface), "内容表面不触发关闭");
     Check(!gw::IsDismissSurface(Kind::None), "窗口之外不属于关闭目标");
     Check(!gw::IsDismissSurface(Kind::Play), "播放控件不触发关闭");
     Check(!gw::IsDismissSurface(Kind::ClipboardRow), "列表行不触发关闭");
+    Check(!gw::IsDismissSurface(Kind::DropZone), "空投放区不触发关闭");
 
     Check(gw::IsOutsidePressEligible(true, false, false), "展开且空闲时外部按下计入关闭");
     Check(!gw::IsOutsidePressEligible(false, false, false), "收起态不观察外部按下");
@@ -608,6 +662,63 @@ void TestIslandClickAway() {
     Check(!gw::ShouldDismissOnOutsideRelease(true, true, false, false), "手势进行中释放不关闭");
     Check(!gw::ShouldDismissOnOutsideRelease(true, false, true, false), "拖入文件后的释放不关闭");
     Check(!gw::ShouldDismissOnOutsideRelease(true, false, false, true), "拖动后释放不关闭");
+}
+
+// 关闭集合属性测试：逐点遍历展开面板，断言「可关闭点」严格等于壳层留白带，
+// 且内容区任意点都有明确归属，防止命中外侧再次失控。
+void TestIslandDismissSurfaceProperty() {
+    const gw::IslandMetrics expanded = gw::MetricsFor(gw::IslandState::Expanded);
+    const float width = expanded.width + gw::metric::kWindowPad * 2.0f;
+    const float height = expanded.height + gw::metric::kWindowPad * 2.0f;
+    const gw::IslandTab tabs[] = {gw::IslandTab::Media, gw::IslandTab::Clipboard,
+                                  gw::IslandTab::Screenshots, gw::IslandTab::Files};
+    int mismatches = 0;
+    int shell_points = 0;
+    int content_points = 0;
+    for (const gw::IslandTab tab : tabs) {
+        for (int available = 0; available <= 1; ++available) {
+            gw::IslandHitInput input;
+            input.state = gw::IslandState::Expanded;
+            input.tab = tab;
+            input.clipboard_count = 5;
+            input.screenshot_count = 5;
+            input.file_count = 5;
+            input.media_available = available != 0;
+            input.media_can_toggle = available != 0;
+            input.media_can_previous = available != 0;
+            input.media_can_next = available != 0;
+            input.media_can_seek = available != 0;
+            const gw::IslandLayout layout = gw::ComputeLayout(
+                gw::IslandState::Expanded, tab, expanded.width, expanded.height, 5);
+            for (float y = 0.5f; y < height; y += 2.0f) {
+                for (float x = 0.5f; x < width; x += 2.0f) {
+                    // 圆角内容之外属于内边距环与衬边，由窗口层统一转成壳层留白
+                    if (!gw::RoundedRectContains(layout.content, expanded.radius, x, y)) {
+                        continue;
+                    }
+                    input.x = x;
+                    input.y = y;
+                    const gw::IslandHit hit = gw::HitTestIsland(input);
+                    const bool shell =
+                        gw::ShellBlankContains(layout, expanded.radius, x, y);
+                    if (gw::IsDismissSurface(hit.kind) != shell) {
+                        ++mismatches;
+                    }
+                    if (shell) {
+                        ++shell_points;
+                    } else {
+                        ++content_points;
+                        if (hit.kind == gw::IslandHit::Kind::None) {
+                            ++mismatches;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Check(mismatches == 0, "面板内可关闭集合严格等于壳层留白带");
+    Check(shell_points > 0 && content_points > shell_points * 10,
+          "内容表面远大于关闭带，关闭带仅覆盖页签带两侧留白");
 }
 
 void TestDockLayout() {
@@ -1837,6 +1948,7 @@ int main() {
     TestIslandLayout();
     TestIslandInteractions();
     TestIslandClickAway();
+    TestIslandDismissSurfaceProperty();
     TestDockLayout();
     TestDockLayoutOverflow();
     TestDockModel();
@@ -1860,6 +1972,12 @@ int main() {
     TestBackdropStats();
     TestMatteFallback();
     TestSceneSampleFresh();
+    const SignalTestSummary signal_summary = RunSignalTests();
+    g_checks += signal_summary.checks;
+    g_failures += signal_summary.failures;
+    const ImmersiveTestSummary immersive_summary = RunImmersiveTests();
+    g_checks += immersive_summary.checks;
+    g_failures += immersive_summary.failures;
     std::error_code error;
     std::filesystem::remove_all(root, error);
     if (SUCCEEDED(ole)) {

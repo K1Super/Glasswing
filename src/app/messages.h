@@ -30,6 +30,8 @@ inline constexpr UINT kPointerPress = WM_APP + 218;
 inline constexpr UINT kPointerReady = WM_APP + 219;
 // 拖出移动收尾完成：工作线程确认原数据状态后回投，界面线程移除条目并反馈
 inline constexpr UINT kStagingMoveDone = WM_APP + 220;
+// 沉浸场景快照更新：探测工作线程只投递信号，界面线程读取最新快照协调抑制
+inline constexpr UINT kImmersiveChanged = WM_APP + 221;
 
 inline constexpr wchar_t kSingleInstanceMessage[] = L"Glasswing.SingleInstance.OpenIsland";
 

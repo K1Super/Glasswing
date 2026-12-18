@@ -37,7 +37,10 @@ void BackdropProbe::Start(HWND notify, UINT message) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         running_ = true;
+        paused_ = false;
+        pause_epoch_ = 0;
         pending_.clear();
+        results_.clear();
         last_sample_ms_[0] = 0;
         last_sample_ms_[1] = 0;
     }
@@ -57,8 +60,28 @@ void BackdropProbe::Stop() {
         thread_.join();
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    paused_ = false;
     pending_.clear();
     results_.clear();
+}
+
+void BackdropProbe::SetPaused(bool paused) {
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (paused_ != paused) {
+            paused_ = paused;
+            ++pause_epoch_;
+            changed = true;
+        }
+        if (paused) {
+            pending_.clear();
+            results_.clear();
+        }
+    }
+    if (changed || paused) {
+        wake_.notify_all();
+    }
 }
 
 void BackdropProbe::Request(std::vector<ProbeRequest> requests) {
@@ -67,7 +90,7 @@ void BackdropProbe::Request(std::vector<ProbeRequest> requests) {
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!running_) {
+        if (!running_ || paused_) {
             return;
         }
         for (auto& request : requests) {
@@ -100,24 +123,59 @@ std::vector<ProbeResult> BackdropProbe::TakeResults() {
 void BackdropProbe::Run() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    uint64_t local_pause_epoch = 0;
     for (;;) {
         std::vector<ProbeRequest> batch;
+        uint64_t batch_epoch = 0;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait_for(lock, std::chrono::milliseconds(200),
-                           [this]() { return !running_ || !pending_.empty(); });
-            if (!running_) {
+            for (;;) {
+                if (!running_) {
+                    lock.unlock();
+                    ResetDuplication();
+                    CoUninitialize();
+                    return;
+                }
+                if (pause_epoch_ != local_pause_epoch) {
+                    // 暂停（或暂停后快速恢复）会推进代际：由工作线程释放旧复制会话并重置采样冷却。
+                    local_pause_epoch = pause_epoch_;
+                    lock.unlock();
+                    ResetDuplication();
+                    lock.lock();
+                    last_sample_ms_[0] = 0;
+                    last_sample_ms_[1] = 0;
+                    retry_after_ms_ = 0;
+                    continue;
+                }
+                if (paused_) {
+                    wake_.wait(lock, [this]() {
+                        return !running_ || !paused_ || !pending_.empty();
+                    });
+                    continue;
+                }
+                if (pending_.empty()) {
+                    wake_.wait(lock, [this]() {
+                        return !running_ || paused_ || !pending_.empty();
+                    });
+                    continue;
+                }
+                batch.swap(pending_);
+                batch_epoch = pause_epoch_;
                 break;
             }
-            batch.swap(pending_);
-        }
-        if (batch.empty()) {
-            continue;
         }
         std::vector<ProbeResult> results;
         results.reserve(batch.size());
+        bool aborted = false;
         const uint64_t now = GetTickCount64();
         for (const auto& request : batch) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!running_ || paused_ || pause_epoch_ != batch_epoch) {
+                    aborted = true;
+                    break;
+                }
+            }
             const int index =
                 request.surface == ProbeSurface::Dock ? 0 : 1;
             // 同一表面最小采样间隔 500ms：事件密集时只保留最新请求，避免连续回读。
@@ -127,26 +185,34 @@ void BackdropProbe::Run() {
             last_sample_ms_[index] = now;
             results.push_back(Sample(request));
         }
+        if (aborted) {
+            results.clear();
+        }
         if (results.empty()) {
             continue;
         }
+        HWND notify = nullptr;
+        UINT message = 0;
+        bool post = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            for (auto& result : results) {
-                results_.push_back(result);
-            }
-            if (results_.size() > static_cast<size_t>(kMaxStoredResults)) {
-                results_.erase(results_.begin(), results_.end() - kMaxStoredResults);
+            // 暂停期间产生的结果不得进入队列或投递。
+            if (running_ && !paused_ && pause_epoch_ == batch_epoch) {
+                for (auto& result : results) {
+                    results_.push_back(result);
+                }
+                if (results_.size() > static_cast<size_t>(kMaxStoredResults)) {
+                    results_.erase(results_.begin(), results_.end() - kMaxStoredResults);
+                }
+                notify = notify_;
+                message = message_;
+                post = notify != nullptr && message != 0;
             }
         }
-        const HWND notify = notify_;
-        const UINT message = message_;
-        if (notify != nullptr && message != 0) {
+        if (post) {
             PostMessageW(notify, message, 0, 0);
         }
     }
-    ResetDuplication();
-    CoUninitialize();
 }
 
 bool BackdropProbe::EnsureDuplication(HMONITOR monitor) {

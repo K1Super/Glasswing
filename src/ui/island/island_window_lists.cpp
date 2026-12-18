@@ -264,12 +264,11 @@ void IslandWindow::DrawFiles(Painter& painter, const IslandLayout& layout) {
             }
             const bool hovered = hover_row_ == index;
             const bool cell_pressed = IsPressed(IslandHit{IslandHit::Kind::FileCell, index, true});
-            const bool selected = selected_file_ == path;
             // 背景块固定包住图标与单行文件名：宽度吃掉格子内边，文件名可读性优先；
-            // 悬停、选中与按下共用同一种颜色，悬停即时生效，不做淡出
+            // 悬停与按下共用同一种颜色，悬停即时生效，不做淡出；单击不保留选中态
             const RectF block{cell.left + 4.0f, cell.top + 2.0f, cell.right - 4.0f,
                               cell.top + 76.0f};
-            if (hovered || selected || cell_pressed) {
+            if (hovered || cell_pressed) {
                 painter.FillRounded(block, 8.0f, island_.fill_strong);
             }
 
@@ -286,8 +285,8 @@ void IslandWindow::DrawFiles(Painter& painter, const IslandLayout& layout) {
             // 单行省略 + 轴向裁剪兜底，文字宽由块决定，绝不溢出背景
             const D2D1_COLOR_F name_color =
                 missing ? island_.danger
-                        : (hovered || selected ? island_.text_primary : island_.text_secondary);
-            // 字重恒定：选中与悬停只改颜色，不改变字体
+                        : (hovered ? island_.text_primary : island_.text_secondary);
+            // 字重恒定：悬停只改颜色，不改变字体
             const TextStyle name_style = TextStyle::Caption;
             const RectF label{block.left + 4.0f, cell.top + 56.0f, block.right - 4.0f,
                               cell.top + 72.0f};

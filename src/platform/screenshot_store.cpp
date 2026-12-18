@@ -86,51 +86,6 @@ bool IsDirectory(const std::wstring& path) {
            (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
-struct MonitorProbe {
-    int width{0};
-    int height{0};
-    bool matched{false};
-    RECT union_rect{};
-    bool has_union{false};
-};
-
-BOOL CALLBACK MonitorProbeProc(HMONITOR, HDC, LPRECT rect, LPARAM data) {
-    auto* probe = reinterpret_cast<MonitorProbe*>(data);
-    if (probe == nullptr || rect == nullptr) {
-        return TRUE;
-    }
-    if (rect->right - rect->left == probe->width && rect->bottom - rect->top == probe->height) {
-        probe->matched = true;
-        return FALSE;
-    }
-    if (!probe->has_union) {
-        probe->union_rect = *rect;
-        probe->has_union = true;
-    } else {
-        RECT merged{};
-        UnionRect(&merged, &probe->union_rect, rect);
-        probe->union_rect = merged;
-    }
-    return TRUE;
-}
-
-// 全屏截图与显示器像素尺寸完全一致：只有这种情形才把 explorer 来源的图片视为系统截图。
-// 同时接受单显示器尺寸与所有显示器并集尺寸，覆盖单屏与多屏整屏截取。
-bool MatchesAnyMonitor(int width, int height) {
-    if (width <= 0 || height <= 0) {
-        return false;
-    }
-    MonitorProbe probe;
-    probe.width = width;
-    probe.height = height;
-    EnumDisplayMonitors(nullptr, nullptr, MonitorProbeProc, reinterpret_cast<LPARAM>(&probe));
-    if (probe.matched) {
-        return true;
-    }
-    return probe.has_union && probe.union_rect.right - probe.union_rect.left == width &&
-           probe.union_rect.bottom - probe.union_rect.top == height;
-}
-
 // 剪贴板负载是库内私有文件：同卷优先硬链接（零拷贝），失败再复制
 bool PinClipboardFile(const std::wstring& source, const std::wstring& destination) {
     if (source.empty() || destination.empty()) {
@@ -210,10 +165,17 @@ struct ScreenshotStore::Impl {
         ImageRef image;
     };
 
+    struct PendingSignal {
+        CaptureNotice notice;
+        std::uint64_t generation{0};
+        bool live{true};
+    };
+
     std::unique_ptr<AsyncJob> job{std::make_unique<AsyncJob>()};
     std::mutex mutex;
     std::vector<PendingEntry> pending;
     std::vector<ReadyImage> thumbs;
+    std::vector<PendingSignal> pending_signals;
     std::vector<ScreenshotCopyResult> copies;
     std::wstring index_path;
     std::vector<std::wstring> pending_index;
@@ -237,6 +199,10 @@ ScreenshotStore::ScreenshotStore() : impl_(std::make_shared<Impl>()) {}
 
 ScreenshotStore::~ScreenshotStore() {
     Stop();
+}
+
+std::uint64_t ScreenshotStore::Generation() const {
+    return impl_->generation.load();
 }
 
 bool ScreenshotStore::Start(HWND notify, const std::wstring& root) {
@@ -279,9 +245,15 @@ bool ScreenshotStore::Start(HWND notify, const std::wstring& root) {
                 if (!impl->alive.load()) {
                     return;
                 }
-                if (!impl->job->SubmitCommand([impl, root_copy, path]() {
-                        AdoptFolderScreenshot(impl, root_copy, path);
-                    })) {
+                // 事件时间与代际都在监听线程收到目录事件时立即快照，不受后台排队影响；
+                // 清空截图后旧代际任务会被 ApplyPendingResults 丢弃，不会复活条目或补发提示
+                const std::uint64_t event_ms = NowUnixMs();
+                const std::uint64_t generation = impl->generation.load();
+                if (!impl->job->SubmitCommand(
+                        [impl, root_copy, path, event_ms, generation]() {
+                            AdoptFolderScreenshot(impl, root_copy, path, true, event_ms,
+                                                  generation);
+                        })) {
                     Log::Warn("截图入库任务被丢弃（队列已满）");
                 }
             };
@@ -312,8 +284,9 @@ bool ScreenshotStore::Start(HWND notify, const std::wstring& root) {
                 auto impl = impl_;
                 const std::wstring root_copy = root_;
                 const std::wstring path = folder + L"\\" + name;
-                if (!impl->job->SubmitCommand([impl, root_copy, path]() {
-                        AdoptFolderScreenshot(impl, root_copy, path);
+                const std::uint64_t generation = impl_->generation.load();
+                if (!impl->job->SubmitCommand([impl, root_copy, path, generation]() {
+                        AdoptFolderScreenshot(impl, root_copy, path, false, 0, generation);
                     })) {
                     break;
                 }
@@ -484,39 +457,50 @@ std::wstring ScreenshotStore::FilePath(std::uint64_t id) const {
     return {};
 }
 
-void ScreenshotStore::ObserveClipboardImage(const ClipboardImageObservation& observation) {
+bool ScreenshotStore::ObserveClipboardImage(const ClipboardImageObservation& observation) {
     if (!started_.load() || !impl_->alive.load()) {
-        return;
+        return false;
     }
     if (observation.payload_path.empty() || observation.thumbnail == nullptr ||
         observation.pixel_hash == 0) {
-        return;
+        return false;
     }
-    // 识别规则集中在纯数据层：截图工具、剪贴板服务窗口与 explorer 整屏截取都算系统截图
-    const bool accept =
-        IsScreenshotClipboardSource(observation.producer_exe, observation.owner_class,
-                                    MatchesAnyMonitor(observation.width, observation.height));
-    if (!accept) {
+    if (!observation.screenshot_candidate) {
         Log::Info("剪贴板图片未识别为截图: producer=" + WideToUtf8(observation.producer_exe) +
                   " class=" + WideToUtf8(observation.owner_class) + " size=" +
                   std::to_string(observation.width) + "x" +
                   std::to_string(observation.height));
-        return;
+        return false;
     }
     Log::Info("截图来自剪贴板: producer=" + WideToUtf8(observation.producer_exe) +
               " class=" + WideToUtf8(observation.owner_class) + " size=" +
               std::to_string(observation.width) + "x" +
               std::to_string(observation.height));
 
+    const std::uint64_t captured_ms =
+        observation.captured_ms != 0 ? observation.captured_ms : NowUnixMs();
+    const std::uint64_t generation = observation.screenshot_generation;
+    // 先登记截图通知，不等待固定文件：通知表达截图事实，固定失败也不撤回
+    CaptureNotice notice;
+    notice.kind = CaptureKind::Screenshot;
+    notice.captured_ms = captured_ms;
+    notice.width = observation.width;
+    notice.height = observation.height;
+    notice.dedupe_hash = observation.pixel_hash;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->pending_signals.push_back(Impl::PendingSignal{notice, generation, true});
+    }
+    impl_->Post();
+
     // 观察者运行在剪贴板工作线程：必须在此刻同步固定文件，之后剪贴板条目可被安全淘汰
     const std::wstring file_name = FileNameForHash(observation.pixel_hash);
     if (!PinClipboardFile(observation.payload_path, root_ + L"\\" + file_name)) {
         Log::Warn("截图固定失败: " + WideToUtf8(observation.payload_path));
-        return;
+        return true;
     }
-
     ScreenshotMeta meta;
-    meta.captured_ms = observation.captured_ms != 0 ? observation.captured_ms : NowUnixMs();
+    meta.captured_ms = captured_ms;
     meta.pixel_hash = observation.pixel_hash;
     meta.width = observation.width;
     meta.height = observation.height;
@@ -524,15 +508,19 @@ void ScreenshotStore::ObserveClipboardImage(const ClipboardImageObservation& obs
     meta.file_name = file_name;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->pending.push_back(Impl::PendingEntry{std::move(meta), observation.thumbnail,
-                                                    impl_->generation.load()});
+        impl_->pending.push_back(Impl::PendingEntry{meta, observation.thumbnail, generation});
     }
+    // 再次投递确保界面排水时文件已经存在；通知只入队一次，重复消息不会重复提示
     impl_->Post();
+    return true;
 }
 
 void ScreenshotStore::AdoptFolderScreenshot(const std::shared_ptr<Impl>& impl,
                                             std::wstring root,
-                                            std::wstring path) {
+                                            std::wstring path,
+                                            bool live,
+                                            std::uint64_t event_ms,
+                                            std::uint64_t generation) {
     if (!impl->alive.load()) {
         return;
     }
@@ -557,11 +545,15 @@ void ScreenshotStore::AdoptFolderScreenshot(const std::shared_ptr<Impl>& impl,
 
     int width = thumbnail->width;
     int height = thumbnail->height;
+    int notice_width = 0;
+    int notice_height = 0;
     int original_width = 0;
     int original_height = 0;
     if (image::ReadFileSize(path, &original_width, &original_height)) {
         width = original_width;
         height = original_height;
+        notice_width = original_width;
+        notice_height = original_height;
     }
 
     ScreenshotMeta meta;
@@ -571,10 +563,21 @@ void ScreenshotStore::AdoptFolderScreenshot(const std::shared_ptr<Impl>& impl,
     meta.height = height;
     meta.source = ScreenshotSource::Folder;
     meta.file_name = file_name;
+    const bool fresh_write =
+        live && event_ms != 0 &&
+        IsFreshScreenshotWrite(FileLastWriteUnixMs(path), event_ms, kScreenshotFileFreshMs);
     {
         std::lock_guard<std::mutex> lock(impl->mutex);
-        impl->pending.push_back(
-            Impl::PendingEntry{std::move(meta), thumbnail, impl->generation.load()});
+        impl->pending.push_back(Impl::PendingEntry{std::move(meta), thumbnail, generation});
+        if (fresh_write) {
+            CaptureNotice notice;
+            notice.kind = CaptureKind::Screenshot;
+            notice.captured_ms = event_ms;
+            notice.width = notice_width;
+            notice.height = notice_height;
+            notice.dedupe_hash = hash;
+            impl->pending_signals.push_back(Impl::PendingSignal{notice, generation, true});
+        }
     }
     impl->Post();
 }
@@ -582,21 +585,38 @@ void ScreenshotStore::AdoptFolderScreenshot(const std::shared_ptr<Impl>& impl,
 bool ScreenshotStore::ApplyPendingResults() {
     std::vector<Impl::PendingEntry> pending;
     std::vector<Impl::ReadyImage> thumbs;
+    std::vector<Impl::PendingSignal> signals;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         pending.swap(impl_->pending);
         thumbs.swap(impl_->thumbs);
+        signals.swap(impl_->pending_signals);
     }
 
     bool changed = false;
+    const std::uint64_t current_generation = impl_->generation.load();
+    std::stable_sort(signals.begin(), signals.end(),
+                     [](const Impl::PendingSignal& left, const Impl::PendingSignal& right) {
+                         return left.notice.captured_ms < right.notice.captured_ms;
+                     });
+    for (const Impl::PendingSignal& signal : signals) {
+        if (signal.generation != current_generation || !signal.live ||
+            signal.notice.dedupe_hash == 0) {
+            continue;
+        }
+        if (ShouldAcceptScreenshotNotice(signal_history_, signal.notice.dedupe_hash,
+                                         signal.notice.captured_ms,
+                                         kScreenshotNoticeCoalesceMs)) {
+            notices_.push_back(signal.notice);
+        }
+    }
     // 只有条目集合变化才需要重写索引；缩略图解码不得触发磁盘写入
     bool entries_changed = false;
-    const std::uint64_t generation = impl_->generation.load();
     for (auto& item : pending) {
         if (item.meta.pixel_hash == 0 || item.meta.file_name.empty()) {
             continue;
         }
-        if (item.generation != generation) {
+        if (item.generation != current_generation) {
             // 清空之前提交的结果：可能已被清空后的同内容条目复用同名文件，
             // 这里只丢弃记录，不做删除；真正的孤儿由下次启动统一回收
             continue;
@@ -751,12 +771,25 @@ bool ScreenshotStore::Remove(std::uint64_t id) {
     return true;
 }
 
+std::vector<CaptureNotice> ScreenshotStore::TakeCaptureNotices() {
+    std::vector<CaptureNotice> notices;
+    notices.swap(notices_);
+    return notices;
+}
+
 void ScreenshotStore::Clear() {
+    // 清空后，之前提交但尚未合并的入库结果与待处理通知全部作废；
+    // 代际递增与待处理通知清理放在同一互斥区，避免与后台通知入队交错
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->generation.fetch_add(1);
+        impl_->pending_signals.clear();
+    }
+    notices_.clear();
+    signal_history_.Clear();
     if (entries_.empty()) {
         return;
     }
-    // 清空后，之前提交但尚未合并的入库结果全部作废
-    impl_->generation.fetch_add(1);
     std::vector<std::wstring> removed;
     removed.reserve(entries_.size());
     for (const auto& entry : entries_) {

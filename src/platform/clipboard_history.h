@@ -1,6 +1,8 @@
 #pragma once
 
+#include "platform/capture_notice.h"
 #include "platform/clipboard_index.h"
+#include "platform/screenshot_index.h"
 #include "ui/core/image.h"
 
 #include <windows.h>
@@ -46,9 +48,16 @@ struct ClipImageCapture {
     std::uint64_t captured_ms{0};
     int width{0};
     int height{0};
+    // 是否已在界面线程判定为系统截图候选
+    bool screenshot_candidate{false};
+    // 界面线程提交图片捕获任务时读取的截图库代际：清空截图后据此丢弃旧任务
+    std::uint64_t screenshot_generation{0};
 };
 
-using ClipImageObserver = std::function<void(const ClipImageCapture&)>;
+// 返回 true 表示截图库已接管该图片的信号归属；false 时由剪贴板回退为图片复制提示
+using ClipImageObserver = std::function<bool(const ClipImageCapture&)>;
+// 界面线程读取截图库当前代际的轻量回调，由宿主注入以避免平台层互相依赖
+using ClipScreenshotGenerationProvider = std::function<std::uint64_t()>;
 
 constexpr UINT kClipboardRetryTimer = 0x51A1;
 
@@ -64,8 +73,9 @@ public:
     ClipboardHistory& operator=(const ClipboardHistory&) = delete;
 
     bool Start(HWND notify, const std::wstring& root);
-    // 图片捕获观察者必须在 Start 之前设置，之后不再变更
+    // 图片捕获观察者与截图库代际回调必须在 Start 之前设置，之后不再变更
     void SetImageObserver(ClipImageObserver observer);
+    void SetScreenshotGenerationProvider(ClipScreenshotGenerationProvider provider);
     void Stop();
     // 退出协调：先发停止信号让各服务并行收尾，再在统一预算内等待
     void RequestStop();
@@ -78,6 +88,10 @@ public:
 
     const std::vector<ClipEntry>& entries() const { return entries_; }
     std::uint64_t revision() const { return revision_; }
+    // 界面线程取走本次复制产生的信号通知
+    std::vector<CaptureNotice> TakeCaptureNotices();
+    // 显示器尺寸快照：由界面线程在 Start 与 WM_DISPLAYCHANGE 刷新
+    void RefreshMonitorSizes();
     bool Copy(std::uint64_t id);
     // 写回完成结果：界面线程取走后给出真实的复制成功或失败反馈
     std::vector<ClipCopyResult> TakeCopyResults();
@@ -114,7 +128,10 @@ private:
     bool started_{false};
     bool pending_retry_{false};
     ClipImageObserver image_observer_;
+    ClipScreenshotGenerationProvider screenshot_generation_provider_;
     std::set<std::uint64_t> requested_thumbs_;
+    std::vector<CaptureNotice> notices_;
+    std::vector<MonitorSize> monitor_sizes_;
     // 清空后递增：丢弃清空之前提交、尚未完成的后台捕获结果
     std::uint64_t capture_generation_{0};
 };

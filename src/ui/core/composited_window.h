@@ -33,6 +33,8 @@ public:
     void Destroy();
     void SetBounds(int x, int y, int width, int height);
     void Refresh();
+    // 取消尚未触发的设备恢复重试：隐藏与抑制期间不得重新布防定时器。
+    void CancelDeviceRetry();
 
     // 原点呈现：浮层围绕屏幕上的锚点缩放并渐变，从入口位置生长而出、收回入口位置。
     // 圆角窗口区域随窗口矩形同步变化，全程与内容保持同形。
@@ -100,6 +102,12 @@ protected:
     virtual bool IsInteractive(POINT client) const { return HitTest(client); }
     // 命中但当前不可执行（例如不可切歌）时使用禁用光标，与可点击态区分
     virtual bool IsBlocked(POINT) const { return false; }
+    // 光标策略钩子：返回 true 时使用 cursor 指定的系统光标，跳过默认的命中/禁用/可交互判定；
+    // 拖出会话等模态手势用它把光标固定为普通箭头
+    virtual bool OverrideCursor(POINT, LPCWSTR&) const { return false; }
+    // 模态绘制闸门：返回 true 时 Render 只登记待补绘而不执行，
+    // 供 OLE 拖出等模态循环期间禁止重入同步绘制，手势结束后由 Refresh 统一补绘
+    virtual bool DefersRender() const { return false; }
     virtual void Draw(Painter& painter, float width_dip, float height_dip) = 0;
     virtual void OnClick(POINT) {}
     virtual void OnRightClick(POINT) {}

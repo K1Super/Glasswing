@@ -4,6 +4,7 @@
 
 #include "platform/file_status.h"
 #include "platform/shell_icon.h"
+#include "platform/win_util.h"
 #include "ui/core/frame_clock.h"
 
 #include <algorithm>
@@ -12,12 +13,15 @@
 namespace gw {
 
 void IslandWindow::RefreshUnlessDragOut() {
-    if (!drag_out_active_) {
+    if (IsSurfaceActive()) {
         Refresh();
     }
 }
 
 void IslandWindow::RequestFileIcons() {
+    if (!IsSurfaceActive()) {
+        return;
+    }
     // 请求尺寸随显示器 DPI 变化：去重键必须包含尺寸，
     // 否则 DPI 切换后同一路径会被误判为"已请求"而长期缺图
     const int size = FileIconPixelSize();
@@ -40,7 +44,7 @@ void IslandWindow::RequestFileIcons() {
 }
 
 void IslandWindow::PollFileStatus() {
-    if (!visible_ || state_ != IslandState::Expanded || tab_ != IslandTab::Files ||
+    if (!IsSurfaceActive() || state_ != IslandState::Expanded || tab_ != IslandTab::Files ||
         dock_hidden_ > 0.5f || staging_.items().empty()) {
         KillTimer(hwnd(), kFilePollTimer);
         return;
@@ -77,13 +81,13 @@ void IslandWindow::OnMediaChanged() {
         }
     }
     UpdateTimelineTimer();
-    if (state_ == IslandState::Peek && !cursor_inside_) {
+    if (IsSurfaceActive() && state_ == IslandState::Peek && !cursor_inside_) {
         // 速览在指针离开后不应因媒体刷新而继续占据空间
         hover_leave_armed_ = true;
         SetTimer(hwnd(), kHoverLeaveTimer, island_timing::kPeekLeaveMs, nullptr);
     }
     // 播放态会改变徽记目标形态，必须推进帧循环才能看到振翅过渡
-    if (!drag_out_active_) {
+    if (IsSurfaceActive()) {
         StartFrames();
     }
     RefreshUnlessDragOut();
@@ -91,7 +95,8 @@ void IslandWindow::OnMediaChanged() {
 
 void IslandWindow::OnClipboardChanged() {
     CancelPress();
-    if (state_ == IslandState::Expanded && tab_ == IslandTab::Clipboard) {
+    if (IsSurfaceActive() && state_ == IslandState::Expanded &&
+        tab_ == IslandTab::Clipboard) {
         clipboard_.RequestThumbnails();
     }
     ClampScrolls();
@@ -112,6 +117,7 @@ void IslandWindow::OnClipboardChanged() {
         hover_.Set(-1);
     }
     RefreshUnlessDragOut();
+    OnCaptureNotices(clipboard_.TakeCaptureNotices());
 }
 
 void IslandWindow::OnScreenshotsChanged() {
@@ -129,6 +135,10 @@ void IslandWindow::OnScreenshotsChanged() {
             if (result.ok) {
                 copied_shot_id_ = result.id;
                 copied_shot_until_ = now + island_timing::kCopiedFeedbackSeconds;
+                if (AnimationsEnabled() && IsSurfaceActive()) {
+                    logo_motion_.Press(now);
+                    StartFrames();
+                }
             } else {
                 if (copied_shot_id_ == result.id) {
                     copied_shot_id_ = 0;
@@ -138,9 +148,11 @@ void IslandWindow::OnScreenshotsChanged() {
             }
         }
     }
-    if (state_ == IslandState::Expanded && tab_ == IslandTab::Screenshots) {
+    if (IsSurfaceActive() && state_ == IslandState::Expanded &&
+        tab_ == IslandTab::Screenshots) {
         screenshots_.RequestThumbnails();
     }
+    OnCaptureNotices(screenshots_.TakeCaptureNotices());
     ClampScrolls();
     if (tab_ == IslandTab::Screenshots &&
         hover_row_ >= static_cast<int>(screenshots_.entries().size())) {
@@ -157,11 +169,6 @@ void IslandWindow::OnStagingChanged() {
     ClampScrolls();
     // 状态探测只在暂存页可见时进行，进入页面后由周期定时器按 TTL 刷新
     PollFileStatus();
-    if (!selected_file_.empty() &&
-        std::find(staging_.items().begin(), staging_.items().end(), selected_file_) ==
-            staging_.items().end()) {
-        selected_file_.clear();
-    }
     // 暂存集合发生任何变化都会重排索引：悬停高亮必须重新建立，
     // 否则会继续挂在同索引的另一个文件上
     if (tab_ == IslandTab::Files) {
@@ -169,7 +176,8 @@ void IslandWindow::OnStagingChanged() {
         hover_id_ = -1;
         hover_.Set(-1);
     }
-    if (state_ == IslandState::Expanded && tab_ == IslandTab::Files) {
+    if (IsSurfaceActive() && state_ == IslandState::Expanded &&
+        tab_ == IslandTab::Files) {
         RequestFileIcons();
     }
     RefreshUnlessDragOut();
@@ -178,7 +186,8 @@ void IslandWindow::OnStagingChanged() {
 void IslandWindow::OnImagesReady() {
     requested_icons_.clear();
     // 图标任务完成（含失败）后允许在暂存页重新请求；应用层按 30 秒节流，不会形成风暴
-    if (state_ == IslandState::Expanded && tab_ == IslandTab::Files) {
+    if (IsSurfaceActive() && state_ == IslandState::Expanded &&
+        tab_ == IslandTab::Files) {
         RequestFileIcons();
     }
     RefreshUnlessDragOut();
@@ -186,7 +195,7 @@ void IslandWindow::OnImagesReady() {
 
 void IslandWindow::OnFileStatusChanged() {
     // 每次探测完成都只做一次重绘；隐藏时不产生任何渲染开销
-    if (visible_) {
+    if (IsSurfaceActive()) {
         RefreshUnlessDragOut();
     }
 }
@@ -209,8 +218,8 @@ void IslandWindow::SetSceneSample(const SceneSample& capsule_scene,
 }
 
 void IslandWindow::ApplyRoleTokens(bool animate) {
-    if (drag_out_active_) {
-        // 拖出模态循环内禁止重入绘制：令牌变更留到拖出收尾后统一应用
+    if (immersive_suppressed_ || drag_out_active_) {
+        // 抑制与拖出模态期间禁止重入绘制：令牌变更留到恢复或收尾后统一应用
         theme_apply_deferred_ = true;
         return;
     }

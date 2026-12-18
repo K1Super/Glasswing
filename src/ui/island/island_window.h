@@ -12,6 +12,7 @@
 #include "ui/core/hover_fade.h"
 #include "ui/core/logo_motion.h"
 #include "ui/island/island_layout.h"
+#include "ui/island/island_signal.h"
 
 #include <cstdint>
 #include <functional>
@@ -28,7 +29,7 @@ class ShellEnvironmentCache;
 // 灵动岛与宿主之间的文件暂存动作：存储与持久化由应用层统一处理。
 struct IslandActions {
     std::function<void(const std::vector<std::wstring>&)> add_files;
-    // 返回是否真的移除了条目：拖出成功后的提示必须与真实结果一致
+    // 右键菜单移除条目，返回是否真的移除了；拖出移动的条目去留与提示由 finalize_move 负责
     std::function<bool(const std::wstring&)> remove_file;
     // 拖出移动的异步收尾：原数据确认与外壳删除在工作线程执行，
     // 完成后经 NotifyMoveFinalized 回投结果，界面线程全程不阻塞
@@ -38,6 +39,8 @@ struct IslandActions {
     std::function<void(const std::wstring&)> reveal_path;
     // 图标尺寸由窗口按当前 DPI 决定，应用层按尺寸取图并缓存
     std::function<void(const std::wstring&, int)> ensure_file_icon;
+    // 拖出模态收口完成：应用层据此结算模态期间延迟的协调器启停。
+    std::function<void()> drag_out_finished;
 };
 
 // 灵动岛：胶囊、速览、面板三态形变。
@@ -62,7 +65,17 @@ public:
     void ShowIsland();
     // time_scale 压缩全部退场时长：关机/注销使用更短的收回节奏
     void HideIsland(float time_scale = 1.0f);
+    // 退出流程开始：立即清空并闸停复制/截图提示
+    void SetQuitting();
     void Expand();
+    // 沉浸抑制：进入后立即失去命中并收回，恢复后由应用层按展示仲裁重新入场。
+    void SetImmersiveSuppressed(bool suppressed);
+    bool ImmersiveSuppressed() const { return immersive_suppressed_; }
+    bool DragOutActive() const { return drag_out_active_; }
+    // 拖出模态内的关机取消恢复：只登记继续可见边沿，由收口统一结算。
+    void RegisterDeferredRestore();
+    // 关机强制隐藏：同步失活并停下全部定时器与钩子；拖出模态期间只登记硬隐藏待定。
+    void HardHide();
     // 应用层下发主题与环境光样本；胶囊与面板分别解析，形变时由基类过渡令牌。
     void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& capsule_scene,
                        const SceneSample& panel_scene, bool animate);
@@ -91,6 +104,8 @@ protected:
     bool HitTest(POINT client) const override;
     bool IsInteractive(POINT client) const override;
     bool IsBlocked(POINT client) const override;
+    bool OverrideCursor(POINT client, LPCWSTR& cursor) const override;
+    bool DefersRender() const override;
     void Draw(Painter& painter, float width_dip, float height_dip) override;
     void OnLeftButtonDown(POINT point) override;
     bool OnLeftButtonUp(POINT point) override;
@@ -115,6 +130,10 @@ private:
     void Dismiss();
     void ResetToCompact();
     void ApplyGeometry();
+    bool IsSurfaceActive() const;
+    void SuspendForImmersive();
+    // 拖出模态结束后的唯一收口：按优先级结算全部延迟展示边沿
+    void ApplyDeferredPresentation();
     void UpdateTimelineTimer();
     // 关闭监听：展开期间把窗口外的完整点击翻译成一次关闭
     void ArmClickAway();
@@ -135,7 +154,8 @@ private:
     bool CanAutoHide() const;
     void RevealFromTop();
     // 收起与恢复共用同一条显式缓动：位移由固定时长驱动，不会瞬移或抢跳
-    void SetDockHidden(float target);
+    // force_restart 即使目标相同也从当前进度重新计时（信号唤醒专用）
+    void SetDockHidden(float target, float duration = 0.0f, bool force_restart = false);
     // 顶层窗口之间也存在前后次序：展示与展开时重新置顶，保证整个面板在其它窗口之上
     void RaiseAboveAll();
     double DisplayPosition() const;
@@ -205,12 +225,38 @@ private:
     // 拖入时临时切到暂存页，离开或落下后把用户原来的页签还回去
     void RestoreTabAfterDrag();
 
+    // 信号编排与状态机（island_window_signal.cpp）
+    void OnCaptureNotices(std::vector<CaptureNotice> notices);
+    void EnqueueSignal(const CaptureNotice& notice, double now);
+    void PumpSignal(double now);
+    void BeginEntering(const CaptureNotice& notice, double now);
+    void ResumeFromExit(const CaptureNotice& notice, double now);
+    void BeginExit(double now);
+    void FinishSignal(double now);
+    void AdvanceSignalDeadline(double now);
+    bool AdvanceSignalFrame(double now);
+    void CancelActiveSignal(bool clear_pending);
+    void ClearSignal();
+    double NextSignalDeadline() const;
+    bool SignalCoversResidentContent() const;
+    SignalActiveInput SignalActiveInputAt(double now) const;
+    void TriggerSignalGesture(double now);
+    void CompensateMarqueeFreeze(double now);
+
     // 绘制
     void DrawShell(Painter& painter, float width, float height);
     void DrawState(Painter& painter, IslandState state, float alpha, bool incoming);
     // 胶囊与速览共用一套连续布局：t=0 为胶囊，t=1 为速览，
     // 品牌、封面、文字、播放键与进度线在同一个坐标系中连续过渡。
-    void DrawPeekMorph(Painter& painter, float t, float y_offset);
+    void DrawPeekMorph(Painter& painter, float t, float y_offset,
+                       float content_alpha = 1.0f, float brand_alpha = 1.0f,
+                       bool draw_brand = true,
+                       float layout_width = -1.0f,
+                       bool freeze_marquee = false, double frozen_clock = 0.0);
+    void DrawSignal(Painter& painter);
+    void DrawSignalTextOverlay(Painter& painter, const SignalSnapshot& snapshot, float alpha);
+    void DrawSignalSnapshot(Painter& painter, const SignalSnapshot& snapshot, float alpha,
+                            bool include_brand);
     bool IsPeekLadder() const;
     float PeekFormT() const;
     void DrawExpanded(Painter& painter, bool allow_tab_transition);
@@ -255,6 +301,47 @@ private:
     // 徽记形态：悬浮振翅、按压收翅、点击脉冲与媒体播放律动
     LogoMotion logo_motion_;
 
+    // 复制 / 截图紧凑提示
+    SignalPhase signal_phase_{SignalPhase::Idle};
+    CaptureNotice signal_notice_{};
+    SignalText signal_text_{};
+    SignalText signal_prev_text_{};
+    double signal_enter_started_{0.0};
+    double signal_text_started_{0.0};
+    float signal_resident_from_alpha_{1.0f};
+    float signal_prev_title_alpha_{0.0f};
+    float signal_prev_detail_alpha_{0.0f};
+    float signal_prev_title_shift_{0.0f};
+    float signal_prev_detail_shift_{0.0f};
+    double signal_hold_until_{0.0};
+    double signal_exit_started_{0.0};
+    SignalFrame signal_exit_start_{};
+    double signal_gesture_started_{0.0};
+    SignalPendingSlot pending_slot_{};
+    // 沉浸抑制期间到达的截图通知：抑制快速退出（如截图工具遮挡被误判）时恢复补提示
+    SignalPendingSlot suppressed_screenshot_slot_{};
+    bool signal_has_pending_{false};
+    bool woke_for_signal_{false};
+    bool signal_interacted_{false};
+    bool quitting_{false};
+    bool immersive_suppressed_{false};
+    // 拖出模态循环内到达的边沿只写待定标志，由 ApplyDeferredPresentation 统一结算
+    bool immersion_deferred_{false};
+    bool hide_deferred_{false};
+    bool hide_deferred_exit_{false};
+    bool hide_deferred_hard_{false};
+    bool restore_deferred_{false};
+    float hide_deferred_scale_{1.0f};
+    // 恢复展示时若光标已停在岛体上，必须离开再进入才允许悬停速览
+    bool resume_hover_guard_{false};
+    bool morph_from_signal_{false};
+    double signal_handoff_started_{0.0};
+    SignalSnapshot signal_snapshot_{};
+    bool has_pending_state_after_handoff_{false};
+    IslandState pending_state_after_handoff_{IslandState::Compact};
+    bool signal_marquee_frozen_{false};
+    double marquee_freeze_started_{0.0};
+
     IslandState state_{IslandState::Compact};
     IslandState from_state_{IslandState::Compact};
     IslandState to_state_{IslandState::Compact};
@@ -279,7 +366,6 @@ private:
     int hover_id_{-1};
     // 悬停条目索引：列表页为行号，暂存网格页为格子索引，与命中结果同源
     int hover_row_{-1};
-    std::wstring selected_file_;
     bool cursor_inside_{false};
     float cursor_x_{0.0f};
     float cursor_y_{0.0f};
@@ -322,7 +408,6 @@ private:
     // 入场/退场：自屏幕顶部滑入与向上收回，内容透明度按同一时间线推进
     EntranceTimeline entrance_{IslandEntranceSpec()};
     bool exit_slide_pending_{false};
-    float exit_slide_scale_{1.0f};
     static EntranceSpec IslandEntranceSpec();
 
     // 按下-释放语义：动作在释放时执行，拖动越过后取消点击

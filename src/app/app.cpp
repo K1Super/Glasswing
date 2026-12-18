@@ -41,6 +41,9 @@ constexpr UINT kPollTimer = 1;
 constexpr UINT kCatalogSettleTimer = 2;
 constexpr UINT kEntranceDockTimer = 3;
 constexpr UINT kIslandExitTimer = 4;
+constexpr UINT kDisplayChangeTimer = 5;
+constexpr UINT kDisplayChangeCoalesceMs = 100;
+constexpr uint32_t kStartupImmersiveWaitMs = 150;
 // 开机入场编排：灵动岛先出现，任务栏错峰跟进
 constexpr UINT kEntranceDockDelayMs = 90;
 // 退出编排：任务栏先收回，灵动岛错峰跟进
@@ -370,6 +373,8 @@ App::~App() {
 
 int App::Run(HINSTANCE instance) {
     instance_ = instance;
+    startup_phase_ = true;
+    exiting_ = false;
     if (HasQuitArgument()) {
         // 安装器与卸载器按返回码判定本安装是否已完整退出
         return QuitMatchingInstances();
@@ -459,6 +464,14 @@ int App::Run(HINSTANCE instance) {
         return 1;
     }
 
+    guard_ = std::make_unique<IslandImmersiveGuard>(*island_, host_, msg::kImmersiveChanged);
+    guard_->SetChangeCallback([this](IslandAvailability from, IslandAvailability to) {
+        ApplyIslandAvailability(from, to);
+    });
+    guard_->SetOcclusionCallback([this](bool occluding) { OnOcclusionChanged(occluding); });
+    guard_->Start();
+    SyncImmersiveGuardEnabled();
+
     media_.SetNotifyWindow(host_);
     if (file_status_) {
         file_status_->SetNotifyWindow(host_);
@@ -503,8 +516,12 @@ int App::Run(HINSTANCE instance) {
         observation.captured_ms = capture.captured_ms;
         observation.width = capture.width;
         observation.height = capture.height;
-        screenshots_.ObserveClipboardImage(observation);
+        observation.screenshot_candidate = capture.screenshot_candidate;
+        observation.screenshot_generation = capture.screenshot_generation;
+        return screenshots_.ObserveClipboardImage(observation);
     });
+    clipboard_.SetScreenshotGenerationProvider(
+        [this]() { return screenshots_.Generation(); });
     clipboard_.Start(host_, root_);
     island_->OnStagingChanged();
     media_.Refresh(true);
@@ -616,6 +633,7 @@ bool App::CreateUi() {
     actions.finalize_move = [this](const std::wstring& path, bool source_delete_required) {
         FinalizeStagingMove(path, source_delete_required);
     };
+    actions.drag_out_finished = [this]() { OnIslandDragOutFinished(); };
     island_->SetActions(std::move(actions));
     return true;
 }
@@ -629,7 +647,9 @@ void App::Shutdown() {
         KillTimer(host_, kPollTimer);
         KillTimer(host_, kEntranceDockTimer);
         KillTimer(host_, kIslandExitTimer);
+        KillTimer(host_, kDisplayChangeTimer);
         island_exit_armed_ = false;
+        display_change_armed_ = false;
     }
     RemoveTrayIcon();
     // 前台事件订阅随窗口注销：回调不再向即将销毁的宿主窗口投递
@@ -652,6 +672,10 @@ void App::Shutdown() {
 
     // 先统一发出停止信号，让全部工作线程并行收尾，再在统一预算内等待。
     // 串行逐个等待 2 秒会把退出拖到十几秒，期间界面线程完全不响应。
+    if (guard_) {
+        guard_->RequestStop();
+        guard_->DetachNotify();
+    }
     clipboard_.RequestStop();
     screenshots_.RequestStop();
     catalog_.RequestStop();
@@ -693,6 +717,9 @@ void App::Shutdown() {
     if (drag_move_job_) {
         drag_move_job_->JoinFor(RemainingMs(deadline));
     }
+    if (guard_) {
+        guard_->JoinFor(RemainingMs(deadline));
+    }
     if (persistence_) {
         persistence_->Flush();
     }
@@ -708,6 +735,7 @@ void App::Shutdown() {
         pin_drop_->notify = nullptr;
         pin_drop_->results.clear();
     }
+    guard_.reset();
     if (probe_) {
         probe_->Stop();
         probe_.reset();
@@ -791,6 +819,9 @@ void App::OnCatalogInvalidated() {
     const uint64_t now = GetTickCount64();
     // 生命周期事件立即刷新，同批事件按最短间隔合并；
     // 仅标题变化时只做短延迟复核，避免浏览器切标签这类高频事件引发密集枚举
+    if (lifecycle && guard_) {
+        guard_->RequestProbe();
+    }
     if (lifecycle && preferences_.dock_visible &&
         now - last_catalog_refresh_ms_ >= kCatalogRefreshMinGapMs) {
         last_catalog_refresh_ms_ = now;
@@ -853,6 +884,12 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                     last_catalog_refresh_ms_ = GetTickCount64();
                     catalog_.Refresh(true);
                 }
+            } else if (wparam == kDisplayChangeTimer) {
+                KillTimer(hwnd, kDisplayChangeTimer);
+                display_change_armed_ = false;
+                if (guard_) {
+                    guard_->NotifyDisplayConfigurationChanged();
+                }
             } else if (wparam == kClipboardRetryTimer) {
                 clipboard_.RetryPending();
             }
@@ -861,6 +898,10 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             // 任务栏自动隐藏、工作区与主题变化都通过该消息广播，环境快照必须失效重采
             environment_.Invalidate();
             const wchar_t* area = reinterpret_cast<const wchar_t*>(lparam);
+            if (area != nullptr &&
+                (lstrcmpiW(area, L"WorkArea") == 0 || lstrcmpiW(area, L"Display") == 0)) {
+                ScheduleDisplayConfigurationCheck();
+            }
             if (area == nullptr || lstrcmpiW(area, L"ImmersiveColorSet") == 0 ||
                 lstrcmpiW(area, L"HighContrast") == 0 ||
                 lstrcmpiW(area, L"Accessibility") == 0) {
@@ -871,7 +912,14 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         }
         case WM_DISPLAYCHANGE:
             environment_.Invalidate();
+            clipboard_.RefreshMonitorSizes();
             RequestSceneSample();
+            ScheduleDisplayConfigurationCheck();
+            return 0;
+        case msg::kImmersiveChanged:
+            if (guard_) {
+                guard_->OnProbeMessage();
+            }
             return 0;
         case msg::kTrayCallback: {
             const UINT event = static_cast<UINT>(lparam);
@@ -925,6 +973,9 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             }
             // 前台应用变化意味着窗口背后的场景变化，环境光需要立即复核。
             RequestSceneSample();
+            if (guard_) {
+                guard_->RequestProbe();
+            }
             return 0;
         case msg::kSceneSampleReady:
             ApplySceneSamples();
@@ -955,25 +1006,62 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             TakeStagingMoveResults();
             return 0;
         case WM_QUERYENDSESSION:
-            // 关机/注销：压缩退场并在有界预算内泵消息，超时也立即放行
+            // 关机/注销：普通情况压缩退场并在预算内泵消息；拖出模态内只置状态不触碰窗口
             if (!shutting_down_) {
-                PlayExitAndWait(kShutdownWaitBudgetMs, true);
+                BeginExit();
+                const bool drag_out = island_ != nullptr && island_->DragOutActive();
+                if (!drag_out) {
+                    PlayExitAndWait(kShutdownWaitBudgetMs, true);
+                }
             }
             return TRUE;
         case WM_ENDSESSION:
             if (wparam != 0) {
                 // 系统已进入关机流程：剩余动画直接收敛，不再占用关停时间
                 system_shutdown_ = true;
+                BeginExit();
                 if (island_ != nullptr) {
-                    island_->Hide();
+                    island_->HardHide();
                 }
                 if (dock_ != nullptr) {
                     dock_->Hide();
                 }
                 PostQuitMessage(0);
+            } else if (exiting_ || system_shutdown_) {
+                // 关机取消：复位退出状态并恢复界面与探测，拖出模态内由窗口延迟收口结算
+                system_shutdown_ = false;
+                exiting_ = false;
+                if (host_ != nullptr) {
+                    KillTimer(host_, kIslandExitTimer);
+                    KillTimer(host_, kEntranceDockTimer);
+                }
+                island_exit_armed_ = false;
+                const bool drag_out = island_ != nullptr && island_->DragOutActive();
+                if (dock_ != nullptr && preferences_.dock_visible) {
+                    dock_->ShowAnimated();
+                }
+                if (drag_out) {
+                    // 拖出模态内只登记恢复边沿与待同步状态，不在模态中重新启用探测产生延迟隐藏。
+                    sync_guard_after_drag_out_ = true;
+                    if (island_ != nullptr) {
+                        island_->RegisterDeferredRestore();
+                    }
+                } else {
+                    SyncImmersiveGuardEnabled();
+                    if (island_ != nullptr && preferences_.island_visible && guard_ &&
+                        guard_->availability() == IslandAvailability::Clear) {
+                        island_->ShowIsland();
+                        media_.Refresh(true);
+                        RequestSceneSample();
+                    }
+                }
+                SyncBackdropProbe();
             }
             return 0;
         case WM_CLOSE:
+            if (!shutting_down_) {
+                BeginExit();
+            }
             PostQuitMessage(0);
             return 0;
         case WM_DESTROY:
@@ -988,15 +1076,56 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
 
 void App::PlayStartupEntrance() {
     WaitForDesktopReady();
-    if (preferences_.island_visible && island_ != nullptr) {
+    // 灵动岛显示偏好可见且探测尚未给出首帧时，追加短暂消息泵等待首帧，避免启动闪现
+    if (preferences_.island_visible && guard_ && guard_->enabled() &&
+        guard_->availability() == IslandAvailability::Pending) {
+        const uint64_t deadline = GetTickCount64() + kStartupImmersiveWaitMs;
+        while (guard_->availability() == IslandAvailability::Pending &&
+               GetTickCount64() < deadline) {
+            PumpFor(4);
+        }
+    }
+    startup_phase_ = false;
+
+    bool island_shown = false;
+    const IslandAvailability availability =
+        guard_ ? guard_->availability() : IslandAvailability::Clear;
+    if (preferences_.island_visible && availability == IslandAvailability::Clear &&
+        !exiting_ && island_ != nullptr) {
         island_->ShowIsland();
+        island_shown = true;
+    }
+    if (pending_open_) {
+        const IslandOpenDecision decision =
+            DecideIslandOpenRequest(availability, preferences_.island_visible, exiting_);
+        if (decision.action == IslandOpenAction::ShowAndExpand && !exiting_ && island_ != nullptr) {
+            if (decision.persist_preference && !preferences_.island_visible) {
+                preferences_.island_visible = true;
+                QueuePreferencesSave();
+            }
+            const bool drag_out = island_->DragOutActive();
+            if (!drag_out) {
+                if (!island_shown) {
+                    island_->ShowIsland();
+                    island_shown = true;
+                }
+                island_->Expand();
+                media_.Refresh(true);
+                RequestSceneSample();
+            }
+            pending_open_ = false;
+        } else if (decision.action == IslandOpenAction::BeginProbe) {
+            SyncImmersiveGuardEnabled();
+        } else if (decision.action == IslandOpenAction::Ignore) {
+            pending_open_ = false;
+        }
     }
     if (!preferences_.dock_visible || dock_ == nullptr) {
         return;
     }
     // 开机编排：灵动岛先自顶部进入，任务栏错峰 90ms 自底部进入；
-    // 只显示一个界面时不预留空档
-    if (preferences_.island_visible && AnimationsEnabled() && host_ != nullptr) {
+    // 只显示一个界面、灵动岛未展示或动画禁用时不预留空档
+    if (island_shown && AnimationsEnabled() && host_ != nullptr) {
         SetTimer(host_, kEntranceDockTimer, kEntranceDockDelayMs, nullptr);
     } else {
         dock_->ShowAnimated();
@@ -1023,6 +1152,10 @@ void App::WaitForDesktopReady() {
 }
 
 void App::PlayExitAndWait(uint32_t budget_ms, bool shutdown) {
+    BeginExit();
+    if (island_ != nullptr) {
+        island_->SetQuitting();
+    }
     if (dock_ != nullptr && preferences_.dock_visible) {
         dock_->HideAnimated(shutdown ? 0.47f : 1.0f);
     }
@@ -1060,11 +1193,15 @@ void App::PumpFor(uint32_t duration_ms) {
 
 void App::OnPollTimer() {
     // 只刷新仍在显示的服务，隐藏的界面不产生后台轮询开销。
+    const IslandAvailability availability =
+        guard_ ? guard_->availability() : IslandAvailability::Clear;
     if (preferences_.island_visible) {
-        media_.Refresh();
-        // 闲置看护每秒结算一次：纯时间判定，交互与否都由窗口自身状态裁决
-        if (island_) {
-            island_->TickIdleWatch();
+        if (availability == IslandAvailability::Clear) {
+            media_.Refresh();
+            // 闲置看护每秒结算一次：纯时间判定，交互与否都由窗口自身状态裁决
+            if (island_) {
+                island_->TickIdleWatch();
+            }
         }
     }
     if (preferences_.dock_visible) {
@@ -1104,9 +1241,11 @@ void App::ApplyAppearance(bool force, bool animate) {
     const SceneSample dock_sample =
         SceneSampleFresh(dock_scene_, now, kSceneSampleMaxAgeMs) ? dock_scene_
                                                                  : SceneSample{};
+    const bool island_clear = !guard_ || guard_->availability() == IslandAvailability::Clear;
     const SceneSample island_sample =
-        SceneSampleFresh(island_scene_, now, kSceneSampleMaxAgeMs) ? island_scene_
-                                                                   : SceneSample{};
+        island_clear && SceneSampleFresh(island_scene_, now, kSceneSampleMaxAgeMs)
+            ? island_scene_
+            : SceneSample{};
     if (dock_) {
         dock_->SetAppearance(appearance_, system_tone_, dock_sample, animate);
     }
@@ -1118,13 +1257,28 @@ void App::ApplyAppearance(bool force, bool animate) {
 }
 
 void App::SetAppearance(ThemeKind kind) {
-    if (appearance_ == kind) {
+    if (exiting_ || appearance_ == kind) {
         return;
     }
     appearance_ = kind;
     preferences_.appearance = ThemePreferenceValue(kind);
     QueuePreferencesSave();
+    SyncImmersiveGuardEnabled();
     ApplyAppearance(true, true);
+    SyncBackdropProbe();
+}
+
+bool App::IslandMonitorNeeded() const {
+    return preferences_.island_visible ||
+           (preferences_.dock_visible && appearance_ == ThemeKind::Adaptive);
+}
+
+void App::SyncImmersiveGuardEnabled() {
+    if (!guard_) {
+        return;
+    }
+    const bool needed = IslandMonitorNeeded() || pending_open_;
+    guard_->SetEnabled(needed);
 }
 
 void App::UpdateProbeState() {
@@ -1132,6 +1286,14 @@ void App::UpdateProbeState() {
         (dock_ != nullptr && preferences_.dock_visible) ||
         (island_ != nullptr && preferences_.island_visible);
     const bool needed = appearance_ == ThemeKind::Adaptive && surfaces_visible;
+    if (needed && guard_ && guard_->enabled()) {
+        const ImmersiveSnapshot snapshot = guard_->snapshot();
+        if (!snapshot.settled || session_occluding_ || snapshot.session_occluding ||
+            backdrop_paused_) {
+            // 抑制确认或主屏占用期间不启动新探针；已运行探针由 SyncBackdropProbe 暂停释放资源。
+            return;
+        }
+    }
     if (needed) {
         if (!probe_) {
             probe_ = std::make_unique<BackdropProbe>();
@@ -1149,7 +1311,7 @@ void App::UpdateProbeState() {
 }
 
 void App::RequestSceneSample() {
-    if (!probe_ || !probe_started_ || appearance_ != ThemeKind::Adaptive) {
+    if (!probe_ || !probe_started_ || appearance_ != ThemeKind::Adaptive || backdrop_paused_) {
         return;
     }
     std::vector<ProbeRequest> requests;
@@ -1160,7 +1322,10 @@ void App::RequestSceneSample() {
                 ProbeRequest{ProbeSurface::Dock, rect, RingPixels(dock_->dpi())});
         }
     }
-    if (island_ != nullptr && preferences_.island_visible) {
+    const bool island_request_allowed =
+        !guard_ || guard_->availability() == IslandAvailability::Clear;
+    if (island_ != nullptr && preferences_.island_visible && island_request_allowed &&
+        !session_occluding_) {
         const RECT rect = island_->final_rect();
         if (rect.right > rect.left && rect.bottom > rect.top) {
             requests.push_back(
@@ -1181,6 +1346,7 @@ void App::ApplySceneSamples() {
         probe_->TakeResults();
         return;
     }
+    const bool island_clear = !guard_ || guard_->availability() == IslandAvailability::Clear;
     const std::vector<ProbeResult> results = probe_->TakeResults();
     for (const ProbeResult& result : results) {
         if (!result.stats.valid) {
@@ -1198,7 +1364,7 @@ void App::ApplySceneSamples() {
             if (dock_) {
                 dock_->SetSceneSample(dock_scene_);
             }
-        } else {
+        } else if (island_clear) {
             island_scene_ = sample;
             if (island_) {
                 island_->SetSceneSample(island_scene_, island_scene_);
@@ -1216,7 +1382,8 @@ void App::ExpireSceneSamples() {
             dock_->SetSceneSample(dock_scene_);
         }
     }
-    if (island_scene_.valid &&
+    const bool island_clear = !guard_ || guard_->availability() == IslandAvailability::Clear;
+    if (island_clear && island_scene_.valid &&
         !SceneSampleFresh(island_scene_, now, kSceneSampleMaxAgeMs)) {
         island_scene_ = SceneSample{};
         if (island_) {
@@ -1424,11 +1591,13 @@ void App::QueuePreferencesSave() {
 }
 
 void App::SetDockVisible(bool visible) {
-    if (preferences_.dock_visible == visible) {
+    if (exiting_ || preferences_.dock_visible == visible) {
         return;
     }
     preferences_.dock_visible = visible;
     QueuePreferencesSave();
+    SyncImmersiveGuardEnabled();
+    SyncBackdropProbe();
     UpdateProbeState();
     RequestSceneSample();
     if (!dock_) {
@@ -1444,29 +1613,232 @@ void App::SetDockVisible(bool visible) {
 }
 
 void App::SetIslandVisible(bool visible) {
-    if (preferences_.island_visible == visible) {
+    if (exiting_ || preferences_.island_visible == visible) {
         return;
     }
     preferences_.island_visible = visible;
     QueuePreferencesSave();
-    UpdateProbeState();
-    RequestSceneSample();
-    if (!island_) {
-        return;
-    }
+    pending_open_ = false;
     if (visible) {
-        island_->ShowIsland();
-        media_.Refresh(true);
-        RequestSceneSample();
+        SyncImmersiveGuardEnabled();
+        const bool drag_out = island_ != nullptr && island_->DragOutActive();
+        const IslandAvailability availability =
+            guard_ ? guard_->availability() : IslandAvailability::Disabled;
+        if (island_ != nullptr && availability == IslandAvailability::Clear && !exiting_ &&
+            !drag_out &&
+            IslandPresentationAllowed(true, exiting_, drag_out, availability)) {
+            island_->ShowIsland();
+            media_.Refresh(true);
+            RequestSceneSample();
+        }
+        SyncBackdropProbe();
     } else {
-        island_->HideIsland();
+        SyncImmersiveGuardEnabled();
+        if (island_ != nullptr) {
+            island_->HideIsland();
+        }
+        SyncBackdropProbe();
+        UpdateProbeState();
+        RequestSceneSample();
     }
 }
 
 void App::ShowIslandFromTray() {
-    SetIslandVisible(true);
-    if (island_) {
-        island_->Expand();
+    if (exiting_) {
+        return;
+    }
+    if (startup_phase_) {
+        // 启动编排期间只登记待打开请求，不改偏好、不展示、不展开。
+        pending_open_ = true;
+        SyncImmersiveGuardEnabled();
+        return;
+    }
+    const IslandAvailability availability =
+        guard_ ? guard_->availability() : IslandAvailability::Disabled;
+    const IslandOpenDecision decision =
+        DecideIslandOpenRequest(availability, preferences_.island_visible, exiting_);
+    switch (decision.action) {
+        case IslandOpenAction::Ignore:
+            return;
+        case IslandOpenAction::AwaitPending:
+        case IslandOpenAction::BeginProbe:
+            pending_open_ = true;
+            if (guard_) {
+                guard_->CancelPendingDisable();
+            }
+            SyncImmersiveGuardEnabled();
+            return;
+        case IslandOpenAction::ShowAndExpand:
+            if (decision.persist_preference && !preferences_.island_visible) {
+                preferences_.island_visible = true;
+                QueuePreferencesSave();
+            }
+            if (island_ != nullptr) {
+                island_->ShowIsland();
+                island_->Expand();
+            }
+            media_.Refresh(true);
+            RequestSceneSample();
+            SyncImmersiveGuardEnabled();
+            return;
+    }
+}
+
+void App::ClearIslandSceneForSuppression() {
+    island_scene_ = SceneSample{};
+    if (island_ != nullptr) {
+        island_->SetSceneSample(SceneSample{}, SceneSample{});
+    }
+}
+
+void App::SyncBackdropProbe() {
+    if (!guard_) {
+        UpdateProbeState();
+        return;
+    }
+    const bool guard_enabled = guard_->enabled();
+    const ImmersiveSnapshot snapshot = guard_->snapshot();
+    const bool snapshot_occluding =
+        guard_enabled && snapshot.settled && snapshot.session_occluding;
+    if (session_occluding_ || snapshot_occluding) {
+        // 屏幕被实际占用：立即暂停并释放 DDA 会话，演示模式不走到此分支。
+        if (!backdrop_paused_) {
+            backdrop_paused_ = true;
+            if (probe_ && probe_started_) {
+                probe_->SetPaused(true);
+            }
+        }
+        return;
+    }
+    if (!guard_enabled) {
+        if (backdrop_paused_) {
+            backdrop_paused_ = false;
+            if (probe_) {
+                probe_->SetPaused(false);
+            }
+        }
+        UpdateProbeState();
+        return;
+    }
+    if (!CanResumeIslandProbe(snapshot.settled, snapshot.suppressed,
+                              snapshot.session_occluding)) {
+        // 抑制保持期与瞬时负向不解除暂停；若从未暂停（仅演示模式抑制），
+        // UpdateProbeState 会避开被遮挡主屏并继续为 Dock 采样。
+        UpdateProbeState();
+        return;
+    }
+    if (backdrop_paused_) {
+        backdrop_paused_ = false;
+        if (probe_) {
+            probe_->SetPaused(false);
+        }
+    }
+    UpdateProbeState();
+}
+
+void App::OnOcclusionChanged(bool session_occluding) {
+    session_occluding_ = session_occluding;
+    SyncBackdropProbe();
+}
+
+void App::ApplyIslandAvailability(IslandAvailability from, IslandAvailability to) {
+    (void)from;
+    const bool drag_out = island_ != nullptr && island_->DragOutActive();
+    switch (to) {
+        case IslandAvailability::Pending:
+            ClearIslandSceneForSuppression();
+            SyncBackdropProbe();
+            break;
+        case IslandAvailability::Clear: {
+            SyncBackdropProbe();
+            UpdateProbeState();
+            RequestSceneSample();
+            if (startup_phase_) {
+                // 启动展示与待打开请求由 PlayStartupEntrance 统一结算。
+                break;
+            }
+            if (pending_open_) {
+                const IslandAvailability availability =
+                    guard_ ? guard_->availability() : IslandAvailability::Clear;
+                const IslandOpenDecision decision = DecideIslandOpenRequest(
+                    availability, preferences_.island_visible, exiting_);
+                if (decision.action == IslandOpenAction::ShowAndExpand && !exiting_) {
+                    if (decision.persist_preference && !preferences_.island_visible) {
+                        preferences_.island_visible = true;
+                        QueuePreferencesSave();
+                    }
+                    if (!drag_out && island_ != nullptr) {
+                        island_->ShowIsland();
+                        island_->Expand();
+                        RequestSceneSample();
+                    }
+                }
+                pending_open_ = false;
+            } else if (preferences_.island_visible && !exiting_ && !drag_out &&
+                       island_ != nullptr &&
+                       IslandPresentationAllowed(preferences_.island_visible, exiting_,
+                                                 drag_out, IslandAvailability::Clear)) {
+                island_->ShowIsland();
+                RequestSceneSample();
+            }
+            if (!IslandMonitorNeeded() && !pending_open_) {
+                SyncImmersiveGuardEnabled();
+            }
+            media_.Refresh(true);
+            break;
+        }
+        case IslandAvailability::Suppressed:
+            ClearIslandSceneForSuppression();
+            pending_open_ = false;
+            SyncBackdropProbe();
+            if (!IslandMonitorNeeded() && !pending_open_) {
+                SyncImmersiveGuardEnabled();
+            }
+            break;
+        case IslandAvailability::Disabled:
+            pending_open_ = false;
+            if (island_ != nullptr && !exiting_) {
+                island_->HideIsland();
+            }
+            SyncBackdropProbe();
+            UpdateProbeState();
+            break;
+    }
+}
+
+void App::BeginExit() {
+    exiting_ = true;
+    pending_open_ = false;
+    // 拖出模态内的退出只置状态；停用探测延后到模态收口，避免关机取消时重新进入 Pending 产生延迟抑制隐藏。
+    if (guard_) {
+        if (island_ != nullptr && island_->DragOutActive()) {
+            sync_guard_after_drag_out_ = true;
+        } else {
+            guard_->SetEnabled(false);
+        }
+    }
+}
+
+void App::OnIslandDragOutFinished() {
+    if (!sync_guard_after_drag_out_) {
+        return;
+    }
+    sync_guard_after_drag_out_ = false;
+    // 普通退出由 PlayExitAndWait 在模态结束后统一停用探测，实际关停由 Shutdown 收尾；
+    // 这里仅在退出已取消时恢复协调器同步，避免取消前提前停用导致重新启用进入 Pending。
+    if (exiting_ || !guard_) {
+        return;
+    }
+    SyncImmersiveGuardEnabled();
+    SyncBackdropProbe();
+}
+
+void App::ScheduleDisplayConfigurationCheck() {
+    if (host_ == nullptr || display_change_armed_) {
+        return;
+    }
+    if (SetTimer(host_, kDisplayChangeTimer, kDisplayChangeCoalesceMs, nullptr) != 0) {
+        display_change_armed_ = true;
     }
 }
 
@@ -1564,6 +1936,7 @@ void App::ShowTrayMenu() {
                         MB_OK | MB_ICONWARNING);
         }
     } else if (command == kTrayCommandExit) {
+        BeginExit();
         PostQuitMessage(0);
     }
 }

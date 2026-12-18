@@ -74,6 +74,8 @@ void LogoMotion::Reset() {
     pulse_velocity_from_ = 0.0f;
     pulse_ = 0.0f;
     pulse_velocity_ = 0.0f;
+    press_replay_ = false;
+    press_replay_until_ = 0.0;
     energy_ = 0.0f;
 }
 
@@ -116,8 +118,19 @@ void LogoMotion::Pulse(double now_seconds, float amplitude) {
     pulse_active_ = true;
 }
 
+void LogoMotion::Press(double now_seconds) {
+    // 与胶囊按下同源：先叠加点击脉冲，再保持按压形态一段固定时长后释放
+    press_replay_ = true;
+    press_replay_until_ = now_seconds + static_cast<double>(kLogoPressHoldSeconds);
+    Pulse(now_seconds, kLogoClickPulse);
+}
+
 bool LogoMotion::Step(double now_seconds, bool hovered, bool pressed, bool media_playing) {
-    const Mode desired = DesiredMode(hovered, pressed, media_playing);
+    if (press_replay_ && now_seconds >= press_replay_until_) {
+        press_replay_ = false;
+    }
+    const bool replay_pressed = press_replay_;
+    const Mode desired = DesiredMode(hovered, pressed || replay_pressed, media_playing);
     if (desired != mode_) {
         const Mode previous = mode_;
         BeginSegment(desired, now_seconds);
@@ -129,7 +142,8 @@ bool LogoMotion::Step(double now_seconds, bool hovered, bool pressed, bool media
             Pulse(now_seconds, kMediaEntryPulse);
         }
     }
-    bool busy = false;
+    // 按压复现保持期间即使姿态已收敛也继续推进帧循环，确保按时释放
+    bool busy = replay_pressed;
     if (!segment_settled_) {
         const float elapsed = static_cast<float>(now_seconds - segment_started_);
         stance_ = motion::SpringTravel(elapsed,

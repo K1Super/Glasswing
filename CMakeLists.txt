@@ -30,6 +30,7 @@ endif()
 set(GW_SOURCES
     src/main.cpp
     src/app/app.cpp
+    src/app/immersive_guard.cpp
     src/platform/app_identity.cpp
     src/platform/async_job.cpp
     src/platform/autostart.cpp
@@ -37,6 +38,7 @@ set(GW_SOURCES
     src/platform/backdrop_stats.cpp
     src/platform/clipboard_index.cpp
     src/platform/clipboard_history.cpp
+    src/platform/clipboard_image.cpp
     src/platform/clipboard_marker.cpp
     src/platform/drop_files.cpp
     src/platform/drop_paths.cpp
@@ -44,6 +46,8 @@ set(GW_SOURCES
     src/platform/file_status.cpp
     src/platform/folder_watch.cpp
     src/platform/icon_cache.cpp
+    src/platform/immersive/immersive_classifier.cpp
+    src/platform/immersive/immersive_probe.cpp
     src/platform/image_decode.cpp
     src/platform/log.cpp
     src/platform/media_session.cpp
@@ -86,10 +90,12 @@ set(GW_SOURCES
     src/ui/island/island_window_drag_out.cpp
     src/ui/island/island_window_draw.cpp
     src/ui/island/island_window_drop.cpp
+    src/ui/island/island_window_immersive.cpp
     src/ui/island/island_window_input.cpp
     src/ui/island/island_window_lists.cpp
     src/ui/island/island_window_media.cpp
     src/ui/island/island_window_menu.cpp
+    src/ui/island/island_window_signal.cpp
     src/ui/taskbar/dock_indicator.cpp
     src/ui/taskbar/dock_layout.cpp
     src/ui/taskbar/dock_model.cpp
@@ -131,7 +137,10 @@ target_link_libraries(Glasswing PRIVATE
 
 add_executable(GlasswingTests
     src/tests/tests.cpp
+    src/tests/signal_tests.cpp
+    src/tests/immersive_tests.cpp
     src/platform/app_identity.cpp
+    src/platform/immersive/immersive_classifier.cpp
     src/platform/async_job.cpp
     src/platform/backdrop_stats.cpp
     src/platform/clipboard_index.cpp

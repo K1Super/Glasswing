@@ -33,6 +33,7 @@ EntranceSpec IslandWindow::IslandEntranceSpec() {
     spec.item_stagger_ms = 0.0f;
     spec.item_stagger_max = 0;
     spec.shell_delay_ms = 55.0f;
+    spec.exit_shell_ms = kIslandExitShellSeconds * 1000.0f;
     return spec;
 }
 
@@ -82,19 +83,54 @@ void IslandWindow::SetActions(IslandActions actions) {
 }
 
 void IslandWindow::ShowIsland() {
+    if (drag_out_active_) {
+        // OLE 模态循环内只登记恢复请求，收口后再结算可见性；恢复边沿覆盖旧的延迟隐藏。
+        restore_deferred_ = true;
+        hide_deferred_ = false;
+        hide_deferred_exit_ = false;
+        return;
+    }
+    if (immersive_suppressed_) {
+        return;
+    }
+    const bool window_visible = hwnd() != nullptr && IsWindowVisible(hwnd()) != FALSE;
+    if (visible_ && window_visible && !entrance_.active() &&
+        presence() == Presence::Shown) {
+        // 已稳定展示时的重复展示请求保持幂等，不重置展开/紧凑状态也不重播入场。
+        return;
+    }
     ResetToCompact();
+    quitting_ = false;
     visible_ = true;
     ApplyGeometry();
     RaiseAboveAll();
     const bool animate = AnimationsEnabled();
     const double now = AnimationClockSeconds();
-    // 退场途中重新展示：从当前进度反向接续
-    if (entrance_.active() && entrance_.direction() == EntranceDirection::Exit) {
+    // 沉浸抑制快速退出时补呈现期间暂存的截图提示；超过新鲜度视为全屏场景内截图，不追溯弹出
+    CaptureNotice deferred;
+    if (suppressed_screenshot_slot_.Take(now, 2.0f, &deferred)) {
+        pending_slot_.Offer(deferred, now);
+        signal_has_pending_ = true;
+    }
+    // 退场动画仍在屏幕内时从当前进度反向接续；窗口已隐藏则清除残余退场相位重新入场。
+    if (window_visible && entrance_.active() &&
+        entrance_.direction() == EntranceDirection::Exit) {
         entrance_.Reverse(now, 0);
     } else {
+        if (!window_visible) {
+            entrance_.Stop();
+        }
         entrance_.Start(EntranceDirection::Enter, now, animate);
     }
     exit_slide_pending_ = false;
+    // 恢复悬停守卫：几何定型后、滑动/显示前按真实光标是否落在岛体最终矩形内设置。
+    POINT cursor{};
+    if (GetCursorPos(&cursor)) {
+        const RECT rect = final_rect();
+        resume_hover_guard_ = PtInRect(&rect, cursor) != FALSE;
+    } else {
+        resume_hover_guard_ = false;
+    }
     if (animate) {
         // 自屏幕顶部上方滑入：隐藏位置为负偏移，与底部任务栏的入场方向相反
         const float scale = static_cast<float>(dpi()) / 96.0f;
@@ -110,9 +146,24 @@ void IslandWindow::ShowIsland() {
     idle_from_ = AnimationClockSeconds();
     // 长曲目轮播与徽记形态都由帧循环推进：展示即启动，无敌帧时自然收敛
     StartFrames();
+    if (!entrance_.active()) {
+        PumpSignal(now);
+    }
 }
 
 void IslandWindow::HideIsland(float time_scale) {
+    if (drag_out_active_) {
+        // OLE 模态循环内禁止触碰窗口，只登记延迟隐藏并保留压缩系数。
+        if (quitting_) {
+            hide_deferred_exit_ = true;
+        } else {
+            hide_deferred_ = true;
+        }
+        hide_deferred_scale_ = time_scale;
+        restore_deferred_ = false;
+        return;
+    }
+    ClearSignal();
     if (!visible_) {
         return;
     }
@@ -126,17 +177,19 @@ void IslandWindow::HideIsland(float time_scale) {
     DisarmClickAway();
     KillTimer(hwnd(), kTimelineTimer);
     KillTimer(hwnd(), kFeedbackTimer);
+    KillTimer(hwnd(), kFilePollTimer);
+    CancelDeviceRetry();
     const bool animate = AnimationsEnabled() && hwnd() != nullptr && IsWindowVisible(hwnd());
     const double now = AnimationClockSeconds();
-    // 入场途中隐藏：从当前进度反向接续，内容亮度不回到完整值
+    // 入场途中隐藏：从当前进度反向接续并同步压缩全部时长，内容亮度不回到完整值
     if (entrance_.active() && entrance_.direction() == EntranceDirection::Enter) {
-        entrance_.Reverse(now, 0);
+        entrance_.Reverse(now, 0, time_scale);
     } else {
         entrance_.Start(EntranceDirection::Exit, now, animate, time_scale);
     }
-    exit_slide_scale_ = time_scale > 0.05f ? time_scale : 1.0f;
     exit_slide_pending_ = animate;
     if (!animate) {
+        entrance_.Stop();
         Hide();
         ResetToCompact();
         ApplyGeometry();
@@ -147,8 +200,14 @@ void IslandWindow::HideIsland(float time_scale) {
 }
 
 void IslandWindow::Expand() {
+    if (immersive_suppressed_ || drag_out_active_) {
+        return;
+    }
     if (!visible_) {
         ShowIsland();
+    }
+    if (!visible_) {
+        return;
     }
     // 面板打开即整体置顶：玻璃表面与内容同属一个窗口，必须一起压在其他窗口之上
     RaiseAboveAll();
@@ -158,6 +217,7 @@ void IslandWindow::Expand() {
 }
 
 void IslandWindow::ResetToCompact() {
+    ClearSignal();
     state_ = IslandState::Compact;
     from_state_ = IslandState::Compact;
     to_state_ = IslandState::Compact;
@@ -188,7 +248,6 @@ void IslandWindow::ResetToCompact() {
     seeking_ = false;
     pending_seek_seconds_ = -1.0;
     pending_seek_until_ = 0.0;
-    selected_file_.clear();
     copied_id_ = 0;
     copied_until_ = 0.0;
     copied_shot_id_ = 0;
@@ -238,21 +297,36 @@ void IslandWindow::ApplyGeometry() {
 }
 
 void IslandWindow::SetState(IslandState next) {
+    if (!IsSurfaceActive()) {
+        return;
+    }
     // 形变目标已经等于 next 时不重启动画：中断只发生在目标改变时
     if (next == state_) {
         return;
     }
+    // 信号交接形变收敛前的新状态请求只排队，不在同一帧叠加第二次形变
+    if (AnimationsEnabled() && morph_from_signal_ && morphing_ && next != state_) {
+        if (next == IslandState::Expanded) {
+            pending_slot_.Clear();
+            signal_has_pending_ = false;
+        }
+        pending_state_after_handoff_ = next;
+        has_pending_state_after_handoff_ = true;
+        return;
+    }
+    CancelActiveSignal(next == IslandState::Expanded);
     CancelPress();
     CancelSeek();
     scroll_velocity_ = 0.0f;
     const bool animate = AnimationsEnabled();
+    const double now = AnimationClockSeconds();
     if (animate) {
         metrics_from_ = metrics_;
         from_state_ = morphing_ ? (morph_t_ < 0.5f ? from_state_ : to_state_) : state_;
         to_state_ = next;
         state_ = next;
         morph_t_ = 0.0f;
-        morph_started_ = AnimationClockSeconds();
+        morph_started_ = now;
         switch (next) {
             case IslandState::Expanded:
                 morph_duration_ = island_timing::kExpandSeconds;
@@ -269,6 +343,10 @@ void IslandWindow::SetState(IslandState next) {
         morphing_ = true;
     } else {
         // 减少动效：直接切换到目标几何，只保留内容本身的可用性
+        morph_from_signal_ = false;
+        signal_snapshot_ = {};
+        has_pending_state_after_handoff_ = false;
+        pending_state_after_handoff_ = IslandState::Compact;
         from_state_ = next;
         to_state_ = next;
         state_ = next;
@@ -313,16 +391,19 @@ void IslandWindow::SetState(IslandState next) {
     } else {
         DisarmClickAway();
         CloseContextMenu();
-        selected_file_.clear();
         KillTimer(hwnd(), kFilePollTimer);
         ClearToast();
     }
     UpdateTimelineTimer();
-    idle_from_ = AnimationClockSeconds();
+    idle_from_ = now;
     if (animate) {
         StartFrames();
     }
     Refresh();
+    if (state_ == IslandState::Compact && !morphing_ &&
+        presence() == Presence::Shown && !entrance_.active()) {
+        PumpSignal(now);
+    }
 }
 
 void IslandWindow::Dismiss() {
@@ -336,6 +417,10 @@ void IslandWindow::Dismiss() {
 }
 
 void IslandWindow::UpdateTimelineTimer() {
+    if (!IsSurfaceActive() || SignalCoversResidentContent()) {
+        KillTimer(hwnd(), kTimelineTimer);
+        return;
+    }
     const MediaSnapshot* snapshot = MediaNow();
     // 播放态取展示值：点击后立即按新状态启停进度推进，不等快照回读
     const bool playing = snapshot != nullptr && snapshot->available && DisplayPlaying() &&
@@ -389,6 +474,7 @@ bool IslandWindow::CanAutoHide() const {
     // 入场与退场期间同样禁用，避免入场未完成就被收起
     return visible_ && AnimationsEnabled() && presence() == Presence::Shown &&
            !entrance_.active() && state_ == IslandState::Compact && !morphing_ &&
+           signal_phase_ == SignalPhase::Idle && !signal_has_pending_ &&
            !cursor_inside_ && !pressed_ && !dragging_scroll_ && !seeking_ &&
            !drop_active_ && toast_until_ <= 0.0;
 }
@@ -414,19 +500,26 @@ void IslandWindow::TickIdleWatch() {
     }
 }
 
-void IslandWindow::SetDockHidden(float target) {
-    if (dock_hidden_target_ == target) {
+void IslandWindow::SetDockHidden(float target, float duration, bool force_restart) {
+    if (!IsSurfaceActive()) {
+        return;
+    }
+    if (!force_restart && dock_hidden_target_ == target) {
         return;
     }
     dock_hidden_target_ = target;
     dock_anim_from_ = dock_hidden_;
     dock_anim_started_ = AnimationClockSeconds();
     // 恢复比收起略快一点：唤出要跟手，收起要从容
-    dock_anim_duration_ = target >= 1.0f ? 0.46f : 0.40f;
+    dock_anim_duration_ =
+        duration > 0.0f ? duration : (target >= 1.0f ? 0.46f : 0.40f);
     StartFrames();
 }
 
 void IslandWindow::RevealFromTop() {
+    if (!IsSurfaceActive()) {
+        return;
+    }
     if (dock_hidden_target_ > 0.0f) {
         idle_from_ = AnimationClockSeconds();
         // 唤出时重新置顶：用户此刻正在与壳体交互，面板必须完整可见
@@ -517,10 +610,18 @@ void IslandWindow::ClampScrolls() {
 }
 
 void IslandWindow::StartFeedbackTimer(UINT milliseconds) {
+    if (!IsSurfaceActive()) {
+        KillTimer(hwnd(), kFeedbackTimer);
+        return;
+    }
     SetTimer(hwnd(), kFeedbackTimer, milliseconds, nullptr);
 }
 
 void IslandWindow::ArmFeedbackTimer() {
+    if (!IsSurfaceActive()) {
+        KillTimer(hwnd(), kFeedbackTimer);
+        return;
+    }
     const double now = AnimationClockSeconds();
     double next = 0.0;
     const auto track = [&next](double deadline) {
@@ -541,6 +642,7 @@ void IslandWindow::ArmFeedbackTimer() {
     if (copied_shot_id_ != 0) {
         track(copied_shot_until_);
     }
+    track(NextSignalDeadline());
     if (next > now) {
         SetTimer(hwnd(), kFeedbackTimer,
                  static_cast<UINT>(std::max(20.0, (next - now) * 1000.0)), nullptr);
@@ -550,18 +652,15 @@ void IslandWindow::ArmFeedbackTimer() {
 }
 
 void IslandWindow::ShowToast(std::wstring text, bool success) {
-    if (text.empty()) {
+    if (text.empty() || !IsSurfaceActive()) {
         return;
     }
     toast_text_ = std::move(text);
     toast_success_ = success;
     toast_started_ = AnimationClockSeconds();
     toast_until_ = toast_started_ + island_timing::kToastSeconds;
-    if (!drag_out_active_) {
-        // 拖出会话期间只记录状态不触发绘制：收尾 Refresh 按剩余寿命呈现
-        StartFrames();
-        Refresh();
-    }
+    StartFrames();
+    Refresh();
 }
 
 void IslandWindow::ClearToast() {
@@ -593,7 +692,7 @@ float IslandWindow::ToastAlpha() const {
 }
 
 void IslandWindow::HandleTab(IslandTab tab) {
-    if (tab_ == tab) {
+    if (!IsSurfaceActive() || tab_ == tab) {
         return;
     }
     CancelPress();
@@ -657,25 +756,49 @@ bool IslandWindow::OnFrame(float delta_seconds) {
     if (drag_out_active_) {
         return false;
     }
+    const double now = AnimationClockSeconds();
     bool busy = false;
     // 入场/退场时间线：内容先隐，壳体在延迟之后向上收回；与底部任务栏镜像
     if (exit_slide_pending_) {
-        const EntrancePhases phases = entrance_.Sample(AnimationClockSeconds());
-        if (phases.shell < 0.999f) {
-            SlideOut(kIslandExitShellSeconds * exit_slide_scale_);
+        const EntrancePhases phases = entrance_.Sample(now);
+        if (phases.finished) {
+            // 时间线已走完：直接收敛隐藏，避免以 0 时长回落为默认滑动时长。
+            exit_slide_pending_ = false;
+            entrance_.Stop();
+            Hide();
+        } else if (phases.shell < 0.999f) {
+            const float remaining = entrance_.RemainingShellSeconds(now);
+            if (remaining > 0.0005f) {
+                SlideOut(remaining);
+            } else {
+                Hide();
+                entrance_.Stop();
+            }
             exit_slide_pending_ = false;
         }
     }
     if (entrance_.active()) {
-        const EntrancePhases phases = entrance_.Sample(AnimationClockSeconds());
+        const EntrancePhases phases = entrance_.Sample(now);
         if (phases.finished) {
             entrance_.Stop();
+            if (visible_ && !immersive_suppressed_) {
+                PumpSignal(now);
+            }
+        } else {
+            busy = true;
         }
-        busy = true;
+    }
+    if (!visible_ || immersive_suppressed_) {
+        // 抑制与隐藏只允许退场分支运行，逐帧登记重绘直至时间线与滑动对齐结束。
+        if (entrance_.active() || exit_slide_pending_) {
+            Refresh();
+            return true;
+        }
+        return false;
     }
     if (morphing_) {
         const float unit = motion::ElapsedUnit(
-            static_cast<float>(AnimationClockSeconds() - morph_started_), morph_duration_);
+            static_cast<float>(now - morph_started_), morph_duration_);
         morph_t_ = motion::SmoothStepUnit(unit);
         const IslandMetrics target = MetricsFor(to_state_);
         metrics_ = InterpolateMetrics(metrics_from_, target, morph_t_);
@@ -685,25 +808,40 @@ bool IslandWindow::OnFrame(float delta_seconds) {
             morphing_ = false;
             metrics_ = target;
             ApplyGeometry();
-            if (state_ == IslandState::Expanded) {
-                ArmClickAway();
+            if (morph_from_signal_) {
+                morph_from_signal_ = false;
+                signal_snapshot_ = {};
+                CompensateMarqueeFreeze(now);
             }
-            if (state_ == IslandState::Compact && cursor_inside_ && !peek_suppressed_ &&
-                HasPeekContent()) {
-                hover_enter_armed_ = true;
-                SetTimer(hwnd(), kHoverEnterTimer, island_timing::kPeekIntentMs, nullptr);
-            } else if (state_ == IslandState::Peek && !cursor_inside_) {
-                hover_leave_armed_ = true;
-                SetTimer(hwnd(), kHoverLeaveTimer, island_timing::kPeekLeaveMs, nullptr);
+            if (has_pending_state_after_handoff_) {
+                const IslandState queued = pending_state_after_handoff_;
+                has_pending_state_after_handoff_ = false;
+                pending_state_after_handoff_ = IslandState::Compact;
+                SetState(queued);
+                // 交接收敛后立即启动下一段形变：本帧必须保持 busy，防止帧循环在 morph_t=0 停摆
+                busy = true;
+            } else {
+                if (state_ == IslandState::Expanded) {
+                    ArmClickAway();
+                }
+                if (state_ == IslandState::Compact && cursor_inside_ && !peek_suppressed_ &&
+                    !resume_hover_guard_ && HasPeekContent()) {
+                    hover_enter_armed_ = true;
+                    SetTimer(hwnd(), kHoverEnterTimer, island_timing::kPeekIntentMs, nullptr);
+                } else if (state_ == IslandState::Peek && !cursor_inside_) {
+                    hover_leave_armed_ = true;
+                    SetTimer(hwnd(), kHoverLeaveTimer, island_timing::kPeekLeaveMs, nullptr);
+                }
+                UpdateTimelineTimer();
+                // 形变结束按目标几何重绘一次：轮播需求也在此次绘制里重新裁决
+                Refresh();
+                // 形变结束时指针可能正停在目标形态的控件上，立即重新解析一次悬停目标
+                if (cursor_inside_ && !drag_out_active_) {
+                    UpdateCursorHover(cursor_x_, cursor_y_);
+                }
+                Refresh();
+                PumpSignal(now);
             }
-            UpdateTimelineTimer();
-            // 形变结束按目标几何重绘一次：轮播需求也在此次绘制里重新裁决
-            Refresh();
-            // 形变结束时指针可能正停在目标形态的控件上，立即重新解析一次悬停目标
-            if (cursor_inside_ && !drag_out_active_) {
-                UpdateCursorHover(cursor_x_, cursor_y_);
-            }
-            Refresh();
         }
     }
 
@@ -711,23 +849,40 @@ bool IslandWindow::OnFrame(float delta_seconds) {
         busy = true;
     }
 
-    // 徽记形态由独立状态机推进：胶囊/速览悬浮时展翅，按压收翅，播放时轻振。
+    // 徽记形态由独立状态机推进：胶囊/速览悬浮时展翅，按压收翅，播放时轻振；
+    // 展开面板的徽记页签复用任务栏品牌交互：悬停展翅、按压收翅起飞，空闲收拢
     const float logo_before = logo_motion_.energy();
     const MediaSnapshot* snapshot = MediaNow();
     const bool media_playing =
         snapshot != nullptr && snapshot->available && snapshot->playing;
     const bool pill_state =
         state_ == IslandState::Compact || state_ == IslandState::Peek;
-    const bool logo_moving = logo_motion_.Step(
-        AnimationClockSeconds(), pill_state && cursor_inside_ && !morphing_,
-        pressed_ && pill_state, media_playing);
+    bool logo_hovered = pill_state && cursor_inside_ && !morphing_;
+    bool logo_pressed = pressed_ && pill_state;
+    bool logo_media = media_playing;
+    if (state_ == IslandState::Expanded) {
+        logo_hovered = false;
+        logo_pressed = false;
+        logo_media = false;
+        if (!morphing_) {
+            if (cursor_inside_) {
+                const IslandHit hover_hit = ResolveHit(cursor_x_, cursor_y_);
+                logo_hovered = hover_hit.kind == IslandHit::Kind::Tab &&
+                               hover_hit.index == static_cast<int>(IslandTab::Media);
+            }
+            // 与任务栏品牌按压一致：按住期间保持收翅，不因拖离页签而提前释放
+            logo_pressed = pressed_ && pressed_hit_.kind == IslandHit::Kind::Tab &&
+                           pressed_hit_.index == static_cast<int>(IslandTab::Media);
+        }
+    }
+    const bool logo_moving =
+        logo_motion_.Step(now, logo_hovered, logo_pressed, logo_media);
     if (logo_moving || logo_motion_.energy() != logo_before) {
         busy = true;
     }
 
     if (tab_transition_active_) {
-        const float elapsed =
-            static_cast<float>(AnimationClockSeconds() - tab_transition_started_);
+        const float elapsed = static_cast<float>(now - tab_transition_started_);
         if (elapsed >= island_timing::kTabTransitionSeconds) {
             tab_transition_active_ = false;
         } else {
@@ -787,9 +942,8 @@ bool IslandWindow::OnFrame(float delta_seconds) {
 
     // 自动隐藏位移：显式缓动 + 固定时长，收起与恢复都平滑起步、缓缓落位
     if (dock_hidden_ != dock_hidden_target_) {
-        const float unit = motion::SmoothStepUnit(motion::ElapsedUnit(
-            static_cast<float>(AnimationClockSeconds() - dock_anim_started_),
-            dock_anim_duration_));
+        const float unit = motion::SmoothStepUnit(
+            motion::ElapsedUnit(static_cast<float>(now - dock_anim_started_), dock_anim_duration_));
         dock_hidden_ = dock_anim_from_ + (dock_hidden_target_ - dock_anim_from_) * unit;
         if (unit >= 1.0f || std::abs(dock_hidden_ - dock_hidden_target_) < 0.002f) {
             dock_hidden_ = dock_hidden_target_;
@@ -798,8 +952,12 @@ bool IslandWindow::OnFrame(float delta_seconds) {
         busy = true;
     }
 
+    if (AdvanceSignalFrame(now)) {
+        busy = true;
+    }
+
     if (toast_until_ > 0.0) {
-        if (AnimationClockSeconds() >= toast_until_) {
+        if (now >= toast_until_) {
             ClearToast();
             Refresh();
         } else {
@@ -813,7 +971,6 @@ bool IslandWindow::OnFrame(float delta_seconds) {
     bool painted = false;
     if (marquee_overflow_ && AnimationsEnabled() && dock_hidden_ < 0.5f) {
         frame_hold = true;
-        const double now = AnimationClockSeconds();
         if (now - marquee_last_ >= 1.0 / 90.0) {
             marquee_last_ = now;
             Refresh();
@@ -829,6 +986,9 @@ bool IslandWindow::OnFrame(float delta_seconds) {
 
 void IslandWindow::OnDpiChanged(unsigned) {
     environment_.Invalidate();
+    if (!IsSurfaceActive()) {
+        return;
+    }
     // 图标请求分辨率跟随 DPI：先同步几何拿到新 DPI，再清空去重表按新尺寸重取
     requested_icons_.clear();
     if (!morphing_) {
@@ -841,16 +1001,18 @@ void IslandWindow::OnDpiChanged(unsigned) {
 
 void IslandWindow::OnDisplayChange() {
     environment_.Invalidate();
-    if (!morphing_) {
-        ApplyGeometry();
+    if (!IsSurfaceActive() || morphing_) {
+        return;
     }
+    ApplyGeometry();
 }
 
 void IslandWindow::OnSettingChange() {
     environment_.Invalidate();
-    if (!morphing_) {
-        ApplyGeometry();
+    if (!IsSurfaceActive() || morphing_) {
+        return;
     }
+    ApplyGeometry();
 }
 
 }  // namespace gw

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "platform/capture_notice.h"
 #include "platform/screenshot_index.h"
 #include "ui/core/image.h"
 
@@ -27,6 +28,10 @@ struct ClipboardImageObservation {
     std::uint64_t captured_ms{0};
     int width{0};
     int height{0};
+    // 界面线程已完成系统截图判定；观察者不再自行枚举显示器或识别进程
+    bool screenshot_candidate{false};
+    // 剪贴板捕获提交时读取的截图库代际：清空截图后据此丢弃旧任务
+    std::uint64_t screenshot_generation{0};
 };
 
 struct ScreenshotEntry {
@@ -57,12 +62,16 @@ public:
     void RequestStop();
     void WaitStopped(unsigned timeout_ms);
 
-    // 剪贴板工作线程调用：识别系统截图并纳入截图库。
-    // 该调用同步完成文件固定，返回后不依赖剪贴板负载的生命周期。
-    void ObserveClipboardImage(const ClipboardImageObservation& observation);
+    // 剪贴板工作线程调用：把系统截图纳入截图库并登记信号通知。
+    // 返回 true 表示截图库已接管信号归属；该调用同步完成文件固定，返回后不依赖剪贴板负载的生命周期。
+    bool ObserveClipboardImage(const ClipboardImageObservation& observation);
 
     // 界面线程：合并后台完成的新条目与缩略图，返回是否发生变化
     bool ApplyPendingResults();
+    // 界面线程取走本次截图产生的信号通知
+    std::vector<CaptureNotice> TakeCaptureNotices();
+    // 当前清空代际：供界面线程在提交异步任务时捕获
+    std::uint64_t Generation() const;
 
     const std::vector<ScreenshotEntry>& entries() const { return entries_; }
     std::uint64_t revision() const { return revision_; }
@@ -93,13 +102,18 @@ private:
     void SaveIndexAsync();
     void DeleteFilesAsync(std::vector<std::wstring> paths);
 
-    // 截图文件夹监听线程提交的入库任务
+    // 截图文件夹监听线程提交的入库任务；live 为 false 的启动补扫永不产生通知
     static void AdoptFolderScreenshot(const std::shared_ptr<Impl>& impl,
                                       std::wstring root,
-                                      std::wstring path);
+                                      std::wstring path,
+                                      bool live,
+                                      std::uint64_t event_ms,
+                                      std::uint64_t generation);
 
     std::shared_ptr<Impl> impl_;
     std::vector<ScreenshotEntry> entries_;
+    std::vector<CaptureNotice> notices_;
+    ScreenshotSignalHistory signal_history_;
     std::wstring root_;
     std::wstring index_path_;
     std::uint64_t revision_{0};

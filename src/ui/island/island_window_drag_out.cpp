@@ -35,7 +35,7 @@ struct DragOutFlagGuard {
 }  // namespace
 
 bool IslandWindow::TryBeginDragOut() {
-    if (TouchOrPenInput()) {
+    if (immersive_suppressed_ || TouchOrPenInput()) {
         return false;
     }
     // CancelPress 会清空按下快照：路径必须先落到局部量
@@ -85,13 +85,19 @@ bool IslandWindow::TryBeginDragOut() {
         }
         source_delete_required = session.MoveAcknowledged();
     }
-    if (theme_apply_deferred_) {
-        // 拖出期间延迟的场景光/主题令牌在模态循环外一次结算
-        ApplyRoleTokens(true);
+    // 模态循环内到达的抑制、恢复、隐藏与关机边沿在收口统一结算。
+    ApplyDeferredPresentation();
+    if (IsSurfaceActive()) {
+        if (theme_apply_deferred_) {
+            // 延迟令牌在模态循环外一次应用，不启动额外动画与帧。
+            ApplyRoleTokens(false);
+        }
+        Refresh();
+        // 拖拽期间帧循环已停止：收尾即恢复，待呈现的提示与悬停过渡立即接管
+        StartFrames();
+        PumpSignal(AnimationClockSeconds());
     }
-    Refresh();
-    // 拖拽期间帧循环已停止：收尾即恢复，待呈现的提示与悬停过渡立即接管
-    StartFrames();
+    // finalize_move 始终提交：数据去留与界面活跃度解耦
     if (result == DragOutResult::Move && actions_.finalize_move) {
         // 目标已声明移动：原数据确认与外壳删除全部在工作线程收尾，
         // 条目在确认不在原处后才移除，界面此刻立即恢复响应
@@ -101,7 +107,8 @@ bool IslandWindow::TryBeginDragOut() {
     }
     // 拖拽期间本窗口收不到移动消息，返回后必须按真实指针重新采样式悬停
     ResetMouseTracking();
-    if (visible_ && presence() == Presence::Shown && state_ == IslandState::Expanded) {
+    if (IsSurfaceActive() && presence() == Presence::Shown &&
+        state_ == IslandState::Expanded) {
         POINT cursor{};
         GetCursorPos(&cursor);
         ScreenToClient(hwnd(), &cursor);
@@ -119,6 +126,9 @@ bool IslandWindow::TryBeginDragOut() {
         cursor_inside_ = false;
     }
     idle_from_ = AnimationClockSeconds();
+    if (actions_.drag_out_finished) {
+        actions_.drag_out_finished();
+    }
     return true;
 }
 

@@ -32,6 +32,66 @@ float Lerp(float from, float to, float unit) {
     return from + (to - from) * unit;
 }
 
+void DrawSignalTextLayers(Painter& painter,
+                          const IslandPalette& island,
+                          bool media,
+                          float content_width,
+                          float content_height,
+                          float pad,
+                          const SignalText& prev_text,
+                          float prev_title_alpha,
+                          float prev_detail_alpha,
+                          float prev_title_shift,
+                          float prev_detail_shift,
+                          const SignalText& text,
+                          float title_alpha,
+                          float detail_alpha,
+                          float title_shift,
+                          float detail_shift,
+                          float alpha) {
+    const float anchor = media ? pad + 14.0f : pad + 12.0f;
+    const float title_left = anchor + 18.0f + 11.0f;
+    const float content_right = pad + std::max(content_width, 0.0f);
+    const float title_right = content_right - 28.0f;
+    const float detail_left = title_left + 6.0f;
+    if (!prev_text.title.empty() && prev_title_alpha * alpha > 0.004f) {
+        const float shift = prev_title_shift * alpha;
+        painter.DrawText(prev_text.title, TextStyle::BodyStrong,
+                         ScaleAlpha(island.success, prev_title_alpha * alpha),
+                         {title_left, pad + shift, title_right,
+                          pad + content_height + shift},
+                         DWRITE_TEXT_ALIGNMENT_TRAILING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+    }
+    if (!prev_text.detail.empty() && prev_detail_alpha * alpha > 0.004f) {
+        const float shift = prev_detail_shift * alpha;
+        painter.DrawText(prev_text.detail, TextStyle::Micro,
+                         ScaleAlpha(island.text_tertiary, prev_detail_alpha * alpha),
+                         {detail_left, pad + shift, content_right - 16.0f,
+                          pad + content_height + shift},
+                         DWRITE_TEXT_ALIGNMENT_TRAILING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+    }
+    if (!text.title.empty() && title_alpha * alpha > 0.004f) {
+        const float shift = title_shift * alpha;
+        painter.DrawText(text.title, TextStyle::BodyStrong,
+                         ScaleAlpha(island.success, title_alpha * alpha),
+                         {title_left, pad + shift, title_right,
+                          pad + content_height + shift},
+                         DWRITE_TEXT_ALIGNMENT_TRAILING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+    }
+    if (!text.detail.empty() && detail_alpha * alpha > 0.004f) {
+        const float shift = detail_shift * alpha;
+        painter.DrawText(text.detail, TextStyle::Micro,
+                         ScaleAlpha(island.text_tertiary, detail_alpha * alpha),
+                         {detail_left, pad + shift, content_right - 16.0f,
+                          pad + content_height + shift},
+                         DWRITE_TEXT_ALIGNMENT_TRAILING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+    }
+}
+
 // G1 页签笔画图标：剪贴板为板夹轮廓加书写线，暂存为下沉箭头落入托盘。
 void DrawClipboardTabIcon(Painter& painter, const D2D1_COLOR_F& color, const RectF& icon) {
     const float x = icon.left;
@@ -83,8 +143,33 @@ void IslandWindow::Draw(Painter& painter, float width_dip, float height_dip) {
                                std::max(metric::kWindowPad, height_dip - metric::kWindowPad)};
     const bool layered =
         entrance.content < 0.999f && painter.PushOpacity(content_bounds, entrance.content);
-    // 胶囊与速览共用一套连续布局，几何与内容由同一个 t 驱动，不做两套布局交叉淡入
-    if (IsPeekLadder()) {
+    // 信号提示只在入场内容完全可见时绘制，交叉淡化全部使用逐元素透明度而非嵌套不透明度层
+    if (signal_phase_ != SignalPhase::Idle && state_ == IslandState::Compact && !morphing_ &&
+        entrance.content >= 0.999f) {
+        DrawSignal(painter);
+    } else if (morph_from_signal_ && morphing_) {
+        if (IsPeekLadder()) {
+            const double now = AnimationClockSeconds();
+            const float elapsed = static_cast<float>(now - signal_handoff_started_);
+            const float compact_width = MetricsFor(IslandState::Compact).width;
+            const float peek_width = MetricsFor(IslandState::Peek).width;
+            const float t = PeekFormProgress(metrics_.width, compact_width, peek_width);
+            DrawPeekMorph(painter, t, 0.0f,
+                          SignalHandoffResidentAlpha(elapsed, signal_snapshot_.resident_alpha),
+                          1.0f, true, metrics_.width, true, marquee_freeze_started_);
+            DrawSignalTextOverlay(painter, signal_snapshot_,
+                                  SignalHandoffOverlayAlpha(elapsed));
+        } else {
+            const float outgoing = ContentOutAlpha(morph_t_);
+            const float incoming = ContentInAlpha(morph_t_);
+            if (outgoing > 0.004f) {
+                DrawSignalSnapshot(painter, signal_snapshot_, outgoing, true);
+            }
+            if (incoming > 0.004f) {
+                DrawState(painter, IslandState::Expanded, incoming, true);
+            }
+        }
+    } else if (IsPeekLadder()) {
         DrawPeekMorph(painter, PeekFormT(), 0.0f);
     } else if (morphing_ && from_state_ != to_state_) {
         const float outgoing = ContentOutAlpha(morph_t_);
@@ -177,14 +262,18 @@ float IslandWindow::PeekFormT() const {
     return std::clamp((metrics_.width - compact.width) / span, 0.0f, 1.0f);
 }
 
-void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
+void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset,
+                                 float content_alpha, float brand_alpha, bool draw_brand,
+                                 float layout_width, bool freeze_marquee, double frozen_clock) {
     const bool media = MediaPresent();
     const IslandMetrics compact = MetricsFor(IslandState::Compact);
     const IslandMetrics peek = MetricsFor(IslandState::Peek);
     const float unit = std::clamp(t, 0.0f, 1.0f);
+    const float resolved_layout_width = layout_width >= 0.0f ? layout_width : metrics_.width;
+    const float content = std::clamp(content_alpha, 0.0f, 1.0f);
     // 媒体常驻胶囊与速览共用左对齐坐标系：宽度增长只是揭示更多内容，
     // 不存在第二套布局参与叠画；无媒体时胶囊内容仍围绕壳体中心连续收合。
-    const float x_offset = media ? 0.0f : (metrics_.width - peek.width) * 0.5f;
+    const float x_offset = media ? 0.0f : (resolved_layout_width - peek.width) * 0.5f;
     painter.SetOffset(x_offset, y_offset);
 
     const float center_y = metric::kWindowPad + metrics_.height * 0.5f;
@@ -195,13 +284,16 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
     const float brand_size = Lerp(18.0f, 20.0f, unit);
     // 品牌始终以当前壳体中心对齐，形变过程中不会相对表面上下漂移
     const float brand_y = center_y - brand_size * 0.5f;
-    painter.DrawLogo(brand_x, brand_y, brand_size, 1.0f, logo_motion_.energy());
+    if (draw_brand) {
+        painter.DrawLogo(brand_x, brand_y, brand_size, brand_alpha, logo_motion_.energy());
+    }
 
     if (!media) {
         // 胶囊右端刻度先退场，给速览内容让出空间
         const float ticks = 1.0f - SmoothStep(0.0f, 0.28f, unit);
-        if (ticks > 0.01f) {
-            const D2D1_COLOR_F color = ScaleAlpha(island_.text_primary, 0.30f * ticks);
+        if (ticks > 0.01f && content > 0.004f) {
+            const D2D1_COLOR_F color =
+                ScaleAlpha(island_.text_primary, 0.30f * ticks * content);
             const float dots_x = metric::kWindowPad + compact.width - 16.0f +
                                  (peek.width - compact.width) * 0.5f;
             for (int i = -1; i <= 1; ++i) {
@@ -221,59 +313,68 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
         const RectF art_rect{art_center_x - art_size * 0.5f, center_y - art_size * 0.5f,
                              art_center_x + art_size * 0.5f, center_y + art_size * 0.5f};
         if (snapshot->artwork) {
-            painter.DrawImage(snapshot->artwork, art_rect, 1.0f, art_radius);
+            painter.DrawImage(snapshot->artwork, art_rect, content, art_radius);
         } else {
-            painter.FillRounded(art_rect, art_radius, island_.fill);
+            painter.FillRounded(art_rect, art_radius, ScaleAlpha(island_.fill, content));
             if (art_size > 26.0f) {
                 painter.DrawBrandMark(art_rect.left + art_size * 0.23f,
                                       art_rect.top + art_size * 0.23f, art_size * 0.54f,
-                                      0.55f);
+                                      0.55f * content);
             }
         }
 
         // 曲目：胶囊里单行显示，速览时标题上移、艺术家与完整播放键进入
         const float text_left =
             Lerp(metric::kWindowPad + 64.0f, metric::kWindowPad + 92.0f, unit);
-        const float text_right = std::min(metric::kWindowPad + peek.width - 58.0f,
-                                          metric::kWindowPad + metrics_.width - 28.0f);
+        const float text_right =
+            std::min(metric::kWindowPad + peek.width - 58.0f,
+                     metric::kWindowPad + resolved_layout_width - 28.0f);
         const float text_span = std::max(8.0f, text_right - text_left);
         const float title_top = center_y - Lerp(9.0f, 18.0f, unit);
         const float title_bottom = center_y + Lerp(9.0f, 0.0f, unit);
         const std::wstring title =
             snapshot->title.empty() ? L"未知曲目" : snapshot->title;
-        if (marquee_title_ != title) {
+        if (!freeze_marquee && marquee_title_ != title) {
             // 曲目变化：重新测宽并从起点开始轮播，长标题循环展示
             marquee_title_ = title;
             marquee_text_width_ = painter.MeasureText(title, TextStyle::BodyStrong);
             marquee_started_ = AnimationClockSeconds();
         }
-        const bool scroll = AnimationsEnabled() && marquee_text_width_ > text_span + 1.0f;
-        // 壳体已收进屏幕顶端时不再推进轮播帧循环
-        marquee_overflow_ = scroll && dock_hidden_ < 0.5f;
+        const float measured_width =
+            freeze_marquee && marquee_title_ != title
+                ? painter.MeasureText(title, TextStyle::BodyStrong)
+                : marquee_text_width_;
+        const bool scroll = AnimationsEnabled() && measured_width > text_span + 1.0f;
+        if (!freeze_marquee) {
+            // 壳体已收进屏幕顶端时不再推进轮播帧循环
+            marquee_overflow_ = scroll && dock_hidden_ < 0.5f;
+        }
         if (scroll) {
-            const float cycle = marquee_text_width_ + 28.0f;
+            const float cycle = measured_width + 28.0f;
+            const double clock = freeze_marquee ? frozen_clock : AnimationClockSeconds();
             const float travelled = static_cast<float>(std::fmod(
-                std::max(0.0, AnimationClockSeconds() - marquee_started_) * 26.0, cycle));
+                std::max(0.0, clock - marquee_started_) * 26.0, cycle));
             const float draw_x = text_left - travelled;
             if (painter.PushAxisClip({text_left, title_top, text_left + text_span,
                                       title_bottom})) {
                 for (int copy = 0; copy < 2; ++copy) {
                     const float left = draw_x + cycle * static_cast<float>(copy);
-                    painter.DrawText(title, TextStyle::BodyStrong, island_.text_primary,
-                                     {left, title_top, left + marquee_text_width_,
-                                      title_bottom},
+                    painter.DrawText(title, TextStyle::BodyStrong,
+                                     ScaleAlpha(island_.text_primary, content),
+                                     {left, title_top, left + measured_width, title_bottom},
                                      DWRITE_TEXT_ALIGNMENT_LEADING,
                                      DWRITE_PARAGRAPH_ALIGNMENT_FAR, false);
                 }
                 painter.PopAxisClip();
             }
         } else {
-            painter.DrawText(title, TextStyle::BodyStrong, island_.text_primary,
+            painter.DrawText(title, TextStyle::BodyStrong,
+                             ScaleAlpha(island_.text_primary, content),
                              {text_left, title_top, text_left + text_span, title_bottom},
                              DWRITE_TEXT_ALIGNMENT_LEADING,
                              DWRITE_PARAGRAPH_ALIGNMENT_FAR, true);
         }
-        const float subtitle = SmoothStep(0.45f, 0.95f, unit);
+        const float subtitle = SmoothStep(0.45f, 0.95f, unit) * content;
         if (subtitle > 0.01f) {
             painter.DrawText(snapshot->artist.empty() ? L"系统媒体" : snapshot->artist,
                              TextStyle::Micro, ScaleAlpha(island_.text_tertiary, subtitle),
@@ -285,12 +386,12 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
         // 胶囊右端只保留一枚播放态指示，随速览展开让位给完整播放键
         const float glyph = 1.0f - SmoothStep(0.18f, 0.52f, unit);
         if (glyph > 0.01f) {
-            const float glyph_center = metric::kWindowPad + metrics_.width - 14.0f;
+            const float glyph_center = metric::kWindowPad + resolved_layout_width - 14.0f;
             DrawPlayGlyph(painter,
                           {glyph_center - 8.0f, center_y - 8.0f, glyph_center + 8.0f,
                            center_y + 8.0f},
                           DisplayPlaying(),
-                          ScaleAlpha(island_.text_secondary, 0.9f * glyph), 0.62f);
+                          ScaleAlpha(island_.text_secondary, 0.9f * glyph * content), 0.62f);
         }
 
         // 播放键在右侧随宽度展开后出现，尺寸一并生长，避免突然出现一个完整圆
@@ -308,13 +409,13 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
             }
             const float radius = Lerp(11.0f, 16.0f, play);
             painter.FillEllipse(center_x, center_y, radius, radius,
-                                ScaleAlpha(fill, play));
+                                ScaleAlpha(fill, play * content));
             DrawPlayGlyph(
                 painter, final_play, DisplayPlaying(),
                 ScaleAlpha(snapshot->can_toggle
                                ? island_.text_primary
                                : WithAlpha(island_.text_tertiary, 0.6f),
-                           play),
+                           play * content),
                 Lerp(0.6f, 0.85f, play));
         }
 
@@ -328,17 +429,19 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
                     ? static_cast<float>(std::clamp(position / duration, 0.0, 1.0))
                     : 0.0f;
             const float bar_left = metric::kWindowPad + 16.0f;
-            const float bar_right = std::min(metric::kWindowPad + peek.width - 16.0f,
-                                             metric::kWindowPad + metrics_.width - 16.0f);
+            const float bar_right =
+                std::min(metric::kWindowPad + peek.width - 16.0f,
+                         metric::kWindowPad + resolved_layout_width - 16.0f);
             const float bar_y = metric::kWindowPad + metrics_.height - 4.5f;
             if (bar_right - bar_left > 4.0f) {
                 painter.FillRounded({bar_left, bar_y, bar_right, bar_y + 1.5f}, 0.75f,
-                                    ScaleAlpha(island_.text_primary, 0.16f * line));
+                                    ScaleAlpha(island_.text_primary, 0.16f * line * content));
                 const float fill_right = bar_left + (bar_right - bar_left) * fraction;
                 if (fraction > 0.0f && fill_right - bar_left > 0.75f) {
                     painter.FillRounded({bar_left, bar_y, fill_right, bar_y + 1.5f},
                                         0.75f,
-                                        ScaleAlpha(island_.text_primary, 0.86f * line));
+                                        ScaleAlpha(island_.text_primary,
+                                                   0.86f * line * content));
                 }
             }
         }
@@ -382,7 +485,7 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
         headline = kAppName;
     }
 
-    const float text = SmoothStep(0.24f, 0.78f, unit);
+    const float text = SmoothStep(0.24f, 0.78f, unit) * content;
     if (text > 0.01f) {
         const float text_left = metric::kWindowPad + 48.0f;
         const float text_right = metric::kWindowPad + peek.width - 16.0f;
@@ -398,6 +501,87 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset) {
                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
     }
     painter.SetOffset(0.0f, 0.0f);
+}
+
+void IslandWindow::DrawSignal(Painter& painter) {
+    const double now = AnimationClockSeconds();
+    const bool animate = AnimationsEnabled();
+    const bool media = MediaPresent();
+    const float pad = metric::kWindowPad;
+    const float content_width = metrics_.width;
+    const float content_height = metrics_.height;
+    if (signal_phase_ == SignalPhase::Waking) {
+        // 唤醒下滑途中只显示常驻胶囊内容，文案尚未入场
+        DrawPeekMorph(painter, 0.0f, 0.0f, 1.0f, 1.0f, false, content_width, false, 0.0);
+        const float anchor_x = media ? pad + 14.0f : pad + 12.0f;
+        const float center_y = pad + content_height * 0.5f;
+        painter.DrawLogo(anchor_x, center_y - 9.0f, 18.0f, 1.0f, logo_motion_.energy());
+        return;
+    }
+    SignalFrame frame;
+    SignalText prev_text;
+    SignalText text;
+    if (signal_phase_ == SignalPhase::Exiting) {
+        frame = SampleSignalExit(static_cast<float>(now - signal_exit_started_),
+                                 signal_exit_start_, animate);
+        prev_text = signal_prev_text_;
+        text = signal_text_;
+    } else {
+        frame = SampleSignalActive(SignalActiveInputAt(now));
+        prev_text = signal_prev_text_;
+        text = signal_text_;
+    }
+    if (frame.resident_alpha > 0.004f) {
+        DrawPeekMorph(painter, 0.0f, 0.0f, frame.resident_alpha, 1.0f, false,
+                      content_width, true, marquee_freeze_started_);
+    }
+    const float anchor_x = media ? pad + 14.0f : pad + 12.0f;
+    const float center_y = pad + content_height * 0.5f;
+    painter.DrawLogo(anchor_x, center_y - 9.0f, 18.0f, 1.0f, logo_motion_.energy());
+    DrawSignalTextLayers(painter, island_, media, content_width, content_height, pad,
+                         prev_text, frame.prev_title_alpha, frame.prev_detail_alpha,
+                         frame.prev_title_shift, frame.prev_detail_shift, text,
+                         frame.title_alpha, frame.detail_alpha, frame.title_shift,
+                         frame.detail_shift, 1.0f);
+}
+
+void IslandWindow::DrawSignalTextOverlay(Painter& painter,
+                                         const SignalSnapshot& snapshot,
+                                         float alpha) {
+    if (alpha <= 0.004f || snapshot.layout_width <= 0.0f) {
+        return;
+    }
+    DrawSignalTextLayers(painter, island_, MediaPresent(), snapshot.layout_width,
+                         metrics_.height, metric::kWindowPad, snapshot.prev_text,
+                         snapshot.prev_title_alpha, snapshot.prev_detail_alpha,
+                         snapshot.prev_title_shift, snapshot.prev_detail_shift,
+                         snapshot.text, snapshot.title_alpha, snapshot.detail_alpha,
+                         snapshot.title_shift, snapshot.detail_shift, alpha);
+}
+
+void IslandWindow::DrawSignalSnapshot(Painter& painter,
+                                      const SignalSnapshot& snapshot,
+                                      float alpha,
+                                      bool include_brand) {
+    if (alpha <= 0.004f || snapshot.layout_width <= 0.0f) {
+        return;
+    }
+    const bool media = MediaPresent();
+    if (snapshot.resident_alpha > 0.004f) {
+        DrawPeekMorph(painter, 0.0f, 0.0f, snapshot.resident_alpha * alpha, 1.0f, false,
+                      snapshot.layout_width, true, marquee_freeze_started_);
+    }
+    if (include_brand) {
+        const float anchor_x = media ? metric::kWindowPad + 14.0f : metric::kWindowPad + 12.0f;
+        const float center_y = metric::kWindowPad + metrics_.height * 0.5f;
+        painter.DrawLogo(anchor_x, center_y - 9.0f, 18.0f, alpha, logo_motion_.energy());
+    }
+    DrawSignalTextLayers(painter, island_, media, snapshot.layout_width, metrics_.height,
+                         metric::kWindowPad, snapshot.prev_text,
+                         snapshot.prev_title_alpha, snapshot.prev_detail_alpha,
+                         snapshot.prev_title_shift, snapshot.prev_detail_shift,
+                         snapshot.text, snapshot.title_alpha, snapshot.detail_alpha,
+                         snapshot.title_shift, snapshot.detail_shift, alpha);
 }
 
 void IslandWindow::DrawExpanded(Painter& painter, bool allow_tab_transition) {
@@ -445,19 +629,19 @@ void IslandWindow::DrawHeader(Painter& painter, const IslandLayout& layout) {
         const bool pressed = IsPressed(IslandHit{IslandHit::Kind::Tab, i, true});
         const float hover_alpha = hover_.Alpha(1 + i);
         const RectF& button = layout.tab[i];
+        if (i == static_cast<int>(IslandTab::Media)) {
+            // 与任务栏品牌区一致：不绘制悬停 / 选中 / 按压底色，交互反馈全部由徽记动效承担
+            const float logo_left = button.left + (button.width() - kTabLogoSize) * 0.5f;
+            const float logo_top = button.top + (button.height() - kTabLogoSize) * 0.5f;
+            painter.DrawLogo(logo_left, logo_top, kTabLogoSize, 1.0f, logo_motion_.energy());
+            continue;
+        }
         if (selected || pressed) {
             painter.FillRounded(button, 9.0f, island_.fill_strong);
         } else if (hover_alpha > 0.01f) {
             painter.FillRounded(button, 9.0f, ScaleAlpha(island_.fill, hover_alpha));
         }
         const float emphasis = std::max(selected ? 1.0f : 0.0f, hover_alpha * 0.55f);
-        if (i == static_cast<int>(IslandTab::Media)) {
-            const float logo_left = button.left + (button.width() - kTabLogoSize) * 0.5f;
-            const float logo_top = button.top + (button.height() - kTabLogoSize) * 0.5f;
-            painter.DrawLogo(logo_left, logo_top, kTabLogoSize, 0.5f + 0.5f * emphasis,
-                             logo_motion_.energy());
-            continue;
-        }
         const D2D1_COLOR_F color =
             MixColor(island_.text_secondary, island_.text_primary, emphasis);
         const RectF icon{button.left + (button.width() - kTabIconSize) * 0.5f,

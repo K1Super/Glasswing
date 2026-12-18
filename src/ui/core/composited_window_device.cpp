@@ -96,10 +96,21 @@ void CompositedWindow::ReleaseDeviceResources() {
     device_generation_ = 0;
 }
 
-void CompositedWindow::ScheduleDeviceRetry(unsigned delay_ms) {
+void CompositedWindow::CancelDeviceRetry() {
     if (hwnd_ != nullptr) {
-        SetTimer(hwnd_, kDeviceRetryTimerId, delay_ms, nullptr);
+        KillTimer(hwnd_, kDeviceRetryTimerId);
     }
+}
+
+void CompositedWindow::ScheduleDeviceRetry(unsigned delay_ms) {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    // 隐藏窗口与模态手势期间不布防重试：恢复后首次绘制会自行重建资源。
+    if (IsWindowVisible(hwnd_) == FALSE || DefersRender()) {
+        return;
+    }
+    SetTimer(hwnd_, kDeviceRetryTimerId, delay_ms, nullptr);
 }
 
 void CompositedWindow::OnDeviceRestored() {

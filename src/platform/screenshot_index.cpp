@@ -192,4 +192,114 @@ bool IsScreenshotImageFile(std::wstring_view file_name) {
            extension == L"bmp";
 }
 
+namespace {
+
+struct MonitorCollector {
+    std::vector<MonitorSize> sizes;
+    RECT union_rect{};
+    bool has_union{false};
+};
+
+BOOL CALLBACK CollectMonitorProc(HMONITOR, HDC, LPRECT rect, LPARAM data) {
+    auto* collector = reinterpret_cast<MonitorCollector*>(data);
+    if (collector == nullptr || rect == nullptr) {
+        return TRUE;
+    }
+    collector->sizes.push_back(
+        MonitorSize{rect->right - rect->left, rect->bottom - rect->top});
+    if (!collector->has_union) {
+        collector->union_rect = *rect;
+        collector->has_union = true;
+    } else {
+        RECT merged{};
+        UnionRect(&merged, &collector->union_rect, rect);
+        collector->union_rect = merged;
+    }
+    return TRUE;
+}
+
+}  // namespace
+
+std::vector<MonitorSize> EnumerateMonitorSizes() {
+    MonitorCollector collector;
+    EnumDisplayMonitors(nullptr, nullptr, CollectMonitorProc,
+                        reinterpret_cast<LPARAM>(&collector));
+    if (collector.has_union) {
+        collector.sizes.push_back(
+            MonitorSize{collector.union_rect.right - collector.union_rect.left,
+                        collector.union_rect.bottom - collector.union_rect.top});
+    }
+    return collector.sizes;
+}
+
+bool MonitorSizesMatch(const std::vector<MonitorSize>& sizes, int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    for (const MonitorSize& size : sizes) {
+        if (size.width == width && size.height == height) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ScreenshotSignalHistory::Record(std::uint64_t hash,
+                                     std::uint64_t event_ms,
+                                     std::uint64_t window_ms) {
+    if (hash == 0) {
+        return false;
+    }
+    for (const ScreenshotSignalRecord& record : records_) {
+        if (record.hash != hash) {
+            continue;
+        }
+        const std::uint64_t delta =
+            event_ms >= record.event_ms ? event_ms - record.event_ms
+                                        : record.event_ms - event_ms;
+        if (delta <= window_ms) {
+            return false;
+        }
+    }
+    if (records_.size() >= kCapacity) {
+        records_.erase(records_.begin());
+    }
+    records_.push_back(ScreenshotSignalRecord{hash, event_ms});
+    return true;
+}
+
+void ScreenshotSignalHistory::Clear() {
+    records_.clear();
+}
+
+bool ShouldAcceptScreenshotNotice(ScreenshotSignalHistory& history,
+                                  std::uint64_t hash,
+                                  std::uint64_t event_ms,
+                                  std::uint64_t window_ms) {
+    return history.Record(hash, event_ms, window_ms);
+}
+
+bool IsFreshScreenshotWrite(std::uint64_t write_ms,
+                            std::uint64_t event_ms,
+                            std::uint64_t window_ms) {
+    const std::int64_t write = static_cast<std::int64_t>(write_ms);
+    const std::int64_t event = static_cast<std::int64_t>(event_ms);
+    const std::int64_t window = static_cast<std::int64_t>(window_ms);
+    return write >= event - window && write <= event + 2000;
+}
+
+std::uint64_t FileLastWriteUnixMs(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (path.empty() || GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) == FALSE) {
+        return 0;
+    }
+    ULARGE_INTEGER value{};
+    value.LowPart = data.ftLastWriteTime.dwLowDateTime;
+    value.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    if (value.QuadPart < 116444736000000000ull) {
+        return 0;
+    }
+    return value.QuadPart / 10000ull - 11644473600000ull;
+}
+
 }  // namespace gw

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/immersive_guard.h"
 #include "platform/clipboard_history.h"
 #include "platform/file_status.h"
 #include "platform/icon_cache.h"
@@ -87,6 +88,15 @@ private:
     void OnPollTimer();
     void ApplyAppearance(bool force, bool animate = true);
     void SetAppearance(ThemeKind kind);
+    bool IslandMonitorNeeded() const;
+    void SyncImmersiveGuardEnabled();
+    void SyncBackdropProbe();
+    void OnOcclusionChanged(bool session_occluding);
+    void ApplyIslandAvailability(IslandAvailability from, IslandAvailability to);
+    void ClearIslandSceneForSuppression();
+    void BeginExit();
+    void OnIslandDragOutFinished();
+    void ScheduleDisplayConfigurationCheck();
     void UpdateProbeState();
     void RequestSceneSample();
     void ApplySceneSamples();
@@ -136,6 +146,15 @@ private:
     bool island_exit_armed_{false};
     // 系统关机/注销已进入退出流程：不再执行应用退场的额外等待
     bool system_shutdown_{false};
+    // 退出仲裁、启动编排与沉浸抑制联动状态
+    bool exiting_{false};
+    bool startup_phase_{true};
+    bool pending_open_{false};
+    bool session_occluding_{false};
+    bool backdrop_paused_{false};
+    bool display_change_armed_{false};
+    bool sync_guard_after_drag_out_{false};
+    std::unique_ptr<IslandImmersiveGuard> guard_;
 
     std::wstring root_;
     Graphics graphics_;

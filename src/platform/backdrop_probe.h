@@ -44,6 +44,9 @@ public:
     void Stop();
     void Request(std::vector<ProbeRequest> requests);
     std::vector<ProbeResult> TakeResults();
+    // 暂停期间忽略请求、清空排队与结果，工作线程释放复制会话并停止空闲唤醒；
+    // 仅锁内改标志、清有界容器并唤醒，不触碰设备资源。
+    void SetPaused(bool paused);
 
 private:
     struct DuplicationContext {
@@ -71,6 +74,9 @@ private:
     std::vector<ProbeRequest> pending_;
     std::vector<ProbeResult> results_;
     bool running_{false};
+    bool paused_{false};
+    // 暂停代际：工作线程据此丢弃在途结果，即使暂停后快速恢复也先释放旧复制会话。
+    uint64_t pause_epoch_{0};
     // 采集失败后的冷却时间：混合显卡、远程桌面与独占全屏下不反复重试。
     uint64_t retry_after_ms_{0};
     // 每个表面的最近采样时刻：工作线程独占访问，用于 500ms 最小间隔。

@@ -177,12 +177,6 @@ void IslandWindow::PollClickAway() {
 }
 
 bool IslandWindow::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) {
-    if (message == WM_SETCURSOR && drag_out_active_) {
-        // 拖拽期间光标保持普通箭头：指针回到岛上也不切换手型或禁止光标
-        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
-        result = TRUE;
-        return true;
-    }
     if (message == msg::kPointerPress) {
         OnClickAwayEvent(static_cast<unsigned long long>(wparam));
         result = 0;

@@ -10,6 +10,8 @@ public:
     bool Step(double now_seconds, bool hovered, bool pressed, bool media_playing);
     // 叠加一次振翅脉冲，用于点击反馈与媒体播放节拍
     void Pulse(double now_seconds, float amplitude);
+    // 自动复现一次完整的胶囊按压效果：按下脉冲 + 保持按压形态后释放
+    void Press(double now_seconds);
     // 当前形态能量：正值展翅上抬，负值收翅下沉
     float energy() const { return energy_; }
     // 直接回到静止收拢态，用于窗口隐藏或重新呈现
@@ -37,11 +39,15 @@ private:
     float pulse_velocity_from_{0.0f};
     float pulse_{0.0f};
     float pulse_velocity_{0.0f};
+    bool press_replay_{false};
+    double press_replay_until_{0.0};
     float energy_{0.0f};
 };
 
 // 脉冲强度按形态峰值标定：点击需要完整起飞振翅，媒体节拍只做轻振
 inline constexpr float kLogoClickPulse = 0.95f;
 inline constexpr float kLogoMediaPulse = 0.62f;
+// 自动按压复现的保持时长：对应一次干脆点击的按下阶段
+inline constexpr float kLogoPressHoldSeconds = 0.12f;
 
 }  // namespace gw

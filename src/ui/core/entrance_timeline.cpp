@@ -12,6 +12,10 @@ float Seconds(float milliseconds) {
     return milliseconds / 1000.0f;
 }
 
+float ExitShellBaseMs(const EntranceSpec& spec) {
+    return spec.exit_shell_ms > 0.0f ? spec.exit_shell_ms : spec.shell_ms;
+}
+
 }  // namespace
 
 EntranceTimeline::EntranceTimeline(EntranceSpec spec) : spec_(spec) {}
@@ -26,7 +30,8 @@ void EntranceTimeline::Start(EntranceDirection direction,
     reversed_ = false;
     item_snapshot_.clear();
     content_snapshot_ = 1.0f;
-    shell_duration_ms_ = spec_.shell_ms * scale;
+    shell_duration_ms_ =
+        (direction == EntranceDirection::Enter ? spec_.shell_ms : ExitShellBaseMs(spec_)) * scale;
     content_duration_ms_ = spec_.content_ms * scale;
     if (direction == EntranceDirection::Enter) {
         from_shell_ = 0.0f;
@@ -42,7 +47,8 @@ void EntranceTimeline::Start(EntranceDirection direction,
     active_ = animate;
 }
 
-void EntranceTimeline::Reverse(double now, int item_count) {
+void EntranceTimeline::Reverse(double now, int item_count, float time_scale) {
+    const float scale = time_scale > 0.05f ? time_scale : 1.0f;
     const EntrancePhases phases = Sample(now);
     const EntranceDirection next = direction_ == EntranceDirection::Enter
                                        ? EntranceDirection::Exit
@@ -70,10 +76,12 @@ void EntranceTimeline::Reverse(double now, int item_count) {
     const float content_remaining =
         std::abs((next == EntranceDirection::Enter ? 1.0f : 0.0f) - phases.content);
     // 按剩余行程缩放时长：反向速度与正向一致，被打断后不会出现漫长的尾巴
+    const float shell_base =
+        next == EntranceDirection::Enter ? spec_.shell_ms : ExitShellBaseMs(spec_);
     const float content_base =
         next == EntranceDirection::Enter ? spec_.content_ms : spec_.content_exit_ms;
-    shell_duration_ms_ = std::max(spec_.shell_ms * shell_remaining, 1.0f);
-    content_duration_ms_ = std::max(content_base * content_remaining, 1.0f);
+    shell_duration_ms_ = std::max(shell_base * shell_remaining * scale, 1.0f);
+    content_duration_ms_ = std::max(content_base * content_remaining * scale, 1.0f);
     active_ = true;
 }
 
@@ -111,6 +119,19 @@ EntrancePhases EntranceTimeline::Sample(double now) const {
     phases.shell = from_shell_ * (1.0f - motion::SmoothStepUnit(shell_unit));
     phases.finished = content_unit >= 1.0f && shell_unit >= 1.0f;
     return phases;
+}
+
+float EntranceTimeline::RemainingShellSeconds(double now) const {
+    if (!active_ || direction_ != EntranceDirection::Exit) {
+        return 0.0f;
+    }
+    const float elapsed = static_cast<float>(now - started_);
+    const float delay = Seconds(shell_delay_ms_);
+    if (elapsed <= delay) {
+        return Seconds(shell_duration_ms_);
+    }
+    const float unit = motion::ElapsedUnit(elapsed - delay, Seconds(shell_duration_ms_));
+    return std::max(0.0f, Seconds(shell_duration_ms_) * (1.0f - unit));
 }
 
 float EntranceTimeline::ItemProgress(int index, const EntrancePhases& phases) const {

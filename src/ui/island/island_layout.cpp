@@ -53,7 +53,7 @@ IslandHit MakeHit(IslandHit::Kind kind, int index = -1, bool enabled = true) {
     return hit;
 }
 
-// 行命中只落在行本体上，行间间隙归属列表空白。
+// 行命中只落在行本体上，行间隙归属内容表面。
 int RowIndexAt(const IslandLayout& layout, float y, float scroll_offset, int count) {
     if (layout.row_height <= 0.0f || count <= 0) {
         return -1;
@@ -315,7 +315,21 @@ bool IslandHit::actionable() const {
 bool IslandHit::scrollable() const {
     return kind == Kind::ClipboardRow || kind == Kind::ScreenshotRow ||
            kind == Kind::ScreenshotImage || kind == Kind::FileCell ||
-           kind == Kind::ListSurface;
+           kind == Kind::ContentSurface;
+}
+
+bool ShellBlankContains(const IslandLayout& layout, float radius, float x, float y) {
+    if (!RoundedRectContains(layout.content, radius, x, y)) {
+        // 内边距环与圆角衬边：窗口矩形内、圆角内容之外
+        return true;
+    }
+    // 页签带内页签行两侧的留白；页签之间的缝隙属于控件邻接带，归内容表面
+    const float band_top = layout.content.top + kTabTop;
+    const float band_bottom = band_top + kTabH;
+    if (y < band_top || y > band_bottom) {
+        return false;
+    }
+    return x < layout.segmented.left || x > layout.segmented.right;
 }
 
 IslandHit HitTestIsland(const IslandHitInput& input) {
@@ -342,10 +356,18 @@ IslandHit HitTestIsland(const IslandHitInput& input) {
             return MakeHit(IslandHit::Kind::Tab, i);
         }
     }
+    // 页签之间的缝隙属于控件邻接带：不做关闭意图，避免点偏一点就收起面板
+    if (Contains(layout.segmented, input.x, input.y)) {
+        return MakeHit(IslandHit::Kind::ContentSurface, -1, false);
+    }
+    if (ShellBlankContains(layout, metrics.radius, input.x, input.y)) {
+        return MakeHit(IslandHit::Kind::ShellBlank, -1, false);
+    }
 
     if (input.tab == IslandTab::Media) {
         if (!input.media_available) {
-            return MakeHit(IslandHit::Kind::Blank, -1, false);
+            // 空态整页是内容表面：看着像内容，点击不得收起面板
+            return MakeHit(IslandHit::Kind::ContentSurface, -1, false);
         }
         if (Contains(layout.play, input.x, input.y, kHitSlop)) {
             return MakeHit(IslandHit::Kind::Play, -1, input.media_can_toggle);
@@ -359,17 +381,18 @@ IslandHit HitTestIsland(const IslandHitInput& input) {
         if (Contains(layout.progress_hit, input.x, input.y)) {
             return MakeHit(IslandHit::Kind::Progress, -1, input.media_can_seek);
         }
-        return MakeHit(IslandHit::Kind::Blank, -1, false);
+        return MakeHit(IslandHit::Kind::ContentSurface, -1, false);
     }
 
     if (!Contains(layout.list, input.x, input.y)) {
-        return MakeHit(IslandHit::Kind::Blank, -1, false);
+        // 页签带与列表之间的留白、以及列表以外的面板区域都是内容表面
+        return MakeHit(IslandHit::Kind::ContentSurface, -1, false);
     }
 
     if (input.tab == IslandTab::Files && input.file_count <= 0 &&
         layout.drop_zone.width() > 0.0f &&
         Contains(layout.drop_zone, input.x, input.y)) {
-        // 空暂存区是可投放表面而不是空白：点击不应关闭面板
+        // 空暂存区是可投放表面而不是留白：点击不应关闭面板
         return MakeHit(IslandHit::Kind::DropZone, -1, false);
     }
 
@@ -379,7 +402,7 @@ IslandHit HitTestIsland(const IslandHitInput& input) {
             // 整张卡片都是复制目标，行内不再有按钮
             return MakeHit(IslandHit::Kind::ClipboardRow, row);
         }
-        return MakeHit(IslandHit::Kind::ListSurface, -1, false);
+        return MakeHit(IslandHit::Kind::ContentSurface, -1, false);
     }
 
     if (input.tab == IslandTab::Screenshots) {
@@ -391,14 +414,14 @@ IslandHit HitTestIsland(const IslandHitInput& input) {
             }
             return MakeHit(IslandHit::Kind::ScreenshotRow, row);
         }
-        return MakeHit(IslandHit::Kind::ListSurface, -1, false);
+        return MakeHit(IslandHit::Kind::ContentSurface, -1, false);
     }
 
     const int cell = GridIndexAt(layout, input.x, input.y, input.scroll, input.file_count);
     if (cell >= 0) {
         return MakeHit(IslandHit::Kind::FileCell, cell);
     }
-    return MakeHit(IslandHit::Kind::ListSurface, -1, false);
+    return MakeHit(IslandHit::Kind::ContentSurface, -1, false);
 }
 
 RowDragIntent ClassifyRowDrag(float dx,

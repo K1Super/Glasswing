@@ -3,7 +3,7 @@
 namespace gw {
 
 bool IsDismissSurface(IslandHit::Kind kind) {
-    return kind == IslandHit::Kind::Blank || kind == IslandHit::Kind::ListSurface;
+    return kind == IslandHit::Kind::ShellBlank;
 }
 
 bool IsOutsidePressEligible(bool expanded, bool gesture_busy, bool inside_window) {

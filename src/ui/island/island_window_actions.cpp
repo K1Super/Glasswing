@@ -32,7 +32,9 @@ void IslandWindow::RemoveClipboardEntry(std::uint64_t id) {
     const bool removed = clipboard_.Remove(id);
     ShowToast(removed ? L"已移除" : L"移除失败", removed);
     ArmFeedbackTimer();
-    Refresh();
+    if (IsSurfaceActive()) {
+        Refresh();
+    }
 }
 
 void IslandWindow::OnCopyCompleted() {
@@ -45,6 +47,10 @@ void IslandWindow::OnCopyCompleted() {
         if (result.ok) {
             copied_id_ = result.id;
             copied_until_ = now + island_timing::kCopiedFeedbackSeconds;
+            if (AnimationsEnabled() && IsSurfaceActive()) {
+                logo_motion_.Press(now);
+                StartFrames();
+            }
         } else {
             if (copied_id_ == result.id) {
                 copied_id_ = 0;
@@ -76,7 +82,9 @@ void IslandWindow::RemoveScreenshotEntry(std::uint64_t id) {
     const bool removed = screenshots_.Remove(id);
     ShowToast(removed ? L"已删除截图" : L"删除失败", removed);
     ArmFeedbackTimer();
-    Refresh();
+    if (IsSurfaceActive()) {
+        Refresh();
+    }
 }
 
 void IslandWindow::ActivateHit(const IslandHit& hit) {
@@ -160,19 +168,14 @@ void IslandWindow::ActivateHit(const IslandHit& hit) {
             }
             return;
         }
-        case IslandHit::Kind::FileCell: {
-            // 网格语义：单击只负责选中；定位与移除统一收进右键菜单
-            const auto& files = staging_.items();
-            if (hit.index >= 0 && hit.index < static_cast<int>(files.size())) {
-                selected_file_ = files[static_cast<size_t>(hit.index)];
-                Refresh();
-            }
+        case IslandHit::Kind::FileCell:
+            // 暂存格仅用于拖出与右键菜单操作，单击不产生持久选中态
             return;
-        }
-        case IslandHit::Kind::ListSurface:
-        case IslandHit::Kind::Blank:
+        case IslandHit::Kind::ShellBlank:
             Dismiss();
             return;
+        case IslandHit::Kind::ContentSurface:
+        case IslandHit::Kind::DropZone:
         case IslandHit::Kind::None:
             return;
     }
@@ -198,7 +201,9 @@ void IslandWindow::ClearList(IslandTab tab) {
         case IslandTab::Media:
             break;
     }
-    Refresh();
+    if (IsSurfaceActive()) {
+        Refresh();
+    }
 }
 
 }  // namespace gw

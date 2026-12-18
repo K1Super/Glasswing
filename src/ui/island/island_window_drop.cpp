@@ -48,9 +48,8 @@ public:
                                         DWORD,
                                         POINTL point,
                                         DWORD* effect) override {
-        // 自身拖出：把暂存文件拖回面板时必须拒绝，
-        // 否则会被当成一次外部拖入重新暂存并给出错误提示
-        if (RejectsSelfDrag()) {
+        // 自身拖出与会话抑制期间必须拒绝：不得当成外部拖入或重新暂存
+        if (RejectsDrag(true)) {
             if (effect != nullptr) {
                 *effect = DROPEFFECT_NONE;
             }
@@ -69,7 +68,7 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL point, DWORD* effect) override {
-        if (RejectsSelfDrag()) {
+        if (RejectsDrag(false)) {
             if (effect != nullptr) {
                 *effect = DROPEFFECT_NONE;
             }
@@ -85,8 +84,8 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE DragLeave() override {
-        // 自身拖出的离开不改变任何拖入状态：进入时从未登记过
-        if (RejectsSelfDrag()) {
+        // 被拒绝会话的离开不改变任何拖入状态：进入时从未登记过
+        if (RejectsDrag(false)) {
             return S_OK;
         }
         if (owner_ != nullptr) {
@@ -98,7 +97,7 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Drop(IDataObject*, DWORD, POINTL point, DWORD* effect) override {
-        if (RejectsSelfDrag()) {
+        if (RejectsDrag(false)) {
             if (effect != nullptr) {
                 *effect = DROPEFFECT_NONE;
             }
@@ -118,10 +117,13 @@ public:
 private:
     ~IslandDropTarget() = default;
 
-    // 拖出在本线程模态阻塞，期间不存在外部拖入：拖出态即自身拖拽。
-    // 四个入口统一清空残留数据，避免进入早退时 acceptable_ 被后续 DragOver 复用
-    bool RejectsSelfDrag() {
-        if (owner_ != nullptr && owner_->drag_out_active_) {
+    // 拖出在本线程模态阻塞，期间不存在外部拖入：拖出态即自身拖拽；
+    // 抑制期拒绝任何新拖入；抑制解除后的后续回调也必须校验窗口侧会话仍有效，
+    // 避免复用 SuspendForImmersive 清空的旧缓存。四个入口统一清空残留数据。
+    bool RejectsDrag(bool entering) {
+        if (owner_ != nullptr &&
+            (owner_->drag_out_active_ || owner_->immersive_suppressed_ ||
+             (!entering && !owner_->drop_active_))) {
             paths_.clear();
             acceptable_ = false;
             return true;
@@ -163,6 +165,12 @@ void IslandWindow::ReleaseDropTarget() {
 }
 
 void IslandWindow::ExternalDragEnter(std::vector<std::wstring> paths) {
+    if (immersive_suppressed_ || drag_out_active_) {
+        drop_paths_.clear();
+        drop_active_ = false;
+        drop_acceptable_ = false;
+        return;
+    }
     drop_paths_ = std::move(paths);
     drop_active_ = true;
     drop_acceptable_ = !drop_paths_.empty();
@@ -185,6 +193,9 @@ void IslandWindow::ExternalDragEnter(std::vector<std::wstring> paths) {
 }
 
 void IslandWindow::ExternalDragOver(POINT, bool acceptable) {
+    if (immersive_suppressed_ || drag_out_active_) {
+        return;
+    }
     if (drop_acceptable_ != acceptable || !drop_active_) {
         drop_acceptable_ = acceptable;
         drop_active_ = true;
@@ -193,6 +204,12 @@ void IslandWindow::ExternalDragOver(POINT, bool acceptable) {
 }
 
 void IslandWindow::ExternalDragLeave() {
+    if (immersive_suppressed_ || drag_out_active_) {
+        drop_active_ = false;
+        drop_acceptable_ = false;
+        drop_paths_.clear();
+        return;
+    }
     drop_active_ = false;
     drop_acceptable_ = false;
     drop_paths_.clear();
@@ -201,6 +218,12 @@ void IslandWindow::ExternalDragLeave() {
 }
 
 void IslandWindow::ExternalDrop(POINT, bool acceptable) {
+    if (immersive_suppressed_ || drag_out_active_) {
+        drop_active_ = false;
+        drop_acceptable_ = false;
+        drop_paths_.clear();
+        return;
+    }
     const std::vector<std::wstring> paths = drop_paths_;
     drop_active_ = false;
     drop_acceptable_ = false;

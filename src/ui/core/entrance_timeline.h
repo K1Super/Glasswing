@@ -18,6 +18,8 @@ struct EntranceSpec {
     int item_stagger_max{10};
     // 退场时壳体相对内容延迟启动；被中断后反向的退场立即启动
     float shell_delay_ms{60.0f};
+    // 退场壳体独立时长；非正值回退 shell_ms，避免入场与退场共用同一行程节奏
+    float exit_shell_ms{0.0f};
 };
 
 struct EntrancePhases {
@@ -35,10 +37,13 @@ public:
 
     // time_scale 用于关机等需要压缩全部时长的场景
     void Start(EntranceDirection direction, double now, bool animate, float time_scale = 1.0f);
-    // 从当前进度反向：item_count 用于快照退场瞬间的逐格亮度，保证退场不跳变
-    void Reverse(double now, int item_count);
+    // 从当前进度反向：item_count 用于快照退场瞬间的逐格亮度，保证退场不跳变；
+    // time_scale 与 Start 一致，用于压缩反向行程的全部时长
+    void Reverse(double now, int item_count, float time_scale = 1.0f);
     void Stop();
     EntrancePhases Sample(double now) const;
+    // 退场时间线壳体剩余秒数，用于与滑动收回终点对齐；非退场或已完成返回 0
+    float RemainingShellSeconds(double now) const;
     // 指定图标的入场程度：按错峰间隔推进；退场时以反向快照为基础随内容衰减
     float ItemProgress(int index, const EntrancePhases& phases) const;
     bool active() const { return active_; }
