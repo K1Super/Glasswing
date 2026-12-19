@@ -37,7 +37,8 @@ store::ReadStatus Preferences::Load(const std::wstring& path) {
             island_visible = value != L"0";
         } else if (key == L"appearance") {
             // 只接受已知主题键：损坏或旧值不得覆盖默认主题。
-            if (value == L"glass" || value == L"frost" || value == L"adaptive") {
+            if (value == L"glass" || value == L"frost" || value == L"adaptive" ||
+                value == L"reflection") {
                 appearance = value;
             }
         }

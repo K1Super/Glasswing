@@ -1332,6 +1332,44 @@ void TestSceneSampleFresh() {
     Check(!gw::SceneSampleFresh(sample, 5000, 15000), "缺少时间戳的样本必须失效");
 }
 
+void TestReflectionTheme() {
+    const gw::ThemeTokens dock = gw::ResolveTheme(
+        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::Dock,
+        gw::SceneSample{}, gw::Tone::Dark);
+    Check(dock.surface.glass.a < 0.001f, "浮影任务栏不得铺任何背景");
+    Check(dock.surface.border.a < 0.001f, "浮影任务栏不得保留可见边框");
+    Check(dock.surface.grain_alpha < 0.001f, "浮影任务栏不得有颗粒");
+    Check(dock.surface.reflection_alpha > 0.05f, "浮影任务栏必须启用图标倒影");
+    Check(dock.surface.reflection_height > 0.2f, "浮影倒影必须具有可见高度");
+    Check(dock.ink.primary.a > 0.9f, "浮影任务栏仍必须保留可读墨色");
+
+    const gw::ThemeTokens island = gw::ResolveTheme(
+        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::IslandCapsule,
+        gw::SceneSample{}, gw::Tone::Dark);
+    Check(island.island.surface.a > 0.2f, "浮影主题灵动岛必须保持光感玻璃");
+    const gw::ThemeTokens menu = gw::ResolveTheme(
+        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::Menu,
+        gw::SceneSample{}, gw::Tone::Dark);
+    Check(menu.surface.glass.a > 0.4f, "浮影主题浮层必须保留可读背景");
+
+    gw::ThemeKind parsed = gw::ThemeKind::Adaptive;
+    Check(gw::ParseThemePreference(L"reflection", &parsed) &&
+              parsed == gw::ThemeKind::Reflection,
+          "浮影主题偏好键必须可解析");
+    Check(std::wstring(gw::ThemePreferenceValue(gw::ThemeKind::Reflection)) ==
+              L"reflection",
+          "浮影主题偏好键必须稳定");
+    Check(std::wstring(gw::ThemeDisplayName(gw::ThemeKind::Reflection)) == L"浮影",
+          "浮影主题显示名必须正确");
+
+    const gw::ThemeTokens glass = gw::ResolveTheme(
+        gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Dock,
+        gw::SceneSample{}, gw::Tone::Dark);
+    const gw::ThemeTokens midway = gw::MixTokens(dock, glass, 0.5f);
+    CheckNear(midway.surface.reflection_alpha, 0.10f, 0.002f,
+              "浮影倒影强度必须参与主题过渡");
+}
+
 void TestThemeTransition() {
     const gw::ThemeTokens glass =
         gw::ResolveTheme(gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Menu,
@@ -1385,6 +1423,16 @@ void TestPreferencesAppearance(const std::filesystem::path& root) {
         gw::Preferences preferences;
         Check(preferences.Load(invalid) == gw::store::ReadStatus::Ok, "非法主题值仍可读取");
         Check(preferences.appearance == L"adaptive", "非法主题值必须回退默认");
+    }
+    {
+        const std::wstring reflection_path = (root / L"appearance-reflection.txt").wstring();
+        gw::Preferences preferences;
+        preferences.appearance = L"reflection";
+        Check(preferences.Save(reflection_path), "浮影主题偏好写入成功");
+        gw::Preferences loaded;
+        Check(loaded.Load(reflection_path) == gw::store::ReadStatus::Ok,
+              "浮影主题偏好读取成功");
+        Check(loaded.appearance == L"reflection", "浮影主题偏好必须被持久化接受");
     }
 }
 
@@ -1974,6 +2022,7 @@ int main() {
     TestGeometryAndMotion();
     TestLogoMotion();
     TestThemeTransition();
+    TestReflectionTheme();
     TestPreferencesAppearance(root);
     TestBackdropStats();
     TestMatteFallback();

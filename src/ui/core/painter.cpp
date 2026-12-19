@@ -522,6 +522,31 @@ void Painter::PopAxisClip() {
     --axis_clip_depth_;
 }
 
+bool Painter::DrawImageMirrored(const ImageRef& image, const RectF& rect, float opacity) {
+    ID2D1Bitmap* bitmap = BitmapFor(image);
+    if (bitmap == nullptr || target_ == nullptr || rect.width() <= 0.0f ||
+        rect.height() <= 0.0f) {
+        return false;
+    }
+    const D2D1_RECT_F destination = ToD2D(rect, offset_x_, offset_y_);
+    D2D1_MATRIX_3X2_F previous{};
+    target_->GetTransform(&previous);
+    const float center_y = (destination.top + destination.bottom) * 0.5f;
+    const D2D1_MATRIX_3X2_F flip =
+        D2D1::Matrix3x2F::Scale(1.0f, -1.0f, D2D1::Point2F(0.0f, center_y));
+    target_->SetTransform(flip * previous);
+    const float alpha = std::clamp(opacity, 0.0f, 1.0f);
+    if (context_) {
+        context_->DrawBitmap(bitmap, destination, alpha,
+                             D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, nullptr);
+    } else {
+        target_->DrawBitmap(bitmap, destination, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            nullptr);
+    }
+    target_->SetTransform(previous);
+    return true;
+}
+
 float Painter::MeasureText(const std::wstring& text, TextStyle style) {
     if (target_ == nullptr || text.empty()) {
         return 0.0f;

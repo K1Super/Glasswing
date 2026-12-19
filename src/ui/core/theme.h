@@ -7,7 +7,7 @@
 
 namespace gw {
 
-enum class ThemeKind { Glass, Frost, Adaptive };
+enum class ThemeKind { Glass, Frost, Adaptive, Reflection };
 // 材质明度极性：Dark 为深色材质配浅墨，Light 为浅色材质配深墨。
 enum class Tone { Dark, Light };
 // 同一主题在不同表面使用不同内容密度与遮盖上限，绘制层只消费解析后的令牌。
@@ -39,6 +39,9 @@ struct SurfaceTokens {
     bool blur{false};
     // 当前材质在场景上的有效亮度，用于应用图标对比底片判定。
     float luminance{0.5f};
+    // 浮影主题：任务栏无背景时，图标下方的镜像倒影强度与高度比例。
+    float reflection_alpha{0.0f};
+    float reflection_height{0.0f};
 };
 
 struct InkTokens {
@@ -93,6 +96,8 @@ struct Palette {
     float grain_alpha{0.0f};
     D2D1_COLOR_F indicator;
     float indicator_min_alpha{0.42f};
+    float reflection_alpha{0.0f};
+    float reflection_height{0.0f};
 };
 
 struct IslandPalette {

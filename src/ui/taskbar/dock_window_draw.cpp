@@ -58,15 +58,21 @@ void DockWindow::DrawGlass(Painter& painter, float width_dip, float height_dip) 
                         std::max(metric::kWindowPad, height_dip - metric::kWindowPad)};
     // 与任务栏、灵动岛共用的透明玻璃：不铺底色，只保留发丝边，
     // 桌面内容直接透出，整个任务栏不携带任何颜色或灰纱。
-    painter.FillRounded(content, metric::kDockRadius, palette_.glass);
+    // 浮影主题的玻璃与边框均为全透明，这里只跳过绘制，不引入任何替代底色。
+    if (palette_.glass.a > 0.001f) {
+        painter.FillRounded(content, metric::kDockRadius, palette_.glass);
+    }
     if (palette_.grain_alpha > 0.0f) {
         painter.FillGrain(content, metric::kDockRadius, palette_.grain_color,
                           palette_.grain_alpha);
     }
     const bool drop_highlight = external_drag_ && external_acceptable_;
-    painter.DrawRoundedHairline(
-        content, metric::kDockRadius,
-        drop_highlight ? ScaleAlpha(palette_.text_primary, 0.34f) : palette_.glass_border);
+    if (drop_highlight) {
+        painter.DrawRoundedHairline(content, metric::kDockRadius,
+                                    ScaleAlpha(palette_.text_primary, 0.34f));
+    } else if (palette_.glass_border.a > 0.001f) {
+        painter.DrawRoundedHairline(content, metric::kDockRadius, palette_.glass_border);
+    }
     if (palette_.inner_shade.a > 0.0f) {
         painter.DrawLine(content.left + metric::kDockRadius, content.bottom - 0.5f,
                          content.right - metric::kDockRadius, content.bottom - 0.5f,
@@ -133,6 +139,28 @@ void DockWindow::DrawCells(Painter& painter, const EntrancePhases& entrance) {
         RectF icon_rect{center_x - icon_size * 0.5f, icon_bottom - icon_size,
                         center_x + icon_size * 0.5f, icon_bottom};
         // 图标不铺任何衬底：黑色或白色底片都会形成可见方块，破坏图标的纯净边界。
+        // 浮影主题在图标下方绘制低透明度镜像：三段重叠的轴对齐裁切形成自上而下
+        // 渐隐的倒影，只使用图标自身颜色，不加底色、不加发光、不做逐帧模糊。
+        if (app.icon && palette_.reflection_alpha > 0.001f &&
+            palette_.reflection_height > 0.001f && item_alpha > 0.004f) {
+            const float visible_height = icon_size * palette_.reflection_height;
+            // 倒影按原始尺寸镜像，只露出靠近图标的下半段；上亮下暗的裁切层叠出渐隐，
+            // 不做纵向压缩，避免出现“缩小的第二枚图标”。
+            const RectF mirror{icon_rect.left, icon_rect.bottom + 1.0f, icon_rect.right,
+                               icon_rect.bottom + 1.0f + icon_size};
+            const float peak = palette_.reflection_alpha * item_alpha;
+            constexpr float kBandScale[3] = {1.0f, 0.68f, 0.36f};
+            constexpr float kBandWeight[3] = {0.50f, 0.32f, 0.18f};
+            for (int band = 0; band < 3; ++band) {
+                const RectF clip{mirror.left, mirror.top, mirror.right,
+                                 mirror.top + visible_height * kBandScale[band]};
+                if (painter.PushAxisClip(clip)) {
+                    painter.DrawImageMirrored(app.icon, mirror,
+                                              peak * kBandWeight[band]);
+                    painter.PopAxisClip();
+                }
+            }
+        }
         DrawAppIcon(painter, app, icon_rect, item_alpha);
 
         // 原生式运行指示：运行中为 6×2.5 短胶囊，前台激活或悬停时平滑生长到

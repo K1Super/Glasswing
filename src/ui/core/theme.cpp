@@ -286,6 +286,32 @@ ThemeTokens AdaptiveTokens(Tone tone,
     return tokens;
 }
 
+ThemeTokens ReflectionTokens(Tone system_tone,
+                             SurfaceRole role,
+                             const SceneSample& sample,
+                             Tone preferred_tone) {
+    if (role == SurfaceRole::Dock) {
+        // 任务栏完全去掉背板，只保留自适应墨色以维持指示与空态可读；
+        // 图标倒影由绘制层按图标自身颜色镜像，不引入任何底色或色晕。
+        const Tone tone = ChooseTone(SurfaceRole::Dock, sample, preferred_tone, system_tone);
+        ThemeTokens tokens = AdaptiveTokens(tone, SurfaceRole::Dock, sample);
+        tokens.kind = ThemeKind::Reflection;
+        tokens.surface.glass = Transparent();
+        tokens.surface.border = Transparent();
+        tokens.surface.inner_shade = Transparent();
+        tokens.surface.grain_color = Transparent();
+        tokens.surface.grain_alpha = 0.0f;
+        tokens.surface.blur = false;
+        tokens.surface.reflection_alpha = 0.20f;
+        tokens.surface.reflection_height = 0.40f;
+        return tokens;
+    }
+    // 灵动岛与浮层保持光感玻璃：用户要求灵动岛不变，浮层需要可读背景。
+    ThemeTokens tokens = GlassTokens(system_tone, role);
+    tokens.kind = ThemeKind::Reflection;
+    return tokens;
+}
+
 }  // namespace
 
 ThemeTokens ResolveTheme(ThemeKind kind,
@@ -298,6 +324,9 @@ ThemeTokens ResolveTheme(ThemeKind kind,
     }
     if (kind == ThemeKind::Frost) {
         return FrostTokens(system_tone, role);
+    }
+    if (kind == ThemeKind::Reflection) {
+        return ReflectionTokens(system_tone, role, sample, preferred_tone);
     }
     if (DenseRole(role)) {
         // 浮层继承父表面已解析的色调，保证任务栏与菜单、提示、预览不出现明暗断层。
@@ -367,6 +396,10 @@ bool SameTokens(const ThemeTokens& first, const ThemeTokens& second) {
            std::abs(first.surface.grain_alpha - second.surface.grain_alpha) <= 0.0005f &&
            first.surface.blur == second.surface.blur &&
            std::abs(first.surface.luminance - second.surface.luminance) <= 0.0005f &&
+           std::abs(first.surface.reflection_alpha - second.surface.reflection_alpha) <=
+               0.0005f &&
+           std::abs(first.surface.reflection_height - second.surface.reflection_height) <=
+               0.0005f &&
            ColorNear(first.ink.primary, second.ink.primary) &&
            ColorNear(first.ink.secondary, second.ink.secondary) &&
            ColorNear(first.ink.tertiary, second.ink.tertiary) &&
@@ -404,6 +437,8 @@ Palette MakeWindowPalette(const ThemeTokens& tokens) {
     palette.grain_alpha = tokens.surface.grain_alpha;
     palette.indicator = tokens.interaction.indicator;
     palette.indicator_min_alpha = tokens.interaction.indicator_min_alpha;
+    palette.reflection_alpha = tokens.surface.reflection_alpha;
+    palette.reflection_height = tokens.surface.reflection_height;
     return palette;
 }
 
@@ -433,6 +468,8 @@ const wchar_t* ThemeDisplayName(ThemeKind kind) {    switch (kind) {
             return L"磨砂";
         case ThemeKind::Adaptive:
             return L"自适应";
+        case ThemeKind::Reflection:
+            return L"浮影";
     }
     return L"自适应";
 }
@@ -445,6 +482,8 @@ const wchar_t* ThemePreferenceValue(ThemeKind kind) {
             return L"frost";
         case ThemeKind::Adaptive:
             return L"adaptive";
+        case ThemeKind::Reflection:
+            return L"reflection";
     }
     return L"adaptive";
 }
@@ -463,6 +502,10 @@ bool ParseThemePreference(const std::wstring& value, ThemeKind* out) {
     }
     if (value == L"adaptive") {
         *out = ThemeKind::Adaptive;
+        return true;
+    }
+    if (value == L"reflection") {
+        *out = ThemeKind::Reflection;
         return true;
     }
     return false;

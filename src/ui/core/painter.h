@@ -57,6 +57,8 @@ public:
     // 位图按 ImageData 永久身份缓存；圆角裁剪仅在非嵌套场景使用。
     bool DrawImage(const ImageRef& image, const RectF& rect, float opacity = 1.0f,
                    float radius = 0.0f);
+    // 垂直镜像：浮影主题在图标下方绘制低透明度倒影，不复制、不拉伸源图。
+    bool DrawImageMirrored(const ImageRef& image, const RectF& rect, float opacity = 1.0f);
 
     // 纯文本宽度：滚动字幕按此判断是否需要轮播。
     float MeasureText(const std::wstring& text, TextStyle style);

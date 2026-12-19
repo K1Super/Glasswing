@@ -33,6 +33,10 @@ ThemeTokens MixTokens(const ThemeTokens& from, const ThemeTokens& to, float unit
     // 模糊是窗口级开关：切换时先挂后摘，避免材质淡入期间背板仍是实色。
     tokens.surface.blur = from.surface.blur || to.surface.blur;
     tokens.surface.luminance = MixUnit(from.surface.luminance, to.surface.luminance, t);
+    tokens.surface.reflection_alpha =
+        MixUnit(from.surface.reflection_alpha, to.surface.reflection_alpha, t);
+    tokens.surface.reflection_height =
+        MixUnit(from.surface.reflection_height, to.surface.reflection_height, t);
 
     tokens.ink.primary = MixColor(from.ink.primary, to.ink.primary, t);
     tokens.ink.secondary = MixColor(from.ink.secondary, to.ink.secondary, t);

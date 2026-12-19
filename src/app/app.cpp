@@ -67,7 +67,8 @@ constexpr int kTrayCommandAutostart = 3;
 constexpr int kTrayCommandExit = 4;
 constexpr int kTrayCommandThemeGlass = 5;
 constexpr int kTrayCommandThemeFrost = 6;
-constexpr int kTrayCommandThemeAdaptive = 7;
+constexpr int kTrayCommandThemeReflection = 7;
+constexpr int kTrayCommandThemeAdaptive = 8;
 // 环境光样本超过该时限没有更新就按无效处理，回退系统色调与保守遮盖。
 constexpr uint64_t kSceneSampleMaxAgeMs = 15000;
 constexpr uint64_t kIconRetryCooldownMs = 30000;
@@ -81,6 +82,11 @@ unsigned RemainingMs(uint64_t deadline) {
 int RingPixels(unsigned dpi) {
     const float scale = static_cast<float>(dpi > 0 ? dpi : 96) / 96.0f;
     return std::max(6, static_cast<int>(std::lround(10.0f * scale)));
+}
+
+// 自适应与浮影都需要环境光：前者决定材质遮盖，后者决定无背板任务栏的墨色。
+bool UsesSceneSample(ThemeKind kind) {
+    return kind == ThemeKind::Adaptive || kind == ThemeKind::Reflection;
 }
 
 // 无法解析的存储文件先备份再继续：宁可让用户恢复旧数据，也不能被后续保存静默覆盖
@@ -1230,7 +1236,7 @@ void App::OnPollTimer() {
     }
     // 环境光采样走事件驱动 + 两秒兜底：静态桌面不产生持续捕获开销。
     ExpireSceneSamples();
-    if (appearance_ == ThemeKind::Adaptive) {
+    if (UsesSceneSample(appearance_)) {
         if (++scene_poll_ticks_ >= 2) {
             scene_poll_ticks_ = 0;
             RequestSceneSample();
@@ -1282,7 +1288,7 @@ void App::SetAppearance(ThemeKind kind) {
 
 bool App::IslandMonitorNeeded() const {
     return preferences_.island_visible ||
-           (preferences_.dock_visible && appearance_ == ThemeKind::Adaptive);
+           (preferences_.dock_visible && UsesSceneSample(appearance_));
 }
 
 void App::SyncImmersiveGuardEnabled() {
@@ -1297,7 +1303,7 @@ void App::UpdateProbeState() {
     const bool surfaces_visible =
         (dock_ != nullptr && preferences_.dock_visible) ||
         (island_ != nullptr && preferences_.island_visible);
-    const bool needed = appearance_ == ThemeKind::Adaptive && surfaces_visible;
+    const bool needed = UsesSceneSample(appearance_) && surfaces_visible;
     if (needed && guard_ && guard_->enabled()) {
         const ImmersiveSnapshot snapshot = guard_->snapshot();
         if (!snapshot.settled || session_occluding_ || snapshot.session_occluding ||
@@ -1323,7 +1329,7 @@ void App::UpdateProbeState() {
 }
 
 void App::RequestSceneSample() {
-    if (!probe_ || !probe_started_ || appearance_ != ThemeKind::Adaptive || backdrop_paused_) {
+    if (!probe_ || !probe_started_ || !UsesSceneSample(appearance_) || backdrop_paused_) {
         return;
     }
     std::vector<ProbeRequest> requests;
@@ -1353,7 +1359,7 @@ void App::ApplySceneSamples() {
     if (!probe_) {
         return;
     }
-    if (appearance_ != ThemeKind::Adaptive) {
+    if (!UsesSceneSample(appearance_)) {
         // 切回其它主题后迟到的样本直接丢弃，不能反向覆盖当前材质。
         probe_->TakeResults();
         return;
@@ -1903,17 +1909,20 @@ void App::ShowTrayMenu() {
     AppendMenuW(menu, MF_STRING | (preferences_.dock_visible ? MF_CHECKED : 0),
                 kTrayCommandDock, L"显示任务栏");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    // 主题入口只保留托盘一层：用户右键托盘即可在两套新主题与现有玻璃间切换。
+    // 主题入口只保留托盘一层：用户右键托盘即可在四套主题间切换。
     HMENU themes = CreatePopupMenu();
     if (themes != nullptr) {
         AppendMenuW(themes, MF_STRING, kTrayCommandThemeGlass, L"光感");
         AppendMenuW(themes, MF_STRING, kTrayCommandThemeFrost, L"磨砂");
+        AppendMenuW(themes, MF_STRING, kTrayCommandThemeReflection, L"浮影");
         AppendMenuW(themes, MF_STRING, kTrayCommandThemeAdaptive, L"自适应");
         int selected = kTrayCommandThemeAdaptive;
         if (appearance_ == ThemeKind::Glass) {
             selected = kTrayCommandThemeGlass;
         } else if (appearance_ == ThemeKind::Frost) {
             selected = kTrayCommandThemeFrost;
+        } else if (appearance_ == ThemeKind::Reflection) {
+            selected = kTrayCommandThemeReflection;
         }
         CheckMenuRadioItem(themes, kTrayCommandThemeGlass, kTrayCommandThemeAdaptive,
                            selected, MF_BYCOMMAND);
@@ -1942,6 +1951,8 @@ void App::ShowTrayMenu() {
         SetAppearance(ThemeKind::Frost);
     } else if (command == kTrayCommandThemeAdaptive) {
         SetAppearance(ThemeKind::Adaptive);
+    } else if (command == kTrayCommandThemeReflection) {
+        SetAppearance(ThemeKind::Reflection);
     } else if (command == kTrayCommandAutostart) {
         if (!autostart::SetEnabled(!autostart::IsEnabled())) {
             MessageBoxW(host_, L"开机自启设置未能写入，请检查当前用户权限后重试。", kAppName,
