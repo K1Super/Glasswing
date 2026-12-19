@@ -92,7 +92,6 @@ void CompositedWindow::ReleaseDeviceResources() {
     target_.Reset();
     surface_width_ = 0;
     surface_height_ = 0;
-    ++surface_epoch_;
     device_generation_ = 0;
 }
 

@@ -54,6 +54,12 @@ struct ImmersiveTestSummary {
 };
 ImmersiveTestSummary RunImmersiveTests();
 
+struct DisplayTestSummary {
+    int checks{0};
+    int failures{0};
+};
+DisplayTestSummary RunDisplayTests();
+
 namespace {
 
 int g_failures = 0;
@@ -1972,6 +1978,9 @@ int main() {
     TestBackdropStats();
     TestMatteFallback();
     TestSceneSampleFresh();
+    const DisplayTestSummary display_summary = RunDisplayTests();
+    g_checks += display_summary.checks;
+    g_failures += display_summary.failures;
     const SignalTestSummary signal_summary = RunSignalTests();
     g_checks += signal_summary.checks;
     g_failures += signal_summary.failures;

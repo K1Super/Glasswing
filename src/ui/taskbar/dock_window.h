@@ -54,6 +54,8 @@ public:
     void AttachMenu(MenuWindow* menu) { menu_ = menu; }
     void AttachTooltip(TooltipWindow* tooltip) { tooltip_ = tooltip; }
     void Reposition();
+    // 显示环境快照更新后收敛任务栏与已打开预览浮层的几何
+    void ApplyEnvironmentGeometry();
     void ShowAnimated();
     // time_scale 压缩全部退场时长：关机/注销使用更短的收回节奏
     void HideAnimated(float time_scale = 1.0f);
@@ -69,6 +71,10 @@ public:
 protected:
     bool HitTest(POINT client) const override;
     bool IsInteractive(POINT client) const override;
+    void DesiredSurfaceCapacity(int required_width,
+                                int required_height,
+                                int* capacity_width,
+                                int* capacity_height) const override;
     void Draw(Painter& painter, float width_dip, float height_dip) override;
     void OnLeftButtonDown(POINT point) override;
     bool OnLeftButtonUp(POINT point) override;

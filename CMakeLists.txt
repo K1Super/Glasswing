@@ -139,6 +139,7 @@ add_executable(GlasswingTests
     src/tests/tests.cpp
     src/tests/signal_tests.cpp
     src/tests/immersive_tests.cpp
+    src/tests/display_tests.cpp
     src/platform/app_identity.cpp
     src/platform/immersive/immersive_classifier.cpp
     src/platform/async_job.cpp

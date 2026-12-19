@@ -95,6 +95,7 @@ void CompositedWindow::RevealOutNow() {
     reveal_alpha_from_ = 1.0f;
     render_alpha_ = 1.0f;
     effective_dpi_ = dpi_;
+    bounds_pending_ = false;
     tracking_mouse_ = false;
     ShowWindow(hwnd_, SW_HIDE);
     OnRevealEnded();
@@ -191,6 +192,10 @@ void CompositedWindow::AdvanceFrame() {
     }
     const bool busy =
         StepReveal() | StepSlide() | StepThemeTransition(now) | OnFrame(delta);
+    // 推迟的窗口尺寸变化必须先绘制新尺寸内容，再由 Render 统一写入窗口并提交
+    if (bounds_pending_) {
+        render_pending_ = true;
+    }
     // 帧内累计的脏标记在此统一兑现：一帧最多一次整面绘制
     if (render_pending_) {
         render_pending_ = false;
@@ -312,6 +317,11 @@ void CompositedWindow::ApplySlide() {
     const int y = final_rect_.top + offset;
     const int width = final_rect_.right - final_rect_.left;
     const int height = final_rect_.bottom - final_rect_.top;
+    if (bounds_pending_) {
+        // 尺寸待提交时只同步滑动后的目标位置，由 Render 绘制完成后一起写入窗口
+        pending_rect_ = {x, y, x + width, y + height};
+        return;
+    }
     RECT current{};
     GetWindowRect(hwnd_, &current);
     if (current.left == x && current.top == y && current.right - current.left == width &&

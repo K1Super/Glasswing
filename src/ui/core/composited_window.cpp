@@ -7,6 +7,7 @@
 #include "ui/core/graphics_device_rules.h"
 #include "ui/core/motion.h"
 #include "ui/core/painter.h"
+#include "ui/core/surface_policy.h"
 #include "ui/core/theme.h"
 
 #include <d2d1helper.h>
@@ -106,7 +107,13 @@ void CompositedWindow::Show(int command) {
     render_alpha_ = 1.0f;
     effective_dpi_ = dpi_;
     presence_ = Presence::Shown;
-    if (was_sliding || was_presenting) {
+    bounds_pending_ = false;
+    RECT current{};
+    GetWindowRect(hwnd_, &current);
+    const bool rect_differs = current.left != final_rect_.left || current.top != final_rect_.top ||
+                              current.right != final_rect_.right ||
+                              current.bottom != final_rect_.bottom;
+    if (was_sliding || was_presenting || rect_differs) {
         SetWindowPos(hwnd_, nullptr, final_rect_.left, final_rect_.top,
                      final_rect_.right - final_rect_.left,
                      final_rect_.bottom - final_rect_.top,
@@ -131,6 +138,7 @@ void CompositedWindow::Hide() {
     reveal_alpha_from_ = 1.0f;
     render_alpha_ = 1.0f;
     effective_dpi_ = dpi_;
+    bounds_pending_ = false;
     // 隐藏会取消系统的鼠标离开通知，必须同步复位跟踪状态；
     // 否则再次显示后不会重新注册 TrackMouseEvent，悬停永远无法退出。
     tracking_mouse_ = false;
@@ -165,6 +173,7 @@ void CompositedWindow::Destroy() {
     render_alpha_ = 1.0f;
     tracking_mouse_ = false;
     region_applied_ = false;
+    bounds_pending_ = false;
 }
 
 void CompositedWindow::SetBounds(int x, int y, int width, int height) {
@@ -177,11 +186,29 @@ void CompositedWindow::SetBounds(int x, int y, int width, int height) {
         ApplyRevealBounds();
         return;
     }
+    // 帧循环运行期间的尺寸变化推迟到 Render 绘制完新尺寸内容后统一写入窗口：
+    // 先扩窗口会让新区域短暂承载上一帧较小或空白的表面。
+    if (frames_running_ && presence_ == Presence::Shown) {
+        RECT current{};
+        GetWindowRect(hwnd_, &current);
+        const bool size_changed =
+            (current.right - current.left) != width || (current.bottom - current.top) != height;
+        if (size_changed) {
+            pending_rect_ = final_rect_;
+            bounds_pending_ = true;
+            if (slide_ != Slide::Rest) {
+                // 滑动与形变重叠：待提交矩形同步当前滑动位移，避免位置跳回终点
+                ApplySlide();
+            }
+            return;
+        }
+    }
     if (slide_ != Slide::Rest) {
         // 滑动过程中只更新完整尺寸，窗口实际位置由滑动帧计算
         ApplySlide();
         return;
     }
+    bounds_pending_ = false;
     // 只调整位置尺寸，不改变窗口层级：置顶窗口保持置顶，普通窗口保持普通。
     SetWindowPos(hwnd_, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
     RefreshGlassRegion();
@@ -252,7 +279,7 @@ void CompositedWindow::RefreshGlassRegion() {
     if (region == nullptr) {
         return;
     }
-    if (SetWindowRgn(hwnd_, region, TRUE) == 0) {
+    if (SetWindowRgn(hwnd_, region, FALSE) == 0) {
         DeleteObject(region);
         return;
     }
@@ -436,24 +463,28 @@ bool CompositedWindow::EnsureTarget() {
     return true;
 }
 
-bool CompositedWindow::EnsureSurface(int width, int height) {
-    if (width <= 0 || height <= 0) {
+bool CompositedWindow::EnsureSurface(int required_width, int required_height) {
+    if (required_width <= 0 || required_height <= 0) {
         return false;
     }
-    // 表面按容量复用：原点呈现期间窗口逐帧改变尺寸，无需逐帧重建合成表面
-    if (surface_ && width <= surface_width_ && height <= surface_height_ &&
+    int budget_width = required_width;
+    int budget_height = required_height;
+    DesiredSurfaceCapacity(required_width, required_height, &budget_width, &budget_height);
+    const SurfaceExtent capacity =
+        ResolveSurfaceCapacity(SurfaceExtent{required_width, required_height},
+                               SurfaceExtent{budget_width, budget_height});
+    const SurfaceExtent existing{surface_width_, surface_height_};
+    // 表面按容量复用：动画目标窗口一次分配到包络尺寸，逐帧形变不再重建合成表面
+    if (surface_ && SurfaceCovers(existing, capacity) &&
         device_generation_ == graphics_.generation()) {
         return true;
     }
-    // 表面重建后旧的渲染目标派生缓存全部失效
-    painter_.reset();
-    ++surface_epoch_;
-    surface_.Reset();
-    HRESULT hr = graphics_.dcomp()->CreateSurface(static_cast<UINT>(width),
-                                                  static_cast<UINT>(height),
+    Microsoft::WRL::ComPtr<IDCompositionSurface> next_surface;
+    HRESULT hr = graphics_.dcomp()->CreateSurface(static_cast<UINT>(capacity.width),
+                                                  static_cast<UINT>(capacity.height),
                                                   DXGI_FORMAT_B8G8R8A8_UNORM,
                                                   DXGI_ALPHA_MODE_PREMULTIPLIED,
-                                                  &surface_);
+                                                  &next_surface);
     if (FAILED(hr)) {
         if (IsDeviceLostResult(hr)) {
             NotifyDeviceLost(graphics_, this);
@@ -462,23 +493,47 @@ bool CompositedWindow::EnsureSurface(int width, int height) {
         Log::Error("CreateSurface 失败: " + WideToUtf8(FormatHResult(hr)));
         return false;
     }
-    hr = visual_->SetContent(surface_.Get());
+    // 新表面不在这里提交：绘制前 Commit 会把尚未绘制的空白表面先发布给合成器。
+    // 由 Render 在同一帧完成绘制后唯一一次 Commit 上屏。
+    hr = visual_->SetContent(next_surface.Get());
     if (FAILED(hr)) {
         HandleDrawFailure(hr, "SetContent");
         return false;
     }
-    hr = graphics_.dcomp()->Commit();
-    if (FAILED(hr)) {
-        if (IsDeviceLostResult(hr)) {
-            NotifyDeviceLost(graphics_, this);
-            return false;
-        }
-        HandleDrawFailure(hr, "Commit");
-        return false;
-    }
-    surface_width_ = width;
-    surface_height_ = height;
+    surface_ = next_surface;
+    surface_width_ = capacity.width;
+    surface_height_ = capacity.height;
     return true;
+}
+
+void CompositedWindow::ComputeRenderExtent(int* width, int* height) const {
+    if (bounds_pending_ && presence_ == Presence::Shown) {
+        *width = pending_rect_.right - pending_rect_.left;
+        *height = pending_rect_.bottom - pending_rect_.top;
+        return;
+    }
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+    *width = client.right - client.left;
+    *height = client.bottom - client.top;
+}
+
+void CompositedWindow::ApplyPendingBounds() {
+    if (!bounds_pending_) {
+        return;
+    }
+    bounds_pending_ = false;
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    const int x = pending_rect_.left;
+    const int y = pending_rect_.top;
+    const int width = pending_rect_.right - pending_rect_.left;
+    const int height = pending_rect_.bottom - pending_rect_.top;
+    applying_bounds_ = true;
+    SetWindowPos(hwnd_, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+    applying_bounds_ = false;
+    RefreshGlassRegion();
 }
 
 void CompositedWindow::Render() {
@@ -500,10 +555,9 @@ void CompositedWindow::Render() {
     if (!EnsureTarget()) {
         return;
     }
-    RECT client{};
-    GetClientRect(hwnd_, &client);
-    const int width = client.right - client.left;
-    const int height = client.bottom - client.top;
+    int width = 0;
+    int height = 0;
+    ComputeRenderExtent(&width, &height);
     // 呈现期间按窗口完整尺寸预留表面容量，窗口逐帧变化时无需重建表面
     int capacity_width = width;
     int capacity_height = height;
@@ -537,8 +591,10 @@ void CompositedWindow::Render() {
         reveal_scale_;
     const float dpi_value = static_cast<float>(dpi_ > 0 ? dpi_ : 96);
     context->SetDpi(dpi_value, dpi_value);
-    context->SetTransform(
-        D2D1::Matrix3x2F::Translation(static_cast<float>(offset.x), static_cast<float>(offset.y)));
+    // IDCompositionSurface 对较小的表面会返回图集内的像素偏移 updateOffset，
+    // 必须按当前 DPI 折算成 DIP 后平移，否则高 DPI 下每帧内容都会偏离图块并被裁切。
+    context->SetTransform(D2D1::Matrix3x2F::Translation(SurfaceOffsetToDip(offset.x, dpi_),
+                                                         SurfaceOffsetToDip(offset.y, dpi_)));
     context->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     context->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     context->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -553,7 +609,7 @@ void CompositedWindow::Render() {
     if (!painter_) {
         painter_ = std::make_unique<Painter>(graphics_);
     }
-    if (!painter_->BeginFrame(context.Get(), surface_epoch_)) {
+    if (!painter_->BeginFrame(context.Get(), graphics_.generation())) {
         surface_->EndDraw();
         return;
     }
@@ -594,6 +650,11 @@ void CompositedWindow::Render() {
         }
         HandleDrawFailure(hr, "EndDraw");
         return;
+    }
+    // 新尺寸内容已经绘制完成，此时再写入推迟的窗口矩形与圆角区域，
+    // 窗口扩张不会短暂显示上一帧较小或空白的内容。
+    if (bounds_pending_) {
+        ApplyPendingBounds();
     }
     // 合成视觉承担呈现缩放：内容按完整分辨率绘制后整体缩放。
     // 缩放比例与窗口几何取自同一连续进度，两者仅差像素取整误差，
@@ -770,10 +831,13 @@ LRESULT CompositedWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lpar
             return 0;
         case WM_SIZE:
             RefreshGlassRegion();
-            // 帧循环内尺寸变化只登记脏标记，随本帧统一重绘，避免每帧两次整面绘制
+            // 帧循环内尺寸变化只登记脏标记，随本帧统一重绘，避免每帧两次整面绘制；
+            // 提交帧自身写入推迟窗口矩形时不得再制造下一帧脏标记。
             if (frames_running_) {
-                render_pending_ = true;
-            } else if (!reveal_stepping_) {
+                if (!applying_bounds_) {
+                    render_pending_ = true;
+                }
+            } else if (!reveal_stepping_ && !applying_bounds_) {
                 Render();
             }
             return 0;

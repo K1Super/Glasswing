@@ -1,6 +1,7 @@
 #include "ui/core/painter.h"
 
 #include "platform/log.h"
+#include "ui/core/painter_cache_policy.h"
 
 #include <d2d1helper.h>
 #include <shlwapi.h>
@@ -113,24 +114,22 @@ Painter::Painter(Graphics& graphics) : graphics_(graphics) {
                   "颜色键依赖 D2D1_COLOR_F 的紧凑布局");
 }
 
-bool Painter::BeginFrame(ID2D1RenderTarget* target, std::uint64_t surface_epoch) {
+bool Painter::BeginFrame(ID2D1RenderTarget* target, std::uint64_t device_generation) {
     if (target == nullptr) {
         return false;
     }
-    if (target != target_ || surface_epoch != surface_epoch_) {
-        if (bound_) {
-            ClearCaches();
-        }
-        target_ = target;
-        surface_epoch_ = surface_epoch;
-        bound_ = true;
-        context_.Reset();
-        if (target_ != nullptr) {
-            Microsoft::WRL::ComPtr<ID2D1DeviceContext> context;
-            if (SUCCEEDED(target_->QueryInterface(IID_PPV_ARGS(&context)))) {
-                context_ = context;
-            }
-        }
+    // 同一图形设备创建的设备资源可跨 BeginDraw 返回的渲染目标复用：
+    // 渲染目标指针每帧变化不构成缓存失效，只有首次绑定或设备代际变化才清空。
+    if (PainterCacheRequiresReset(bound_, device_generation_, device_generation)) {
+        ClearCaches();
+        device_generation_ = device_generation;
+    }
+    target_ = target;
+    bound_ = true;
+    context_.Reset();
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> context;
+    if (SUCCEEDED(target_->QueryInterface(IID_PPV_ARGS(&context)))) {
+        context_ = context;
     }
     offset_x_ = 0.0f;
     offset_y_ = 0.0f;

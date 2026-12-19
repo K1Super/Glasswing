@@ -452,6 +452,26 @@ void DockWindow::Reposition() {
     Refresh();
 }
 
+void DockWindow::DesiredSurfaceCapacity(int required_width,
+                                        int required_height,
+                                        int* capacity_width,
+                                        int* capacity_height) const {
+    // 宽度动画会逐帧增大窗口：按当前工作区最大宽度一次分配容量，动画全程不重建表面
+    const ShellEnvironment& env = environment_.Get();
+    const unsigned monitor_dpi = env.dpi > 0 ? env.dpi : 96;
+    const float scale = static_cast<float>(monitor_dpi) / 96.0f;
+    const int work_width = std::max(1, static_cast<int>(env.work.right - env.work.left));
+    const int height_dip = static_cast<int>(std::lround(
+        (metric::kDockHeight + metric::kWindowPad * 2.0f) * scale));
+    *capacity_width = std::max(required_width, work_width);
+    *capacity_height = std::max(required_height, std::max(1, height_dip));
+}
+
+void DockWindow::ApplyEnvironmentGeometry() {
+    Reposition();
+    ReanchorPreview();
+}
+
 void DockWindow::ApplyWindowBounds() {
     // 只读外壳环境快照：宽度动画逐帧调用也不会发起跨进程查询
     const ShellEnvironment& env = environment_.Get();
@@ -1077,22 +1097,21 @@ bool DockWindow::UpdateReorderShifts(float delta_seconds) {
     return busy;
 }
 
-void DockWindow::OnDpiChanged(unsigned) {
+void DockWindow::OnDpiChanged(unsigned dpi) {
+    environment_.SetDpiHint(dpi);
     environment_.Invalidate();
     Reposition();
     ReanchorPreview();
 }
 
 void DockWindow::OnDisplayChange() {
+    // 显示器拓扑/分辨率变化等待采集线程发布新快照后由宿主统一收敛，
+    // 避免用旧快照重排任务栏与预览造成错误位置。
     environment_.Invalidate();
-    Reposition();
-    ReanchorPreview();
 }
 
 void DockWindow::OnSettingChange() {
     environment_.Invalidate();
-    Reposition();
-    ReanchorPreview();
 }
 
 }  // namespace gw

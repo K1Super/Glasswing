@@ -32,6 +32,8 @@ inline constexpr UINT kPointerReady = WM_APP + 219;
 inline constexpr UINT kStagingMoveDone = WM_APP + 220;
 // 沉浸场景快照更新：探测工作线程只投递信号，界面线程读取最新快照协调抑制
 inline constexpr UINT kImmersiveChanged = WM_APP + 221;
+// 外壳环境快照更新：采集线程发布新的主屏/工作区/DPI/任务栏快照后通知宿主窗口
+inline constexpr UINT kEnvironmentChanged = WM_APP + 222;
 
 inline constexpr wchar_t kSingleInstanceMessage[] = L"Glasswing.SingleInstance.OpenIsland";
 

@@ -25,7 +25,7 @@ class Painter {
 public:
     explicit Painter(Graphics& graphics);
 
-    bool BeginFrame(ID2D1RenderTarget* target, std::uint64_t surface_epoch);
+    bool BeginFrame(ID2D1RenderTarget* target, std::uint64_t device_generation);
     void SetOffset(float x, float y);
 
     void FillRounded(const RectF& rect, float radius, const D2D1_COLOR_F& color);
@@ -114,7 +114,7 @@ private:
     ID2D1RenderTarget* target_{nullptr};
     // 设备上下文用于高质量位图缩放；目标不是设备上下文时退化为线性插值
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
-    std::uint64_t surface_epoch_{0};
+    std::uint64_t device_generation_{0};
     bool bound_{false};
 
     struct BrushEntry {

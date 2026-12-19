@@ -463,6 +463,7 @@ int App::Run(HINSTANCE instance) {
         Shutdown();
         return 1;
     }
+    environment_.Start(host_, msg::kEnvironmentChanged);
 
     guard_ = std::make_unique<IslandImmersiveGuard>(*island_, host_, msg::kImmersiveChanged);
     guard_->SetChangeCallback([this](IslandAvailability from, IslandAvailability to) {
@@ -643,6 +644,7 @@ void App::Shutdown() {
         return;
     }
     shutting_down_ = true;
+    environment_.Stop();
     if (host_ != nullptr) {
         KillTimer(host_, kPollTimer);
         KillTimer(host_, kEntranceDockTimer);
@@ -920,6 +922,16 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             if (guard_) {
                 guard_->OnProbeMessage();
             }
+            return 0;
+        case msg::kEnvironmentChanged:
+            // 主屏快照由采集线程更新后统一重算界面几何，界面线程不直接执行跨进程采集
+            if (dock_) {
+                dock_->ApplyEnvironmentGeometry();
+            }
+            if (island_) {
+                island_->ApplyEnvironmentGeometry();
+            }
+            RequestSceneSample();
             return 0;
         case msg::kTrayCallback: {
             const UINT event = static_cast<UINT>(lparam);

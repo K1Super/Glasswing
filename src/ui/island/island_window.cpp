@@ -269,6 +269,30 @@ void IslandWindow::ResetToCompact() {
     ApplyRoleTokens(false);
 }
 
+void IslandWindow::DesiredSurfaceCapacity(int required_width,
+                                          int required_height,
+                                          int* capacity_width,
+                                          int* capacity_height) const {
+    // 三态形变都会逐帧增大窗口，容量按最大状态包络一次分配，避免动画期重建表面
+    const IslandMetrics envelope = IslandSurfaceEnvelope();
+    const float scale = static_cast<float>(dpi_ > 0 ? dpi_ : 96) / 96.0f;
+    const float width_dip = envelope.width + metric::kWindowPad * 2.0f;
+    const float height_dip = envelope.height + metric::kWindowPad * 2.0f;
+    const int budget_width =
+        std::max(1, static_cast<int>(std::lround(width_dip * scale)));
+    const int budget_height =
+        std::max(1, static_cast<int>(std::lround(height_dip * scale)));
+    *capacity_width = std::max(required_width, budget_width);
+    *capacity_height = std::max(required_height, budget_height);
+}
+
+void IslandWindow::ApplyEnvironmentGeometry() {
+    if (!IsSurfaceActive() || morphing_) {
+        return;
+    }
+    ApplyGeometry();
+}
+
 void IslandWindow::ApplyGeometry() {
     // 只读外壳环境快照：缓存最多 5 秒刷新一次，动画帧内不再发起任何跨进程查询
     const ShellEnvironment& env = environment_.Get();
@@ -277,8 +301,16 @@ void IslandWindow::ApplyGeometry() {
     if (env.taskbar.enabled && env.taskbar.thickness > 0 && env.taskbar.edge == ABE_TOP) {
         top_inset = env.taskbar.thickness;
     }
+    const unsigned previous_dpi = dpi_;
     const unsigned monitor_dpi = env.dpi;
     SetMonitorDpi(monitor_dpi);
+    if (monitor_dpi != previous_dpi) {
+        // 异步环境快照更新 DPI 后，文件图标按新分辨率重新请求，避免沿用旧尺寸位图
+        requested_icons_.clear();
+        if (state_ == IslandState::Expanded && tab_ == IslandTab::Files) {
+            RequestFileIcons();
+        }
+    }
     const float scale = static_cast<float>(monitor_dpi) / 96.0f;
     const int width_px = std::max(1, static_cast<int>(std::lround(
                                         (metrics_.width + metric::kWindowPad * 2.0f) * scale)));
@@ -984,35 +1016,29 @@ bool IslandWindow::OnFrame(float delta_seconds) {
     return busy || frame_hold;
 }
 
-void IslandWindow::OnDpiChanged(unsigned) {
+void IslandWindow::OnDpiChanged(unsigned dpi) {
+    environment_.SetDpiHint(dpi);
     environment_.Invalidate();
     if (!IsSurfaceActive()) {
         return;
     }
-    // 图标请求分辨率跟随 DPI：先同步几何拿到新 DPI，再清空去重表按新尺寸重取
+    // 图标请求分辨率跟随 DPI：按消息携带的新 DPI 立即收敛几何，再按新尺寸重取图标；
+    // 形变期也立即重算，避免基础帧用新 DPI 配旧窗口尺寸绘制错位内容
     requested_icons_.clear();
-    if (!morphing_) {
-        ApplyGeometry();
-    }
+    ApplyGeometry();
     if (state_ == IslandState::Expanded && tab_ == IslandTab::Files) {
         RequestFileIcons();
     }
 }
 
 void IslandWindow::OnDisplayChange() {
+    // 分辨率/显示器拓扑变化由采集线程刷新完整快照后经宿主统一收敛几何，
+    // 不在此处使用旧快照重新布局，避免旧 DPI 或旧工作区短暂覆盖新布局。
     environment_.Invalidate();
-    if (!IsSurfaceActive() || morphing_) {
-        return;
-    }
-    ApplyGeometry();
 }
 
 void IslandWindow::OnSettingChange() {
     environment_.Invalidate();
-    if (!IsSurfaceActive() || morphing_) {
-        return;
-    }
-    ApplyGeometry();
 }
 
 }  // namespace gw

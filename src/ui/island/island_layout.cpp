@@ -115,6 +115,17 @@ IslandMetrics MetricsFor(IslandState state) {
     return metrics;
 }
 
+IslandMetrics IslandSurfaceEnvelope() {
+    const IslandMetrics compact = MetricsFor(IslandState::Compact);
+    const IslandMetrics peek = MetricsFor(IslandState::Peek);
+    const IslandMetrics expanded = MetricsFor(IslandState::Expanded);
+    IslandMetrics envelope;
+    envelope.width = std::max(compact.width, std::max(peek.width, expanded.width));
+    envelope.height = std::max(compact.height, std::max(peek.height, expanded.height));
+    envelope.radius = expanded.radius;
+    return envelope;
+}
+
 IslandMetrics InterpolateMetrics(const IslandMetrics& from, const IslandMetrics& to, float t) {
     const float unit = std::clamp(t, 0.0f, 1.0f);
     IslandMetrics metrics;

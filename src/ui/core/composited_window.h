@@ -108,6 +108,15 @@ protected:
     // 模态绘制闸门：返回 true 时 Render 只登记待补绘而不执行，
     // 供 OLE 拖出等模态循环期间禁止重入同步绘制，手势结束后由 Refresh 统一补绘
     virtual bool DefersRender() const { return false; }
+    // 表面容量预算：动画期间尺寸持续变化的目标窗口把它一次分配到动画包络，
+    // 避免尺寸逐帧增长触发合成表面重建；默认按当前所需尺寸分配。
+    virtual void DesiredSurfaceCapacity(int required_width,
+                                        int required_height,
+                                        int* capacity_width,
+                                        int* capacity_height) const {
+        *capacity_width = required_width;
+        *capacity_height = required_height;
+    }
     virtual void Draw(Painter& painter, float width_dip, float height_dip) = 0;
     virtual void OnClick(POINT) {}
     virtual void OnRightClick(POINT) {}
@@ -167,7 +176,9 @@ private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
     bool EnsureTarget();
-    bool EnsureSurface(int width, int height);
+    bool EnsureSurface(int required_width, int required_height);
+    void ComputeRenderExtent(int* width, int* height) const;
+    void ApplyPendingBounds();
     void Render();
     // 只释放设备相关组合资源与绘制器，严禁触碰呈现/滑动/区域状态
     void ReleaseDeviceResources();
@@ -205,9 +216,8 @@ private:
     Microsoft::WRL::ComPtr<IDCompositionTarget> target_;
     Microsoft::WRL::ComPtr<IDCompositionVisual> visual_;
     Microsoft::WRL::ComPtr<IDCompositionSurface> surface_;
-    // 绘制器与表面同代际：表面重建、设备重建或渲染目标变化都会触发缓存失效
+    // 绘制器缓存归属图形设备代际，表面容量变化与渲染目标变化不失效
     std::unique_ptr<Painter> painter_;
-    std::uint64_t surface_epoch_{0};
     std::uint64_t device_generation_{0};
     int surface_width_{0};
     int surface_height_{0};
@@ -227,6 +237,10 @@ private:
     ThemeTransition theme_transition_{};
     Presence presence_{Presence::Hidden};
     RECT final_rect_{};
+    // 帧循环内的尺寸变化先完成新尺寸内容绘制，再在 Render 提交前统一写入窗口
+    RECT pending_rect_{};
+    bool bounds_pending_{false};
+    bool applying_bounds_{false};
     POINT reveal_anchor_{};
     double reveal_started_{0.0};
     // 本次入场时长；内容型浮层可用更短的纯淡入，与面板生长动画解耦

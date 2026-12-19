@@ -94,6 +94,8 @@ public:
     void NotifyMoveFinalized(bool moved);
     // 闲置看护：由应用层每秒驱动一次，纯时间判定，不依赖任何交互事件的配对
     void TickIdleWatch();
+    // 显示环境快照更新后重新收敛窗口几何：仅在活跃且非形变期应用
+    void ApplyEnvironmentGeometry();
 
     // OLE 拖放目标使用。
     void ExternalDragEnter(std::vector<std::wstring> paths);
@@ -106,6 +108,10 @@ protected:
     bool IsBlocked(POINT client) const override;
     bool OverrideCursor(POINT client, LPCWSTR& cursor) const override;
     bool DefersRender() const override;
+    void DesiredSurfaceCapacity(int required_width,
+                                int required_height,
+                                int* capacity_width,
+                                int* capacity_height) const override;
     void Draw(Painter& painter, float width_dip, float height_dip) override;
     void OnLeftButtonDown(POINT point) override;
     bool OnLeftButtonUp(POINT point) override;

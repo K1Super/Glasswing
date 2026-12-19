@@ -26,6 +26,8 @@ struct IslandMetrics {
 
 // 灵动岛三种呈现尺寸；展开态是收起态的可预测放大，符合 Live Activity 的展开语义。
 IslandMetrics MetricsFor(IslandState state);
+// 三态尺寸包络：表面容量按该包络一次分配，形变全程不需要重建合成表面。
+IslandMetrics IslandSurfaceEnvelope();
 // 形变过程中的连续几何：宽高与圆角分别插值，锚点固定在屏幕顶部中央。
 IslandMetrics InterpolateMetrics(const IslandMetrics& from, const IslandMetrics& to, float t);
 
