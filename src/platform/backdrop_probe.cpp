@@ -43,6 +43,8 @@ void BackdropProbe::Start(HWND notify, UINT message) {
         results_.clear();
         last_sample_ms_[0] = 0;
         last_sample_ms_[1] = 0;
+        deferred_[0] = DeferredRequest{};
+        deferred_[1] = DeferredRequest{};
     }
     thread_ = std::thread(&BackdropProbe::Run, this);
 }
@@ -63,6 +65,8 @@ void BackdropProbe::Stop() {
     paused_ = false;
     pending_.clear();
     results_.clear();
+    deferred_[0] = DeferredRequest{};
+    deferred_[1] = DeferredRequest{};
 }
 
 void BackdropProbe::SetPaused(bool paused) {
@@ -77,6 +81,8 @@ void BackdropProbe::SetPaused(bool paused) {
         if (paused) {
             pending_.clear();
             results_.clear();
+            deferred_[0] = DeferredRequest{};
+            deferred_[1] = DeferredRequest{};
         }
     }
     if (changed || paused) {
@@ -145,6 +151,8 @@ void BackdropProbe::Run() {
                     last_sample_ms_[0] = 0;
                     last_sample_ms_[1] = 0;
                     retry_after_ms_ = 0;
+                    deferred_[0] = DeferredRequest{};
+                    deferred_[1] = DeferredRequest{};
                     continue;
                 }
                 if (paused_) {
@@ -153,10 +161,57 @@ void BackdropProbe::Run() {
                     });
                     continue;
                 }
+                // 到期候选先并入队列：必须在“队列为空”的等待分支之前结算，
+                // 否则到期后队列仍为空会进入无等待重试。
+                const uint64_t promote_now = GetTickCount64();
+                for (DeferredRequest& item : deferred_) {
+                    if (!item.has) {
+                        continue;
+                    }
+                    if (item.epoch != pause_epoch_) {
+                        // 暂停代际已变化：旧矩形的候选直接作废
+                        item.has = false;
+                        continue;
+                    }
+                    if (promote_now < item.due_ms) {
+                        continue;
+                    }
+                    item.has = false;
+                    const auto existing = std::find_if(
+                        pending_.begin(), pending_.end(),
+                        [&item](const ProbeRequest& entry) {
+                            return entry.surface == item.request.surface;
+                        });
+                    if (existing != pending_.end()) {
+                        *existing = item.request;
+                    } else {
+                        pending_.push_back(item.request);
+                    }
+                }
                 if (pending_.empty()) {
-                    wake_.wait(lock, [this]() {
-                        return !running_ || paused_ || !pending_.empty();
-                    });
+                    // 延迟候选取最早到期时刻作为一次有界等待：
+                    // 到期后必须醒来并入队，不能依赖下一次外部请求唤醒。
+                    const uint64_t wait_now = GetTickCount64();
+                    uint64_t due = 0;
+                    for (const DeferredRequest& item : deferred_) {
+                        if (!item.has) {
+                            continue;
+                        }
+                        due = due == 0 ? item.due_ms : std::min(due, item.due_ms);
+                    }
+                    if (due == 0) {
+                        wake_.wait(lock, [this]() {
+                            return !running_ || paused_ || !pending_.empty();
+                        });
+                    } else if (due > wait_now) {
+                        wake_.wait_until(
+                            lock,
+                            std::chrono::steady_clock::now() +
+                                std::chrono::milliseconds(due - wait_now),
+                            [this]() {
+                                return !running_ || paused_ || !pending_.empty();
+                            });
+                    }
                     continue;
                 }
                 batch.swap(pending_);
@@ -178,8 +233,16 @@ void BackdropProbe::Run() {
             }
             const int index =
                 request.surface == ProbeSurface::Dock ? 0 : 1;
-            // 同一表面最小采样间隔 500ms：事件密集时只保留最新请求，避免连续回读。
+            // 同一表面最小采样间隔 500ms：事件密集时只保留最新请求作为延迟候选，
+            // 到期后自动补采，不能让这次环境变化被静默丢掉。
             if (last_sample_ms_[index] != 0 && now - last_sample_ms_[index] < 500) {
+                // 延迟候选由暂停/停止清理，写入必须与清理同一把锁
+                std::lock_guard<std::mutex> lock(mutex_);
+                DeferredRequest& slot = deferred_[index];
+                slot.has = true;
+                slot.request = request;
+                slot.due_ms = last_sample_ms_[index] + 500;
+                slot.epoch = batch_epoch;
                 continue;
             }
             last_sample_ms_[index] = now;
@@ -302,7 +365,8 @@ ProbeResult BackdropProbe::Sample(const ProbeRequest& request) {
     const HRESULT acquired =
         duplication_.duplication->AcquireNextFrame(0, &frame_info, &resource);
     if (acquired == DXGI_ERROR_WAIT_TIMEOUT) {
-        // 桌面没有新帧：保留应用层上一次有效样本，不把静态画面误判为黑色。
+        // 桌面没有新帧：静态桌面的正常状态，保留应用层上一次有效样本。
+        result.status = ProbeStatus::Timeout;
         return result;
     }
     if (FAILED(acquired) || !resource) {
@@ -406,6 +470,7 @@ ProbeResult BackdropProbe::Sample(const ProbeRequest& request) {
         static_cast<const std::uint8_t*>(mapped.pData), width, height,
         static_cast<int>(mapped.RowPitch), fp16 ? 8 : 4, fp16, excluded, kSampleStride);
     duplication_.context->Unmap(duplication_.staging.Get(), 0);
+    result.status = result.stats.valid ? ProbeStatus::Ok : ProbeStatus::Unavailable;
     return result;
 }
 

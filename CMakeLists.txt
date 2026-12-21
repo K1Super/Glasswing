@@ -79,6 +79,7 @@ set(GW_SOURCES
     src/ui/core/logo_motion.cpp
     src/ui/core/motion.cpp
     src/ui/core/painter.cpp
+    src/ui/core/scene_governor.cpp
     src/ui/core/theme.cpp
     src/ui/core/theme_transition.cpp
     src/ui/island/island_click_away.cpp
@@ -133,13 +134,14 @@ target_include_directories(Glasswing PRIVATE
 set_target_properties(Glasswing PROPERTIES VS_DPI_AWARE "PerMonitor")
 target_link_libraries(Glasswing PRIVATE
     d2d1 d3d11 dxgi dwrite windowscodecs dcomp dwmapi shlwapi shell32 ole32 oleaut32 propsys
-    user32 gdi32 shcore WindowsApp gdiplus version uuid advapi32)
+    user32 gdi32 shcore WindowsApp gdiplus version uuid advapi32 wtsapi32)
 
 add_executable(GlasswingTests
     src/tests/tests.cpp
     src/tests/signal_tests.cpp
     src/tests/immersive_tests.cpp
     src/tests/display_tests.cpp
+    src/tests/scene_tests.cpp
     src/platform/app_identity.cpp
     src/platform/immersive/immersive_classifier.cpp
     src/platform/async_job.cpp
@@ -165,6 +167,7 @@ add_executable(GlasswingTests
     src/ui/core/logo_motion.cpp
     src/ui/core/motion.cpp
     src/ui/core/contrast.cpp
+    src/ui/core/scene_governor.cpp
     src/ui/core/theme.cpp
     src/ui/core/theme_transition.cpp
     src/ui/island/island_click_away.cpp

@@ -18,6 +18,8 @@ namespace gw {
 
 enum class ProbeSurface { Dock, Island };
 
+enum class ProbeStatus { Ok, Timeout, Unavailable };
+
 struct ProbeRequest {
     ProbeSurface surface{ProbeSurface::Dock};
     // 窗口完整屏幕矩形；采样时向外扩出 ring_px，作为环境光读取带。
@@ -27,6 +29,9 @@ struct ProbeRequest {
 
 struct ProbeResult {
     ProbeSurface surface{ProbeSurface::Dock};
+    // 结果分类：超时表示桌面没有新帧（良性，保留上一次样本），
+    // 只有不可用才代表设备/会话级失败，允许触发失效重置。
+    ProbeStatus status{ProbeStatus::Unavailable};
     LuminanceStats stats;
 };
 
@@ -65,6 +70,15 @@ private:
     bool EnsureDuplication(HMONITOR monitor);
     ProbeResult Sample(const ProbeRequest& request);
     void ResetDuplication();
+    // 同一表面的最小采样间隔内的请求必须保留为延迟候选：
+    // 静默丢弃会让事件驱动采样的最新环境永远落不到窗口上。
+    struct DeferredRequest {
+        bool has{false};
+        ProbeRequest request{};
+        uint64_t due_ms{0};
+        // 入队时的暂停代际：跨代际的候选必须作废，矩形可能已经变化
+        uint64_t epoch{0};
+    };
 
     HWND notify_{nullptr};
     UINT message_{0};
@@ -81,6 +95,8 @@ private:
     uint64_t retry_after_ms_{0};
     // 每个表面的最近采样时刻：工作线程独占访问，用于 500ms 最小间隔。
     uint64_t last_sample_ms_[2]{0, 0};
+    // 被最小间隔挡下的最新请求（每表面一个），到期后自动并入队列。
+    DeferredRequest deferred_[2]{};
     DuplicationContext duplication_{};
 };
 

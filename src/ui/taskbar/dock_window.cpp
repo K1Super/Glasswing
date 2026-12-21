@@ -278,8 +278,8 @@ void DockWindow::SetAppearance(ThemeKind kind, Tone system_tone, const SceneSamp
     }
 }
 
-void DockWindow::SetSceneSample(const SceneSample& sample) {
-    SetAppearance(kind_, system_tone_, sample, true);
+void DockWindow::SetSceneSample(const SceneSample& sample, bool animate) {
+    SetAppearance(kind_, system_tone_, sample, animate);
 }
 
 bool DockWindow::ProbePaused() const {

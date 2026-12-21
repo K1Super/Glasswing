@@ -20,6 +20,7 @@
 #include <objbase.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -69,8 +70,14 @@ constexpr int kTrayCommandThemeGlass = 5;
 constexpr int kTrayCommandThemeFrost = 6;
 constexpr int kTrayCommandThemeReflection = 7;
 constexpr int kTrayCommandThemeAdaptive = 8;
-// 环境光样本超过该时限没有更新就按无效处理，回退系统色调与保守遮盖。
-constexpr uint64_t kSceneSampleMaxAgeMs = 15000;
+// 环境光采样：事件统一置脏后合并一次请求，兜底周期按输入活跃度自适应
+constexpr UINT kSceneTimer = 6;
+constexpr UINT kSceneCoalesceMs = 100;
+constexpr uint64_t kSceneActiveFallbackMs = 2000;
+constexpr uint64_t kSceneIdleFallbackMs = 30000;
+constexpr uint32_t kSceneIdleInputMs = 30000;
+constexpr uint64_t kSceneReportIntervalMs = 60000;
+constexpr uint32_t kSceneReportCommitThreshold = 4;
 constexpr uint64_t kIconRetryCooldownMs = 30000;
 
 unsigned RemainingMs(uint64_t deadline) {
@@ -87,6 +94,18 @@ int RingPixels(unsigned dpi) {
 // 自适应与浮影都需要环境光：前者决定材质遮盖，后者决定无背板任务栏的墨色。
 bool UsesSceneSample(ThemeKind kind) {
     return kind == ThemeKind::Adaptive || kind == ThemeKind::Reflection;
+}
+
+// 输入空闲判定：手柄、远程桌面等无法通过 GetLastInputInfo 感知的来源
+// 一律按活跃处理，宁可多采一次也不漏采。
+bool SystemInputIdle(uint64_t now_ms) {
+    LASTINPUTINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetLastInputInfo(&info) == FALSE) {
+        return false;
+    }
+    const uint32_t now32 = static_cast<uint32_t>(now_ms);
+    return static_cast<uint32_t>(now32 - info.dwTime) >= kSceneIdleInputMs;
 }
 
 // 无法解析的存储文件先备份再继续：宁可让用户恢复旧数据，也不能被后续保存静默覆盖
@@ -573,6 +592,8 @@ bool App::CreateHostWindow() {
         Log::Error("宿主窗口创建失败 error=" + std::to_string(GetLastError()));
         return false;
     }
+    // 锁屏/解锁后桌面环境已不可信：注册会话通知，恢复时重新确认环境光
+    WTSRegisterSessionNotification(host_, NOTIFY_FOR_THIS_SESSION);
     return true;
 }
 
@@ -656,8 +677,11 @@ void App::Shutdown() {
         KillTimer(host_, kEntranceDockTimer);
         KillTimer(host_, kIslandExitTimer);
         KillTimer(host_, kDisplayChangeTimer);
+        KillTimer(host_, kSceneTimer);
+        WTSUnRegisterSessionNotification(host_);
         island_exit_armed_ = false;
         display_change_armed_ = false;
+        scene_request_armed_ = false;
     }
     RemoveTrayIcon();
     // 前台事件订阅随窗口注销：回调不再向即将销毁的宿主窗口投递
@@ -898,6 +922,12 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 if (guard_) {
                     guard_->NotifyDisplayConfigurationChanged();
                 }
+                // 分辨率、缩放与显示拓扑都会改写环带几何：冻结样本必须重判
+                ResetSceneBaselines();
+            } else if (wparam == kSceneTimer) {
+                KillTimer(hwnd, kSceneTimer);
+                scene_request_armed_ = false;
+                IssueSceneRequests();
             } else if (wparam == kClipboardRetryTimer) {
                 clipboard_.RetryPending();
             }
@@ -910,19 +940,36 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 (lstrcmpiW(area, L"WorkArea") == 0 || lstrcmpiW(area, L"Display") == 0)) {
                 ScheduleDisplayConfigurationCheck();
             }
-            if (area == nullptr || lstrcmpiW(area, L"ImmersiveColorSet") == 0 ||
-                lstrcmpiW(area, L"HighContrast") == 0 ||
-                lstrcmpiW(area, L"Accessibility") == 0) {
+            if (area == nullptr) {
+                // 通用设置广播不一定涉及颜色：只刷新外观并重采，不作废判定基线
                 ApplyAppearance(true);
                 RequestSceneSample();
+            } else if (lstrcmpiW(area, L"ImmersiveColorSet") == 0 ||
+                       lstrcmpiW(area, L"HighContrast") == 0 ||
+                       lstrcmpiW(area, L"Accessibility") == 0 ||
+                       lstrcmpiW(area, L"Wallpaper") == 0) {
+                ApplyAppearance(true);
+                ResetSceneBaselines();
             }
             return 0;
         }
         case WM_DISPLAYCHANGE:
             environment_.Invalidate();
             clipboard_.RefreshMonitorSizes();
-            RequestSceneSample();
+            ResetSceneBaselines();
             ScheduleDisplayConfigurationCheck();
+            return 0;
+        case WM_POWERBROADCAST:
+            if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+                // 睡眠唤醒后桌面内容已不可信：冻结样本必须重新确认
+                ResetSceneBaselines();
+            }
+            return TRUE;
+        case WM_WTSSESSION_CHANGE:
+            // 锁屏与解锁都会让程序侧的时间线出现空洞：恢复后重新采样
+            if (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_UNLOCK) {
+                ResetSceneBaselines();
+            }
             return 0;
         case msg::kImmersiveChanged:
             if (guard_) {
@@ -1234,15 +1281,62 @@ void App::OnPollTimer() {
             dock_->OnForegroundChanged();
         }
     }
-    // 环境光采样走事件驱动 + 两秒兜底：静态桌面不产生持续捕获开销。
-    ExpireSceneSamples();
+    // 环境光采样：事件驱动为主，兜底周期按输入活跃度自适应。
+    // 稳态器保证“采样频繁”不等于“提交频繁”，因此兜底可以保持较高频率。
+    const uint64_t now = GetTickCount64();
     if (UsesSceneSample(appearance_)) {
-        if (++scene_poll_ticks_ >= 2) {
-            scene_poll_ticks_ = 0;
+        const uint64_t interval =
+            SystemInputIdle(now) ? kSceneIdleFallbackMs : kSceneActiveFallbackMs;
+        if (last_scene_request_ms_ == 0 || now - last_scene_request_ms_ >= interval) {
             RequestSceneSample();
         }
     } else {
-        scene_poll_ticks_ = 0;
+        last_scene_request_ms_ = 0;
+    }
+    // 提交频率自检：静止桌面应当接近零提交，异常频繁说明判定失效而非环境在变
+    if (now - last_scene_report_ms_ >= kSceneReportIntervalMs) {
+        last_scene_report_ms_ = now;
+        if (scene_commit_count_ >= kSceneReportCommitThreshold) {
+            Log::Warn("环境光提交异常频繁 commits=" + std::to_string(scene_commit_count_) +
+                      " noops=" + std::to_string(scene_noop_count_) +
+                      " timeouts=" + std::to_string(scene_timeout_count_) +
+                      " unavailable=" + std::to_string(scene_unavailable_count_));
+        }
+        scene_commit_count_ = 0;
+        scene_noop_count_ = 0;
+        scene_timeout_count_ = 0;
+        scene_unavailable_count_ = 0;
+    }
+}
+
+void App::ConfigureSceneGovernors() {
+    dock_scene_governor_.Configure(appearance_, SurfaceRole::Dock, system_tone_);
+    island_scene_governor_.Configure(appearance_, SurfaceRole::IslandCapsule, system_tone_);
+}
+
+void App::ResetSceneBaselines() {
+    dock_scene_governor_.Reset();
+    island_scene_governor_.Reset();
+    scene_availability_.Reset();
+    RequestSceneSample();
+}
+
+void App::EnterSceneFallback() {
+    // 采集长期不可用：按系统色调与保守遮盖渲染，直到重新采到有效样本。
+    // 保留"日常不回退"的语义，只有持续失败超过阈值才走到这里。
+    dock_scene_ = SceneSample{};
+    island_scene_ = SceneSample{};
+    dock_scene_governor_.Reset();
+    island_scene_governor_.Reset();
+    if (scene_apply_deferred_) {
+        // 拖出模态内只更新冻结样本，收口后统一下发
+        return;
+    }
+    if (dock_ != nullptr) {
+        dock_->SetSceneSample(SceneSample{}, true);
+    }
+    if (island_ != nullptr) {
+        island_->SetSceneSample(SceneSample{}, SceneSample{}, true);
     }
 }
 
@@ -1251,24 +1345,24 @@ void App::ApplyAppearance(bool force, bool animate) {
     if (!force && appearance_applied_ && next == system_tone_) {
         return;
     }
+    const bool tone_changed = appearance_applied_ && next != system_tone_;
     system_tone_ = next;
     appearance_applied_ = true;
+    ConfigureSceneGovernors();
+    if (tone_changed) {
+        // 系统色调改变会让所有墨色重新求解：冻结样本必须作废重判
+        dock_scene_governor_.Reset();
+        island_scene_governor_.Reset();
+    }
     UpdateProbeState();
-    // 只把仍在时限内的样本交给窗口；过期样本按无效处理，回退系统色调与保守遮盖。
-    const uint64_t now = GetTickCount64();
-    const SceneSample dock_sample =
-        SceneSampleFresh(dock_scene_, now, kSceneSampleMaxAgeMs) ? dock_scene_
-                                                                 : SceneSample{};
+    // 交给窗口的永远只有已提交样本：raw 样本不得从任何旁路进入令牌解析。
     const bool island_clear = !guard_ || guard_->availability() == IslandAvailability::Clear;
-    const SceneSample island_sample =
-        island_clear && SceneSampleFresh(island_scene_, now, kSceneSampleMaxAgeMs)
-            ? island_scene_
-            : SceneSample{};
+    const SceneSample island_sample = island_clear ? island_scene_ : SceneSample{};
     if (dock_) {
-        dock_->SetAppearance(appearance_, system_tone_, dock_sample, animate);
+        dock_->SetAppearance(appearance_, system_tone_, dock_scene_, animate);
     }
     if (island_) {
-        island_->SetAppearance(appearance_, system_tone_, island_sample, island_sample,
+        island_->SetAppearance(appearance_, system_tone_, island_scene_, island_sample,
                                animate);
     }
     RequestSceneSample();
@@ -1281,6 +1375,10 @@ void App::SetAppearance(ThemeKind kind) {
     appearance_ = kind;
     preferences_.appearance = ThemePreferenceValue(kind);
     QueuePreferencesSave();
+    dock_scene_governor_.Reset();
+    island_scene_governor_.Reset();
+    scene_availability_.Reset();
+    ConfigureSceneGovernors();
     SyncImmersiveGuardEnabled();
     ApplyAppearance(true, true);
     SyncBackdropProbe();
@@ -1329,6 +1427,23 @@ void App::UpdateProbeState() {
 }
 
 void App::RequestSceneSample() {
+    if (!probe_ || !probe_started_ || !UsesSceneSample(appearance_) || backdrop_paused_ ||
+        host_ == nullptr) {
+        return;
+    }
+    if (scene_request_armed_) {
+        return;
+    }
+    // 事件只置脏：同一批窗口/主题/显示事件合并成一次采样，避免事件风暴打爆采集线程。
+    if (SetTimer(host_, kSceneTimer, kSceneCoalesceMs, nullptr) != 0) {
+        scene_request_armed_ = true;
+    } else {
+        // 定时器不可用时退化为立即采样：宁可多采一次也不能丢掉这次环境变化
+        IssueSceneRequests();
+    }
+}
+
+void App::IssueSceneRequests() {
     if (!probe_ || !probe_started_ || !UsesSceneSample(appearance_) || backdrop_paused_) {
         return;
     }
@@ -1351,6 +1466,8 @@ void App::RequestSceneSample() {
         }
     }
     if (!requests.empty()) {
+        // 只有真正投递了请求才推进兜底基准：空请求不会重置兜底周期
+        last_scene_request_ms_ = GetTickCount64();
         probe_->Request(std::move(requests));
     }
 }
@@ -1364,49 +1481,98 @@ void App::ApplySceneSamples() {
         probe_->TakeResults();
         return;
     }
+    if (island_ != nullptr && island_->DragOutActive()) {
+        // OLE 模态循环内禁止重入绘制：提交只更新冻结样本，收口后统一下发
+        scene_apply_deferred_ = true;
+    }
     const bool island_clear = !guard_ || guard_->availability() == IslandAvailability::Clear;
+    const uint64_t now = GetTickCount64();
     const std::vector<ProbeResult> results = probe_->TakeResults();
     for (const ProbeResult& result : results) {
-        if (!result.stats.valid) {
+        if (result.status == ProbeStatus::Timeout) {
+            // 静态桌面没有新帧：良性状态，冻结样本继续有效，不得计入失败
+            ++scene_timeout_count_;
             continue;
         }
+        const bool sampled = result.status == ProbeStatus::Ok && result.stats.valid;
+        if (!sampled) {
+            ++scene_unavailable_count_;
+            if (scene_availability_.Update(false, now)) {
+                // 连续失败且持续超过阈值：回退保守材质，避免旧环境令牌永久冻结
+                EnterSceneFallback();
+            }
+            if (++scene_unavailable_streak_ >= 2) {
+                // 连续不可用说明环境已不可信：作废判定基线，但保留当前令牌冻结显示
+                scene_unavailable_streak_ = 0;
+                dock_scene_governor_.Reset();
+                island_scene_governor_.Reset();
+            }
+            continue;
+        }
+        scene_unavailable_streak_ = 0;
+        scene_availability_.Update(true, now);
         SceneSample sample;
         sample.p10 = result.stats.p10;
         sample.p50 = result.stats.p50;
         sample.p90 = result.stats.p90;
         sample.spread = result.stats.spread;
         sample.valid = true;
-        sample.stamp_ms = GetTickCount64();
-        if (result.surface == ProbeSurface::Dock) {
-            dock_scene_ = sample;
-            if (dock_) {
-                dock_->SetSceneSample(dock_scene_);
+        sample.stamp_ms = now;
+        if (result.surface == ProbeSurface::Island && !island_clear) {
+            continue;
+        }
+        SceneGovernor& governor = result.surface == ProbeSurface::Dock
+                                      ? dock_scene_governor_
+                                      : island_scene_governor_;
+        SceneGovernor::Decision decision;
+        if (!governor.Offer(sample, now, &decision)) {
+            // 死区内或节流中：采样很频繁但可见结果没变，这是零刷新的正常路径
+            ++scene_noop_count_;
+            if (governor.pending()) {
+                // 判定器在等确认样本：主动补采，否则空闲态要等到下一个兜底周期
+                RequestSceneSample();
             }
-        } else if (island_clear) {
-            island_scene_ = sample;
+            continue;
+        }
+        ++scene_commit_count_;
+        if (governor.pending()) {
+            RequestSceneSample();
+        }
+        if (scene_apply_deferred_) {
+            if (result.surface == ProbeSurface::Dock) {
+                dock_scene_ = decision.sample;
+            } else {
+                island_scene_ = decision.sample;
+            }
+            continue;
+        }
+        if (result.surface == ProbeSurface::Dock) {
+            dock_scene_ = decision.sample;
+            if (dock_) {
+                dock_->SetSceneSample(dock_scene_, decision.animate);
+            }
+        } else {
+            island_scene_ = decision.sample;
             if (island_) {
-                island_->SetSceneSample(island_scene_, island_scene_);
+                island_->SetSceneSample(island_scene_, island_scene_, decision.animate);
             }
         }
     }
 }
 
-void App::ExpireSceneSamples() {
-    const uint64_t now = GetTickCount64();
-    if (dock_scene_.valid &&
-        !SceneSampleFresh(dock_scene_, now, kSceneSampleMaxAgeMs)) {
-        dock_scene_ = SceneSample{};
-        if (dock_) {
-            dock_->SetSceneSample(dock_scene_);
-        }
+void App::SettleDeferredSceneApply() {
+    if (!scene_apply_deferred_) {
+        return;
     }
-    const bool island_clear = !guard_ || guard_->availability() == IslandAvailability::Clear;
-    if (island_clear && island_scene_.valid &&
-        !SceneSampleFresh(island_scene_, now, kSceneSampleMaxAgeMs)) {
-        island_scene_ = SceneSample{};
-        if (island_) {
-            island_->SetSceneSample(island_scene_, island_scene_);
-        }
+    scene_apply_deferred_ = false;
+    // 模态结束后的首次下发直接落值：拖出期间环境可能已经变过多次，重播过渡只会显得抖动。
+    // 采集已进入保守回退时没有已提交样本，仍必须把空样本下发，否则窗口一直停在旧环境材质上。
+    const bool fallback = scene_availability_.fallback();
+    if (dock_ != nullptr && (dock_scene_governor_.has_committed() || fallback)) {
+        dock_->SetSceneSample(dock_scene_, false);
+    }
+    if (island_ != nullptr && (island_scene_governor_.has_committed() || fallback)) {
+        island_->SetSceneSample(island_scene_, island_scene_, false);
     }
 }
 
@@ -1704,8 +1870,10 @@ void App::ShowIslandFromTray() {
 
 void App::ClearIslandSceneForSuppression() {
     island_scene_ = SceneSample{};
+    // 抑制期整段没有采样：恢复后必须重新确认，不能把抑制前的旧结论直接当成当前环境
+    island_scene_governor_.Reset();
     if (island_ != nullptr) {
-        island_->SetSceneSample(SceneSample{}, SceneSample{});
+        island_->SetSceneSample(SceneSample{}, SceneSample{}, false);
     }
 }
 
@@ -1734,6 +1902,8 @@ void App::SyncBackdropProbe() {
             if (probe_) {
                 probe_->SetPaused(false);
             }
+            // 暂停期间不积累样本：恢复后必须主动补采一次，否则材质会一直停在冻结值
+            RequestSceneSample();
         }
         UpdateProbeState();
         return;
@@ -1750,6 +1920,7 @@ void App::SyncBackdropProbe() {
         if (probe_) {
             probe_->SetPaused(false);
         }
+        RequestSceneSample();
     }
     UpdateProbeState();
 }
@@ -1770,6 +1941,8 @@ void App::ApplyIslandAvailability(IslandAvailability from, IslandAvailability to
         case IslandAvailability::Clear: {
             SyncBackdropProbe();
             UpdateProbeState();
+            // 抑制期间没有任何采样：恢复后必须重新确认环境，而不是沿用抑制前的结论
+            island_scene_governor_.Reset();
             RequestSceneSample();
             if (startup_phase_) {
                 // 启动展示与待打开请求由 PlayStartupEntrance 统一结算。
@@ -1838,6 +2011,7 @@ void App::BeginExit() {
 }
 
 void App::OnIslandDragOutFinished() {
+    SettleDeferredSceneApply();
     if (!sync_guard_after_drag_out_) {
         return;
     }

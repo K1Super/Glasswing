@@ -60,6 +60,12 @@ struct DisplayTestSummary {
 };
 DisplayTestSummary RunDisplayTests();
 
+struct SceneTestSummary {
+    int checks{0};
+    int failures{0};
+};
+SceneTestSummary RunSceneTests();
+
 namespace {
 
 int g_failures = 0;
@@ -1319,19 +1325,6 @@ void TestMatteFallback() {
               "哑光回退必须略增颗粒");
 }
 
-void TestSceneSampleFresh() {
-    gw::SceneSample sample;
-    sample.valid = true;
-    sample.stamp_ms = 1000;
-    Check(gw::SceneSampleFresh(sample, 5000, 15000), "时限内的样本必须有效");
-    Check(!gw::SceneSampleFresh(sample, 20000, 15000), "超过时限的样本必须失效");
-    sample.valid = false;
-    Check(!gw::SceneSampleFresh(sample, 5000, 15000), "无效样本不得通过新鲜度检查");
-    sample.valid = true;
-    sample.stamp_ms = 0;
-    Check(!gw::SceneSampleFresh(sample, 5000, 15000), "缺少时间戳的样本必须失效");
-}
-
 void TestReflectionTheme() {
     const gw::ThemeTokens dock = gw::ResolveTheme(
         gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::Dock,
@@ -2026,7 +2019,6 @@ int main() {
     TestPreferencesAppearance(root);
     TestBackdropStats();
     TestMatteFallback();
-    TestSceneSampleFresh();
     const DisplayTestSummary display_summary = RunDisplayTests();
     g_checks += display_summary.checks;
     g_failures += display_summary.failures;
@@ -2036,6 +2028,9 @@ int main() {
     const ImmersiveTestSummary immersive_summary = RunImmersiveTests();
     g_checks += immersive_summary.checks;
     g_failures += immersive_summary.failures;
+    const SceneTestSummary scene_summary = RunSceneTests();
+    g_checks += scene_summary.checks;
+    g_failures += scene_summary.failures;
     std::error_code error;
     std::filesystem::remove_all(root, error);
     if (SUCCEEDED(ole)) {

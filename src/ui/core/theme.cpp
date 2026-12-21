@@ -336,13 +336,6 @@ ThemeTokens ResolveTheme(ThemeKind kind,
     return AdaptiveTokens(tone, role, sample);
 }
 
-bool SceneSampleFresh(const SceneSample& sample,
-                      std::uint64_t now_ms,
-                      std::uint64_t max_age_ms) {
-    return sample.valid && sample.stamp_ms != 0 && now_ms >= sample.stamp_ms &&
-           now_ms - sample.stamp_ms <= max_age_ms;
-}
-
 Tone DetectSystemTone() {
     DWORD light = 0;
     DWORD size = sizeof(light);
@@ -459,6 +452,20 @@ IslandPalette MakeIslandPaletteView(const ThemeTokens& tokens) {
     island.grain_color = tokens.surface.grain_color;
     island.grain_alpha = tokens.surface.grain_alpha;
     return island;
+}
+
+ThemeSignature ResolveThemeSignature(ThemeKind kind,
+                                     Tone system_tone,
+                                     SurfaceRole role,
+                                     const SceneSample& sample,
+                                     Tone preferred_tone) {
+    const ThemeTokens tokens = ResolveTheme(kind, system_tone, role, sample, preferred_tone);
+    ThemeSignature signature;
+    signature.tone = tokens.tone;
+    signature.background = tokens.surface.luminance;
+    // 浮影任务栏把玻璃置为全透明：透明度不产生任何可见变化，不能参与判定
+    signature.glass_alpha = tokens.surface.glass.a;
+    return signature;
 }
 
 const wchar_t* ThemeDisplayName(ThemeKind kind) {    switch (kind) {

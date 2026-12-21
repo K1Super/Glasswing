@@ -20,13 +20,9 @@ struct SceneSample {
     float p90{1.0f};
     float spread{0.0f};
     bool valid{false};
-    // 取得该样本的毫秒时钟；超过时限后必须按无效样本回退系统色调。
+    // 取得该样本的毫秒时钟：仅用于诊断与日志，不再驱动任何过期回退
     std::uint64_t stamp_ms{0};
 };
-
-bool SceneSampleFresh(const SceneSample& sample,
-                      std::uint64_t now_ms,
-                      std::uint64_t max_age_ms);
 
 struct SurfaceTokens {
     D2D1_COLOR_F glass;
@@ -126,6 +122,21 @@ ThemeTokens ResolveTheme(ThemeKind kind,
                          SurfaceRole role,
                          const SceneSample& sample,
                          Tone preferred_tone);
+
+// 令牌签名：决定可见结果的最小完备量——色调、表面有效亮度、实绘玻璃透明度。
+// 所有墨角色都由有效亮度推导，因此只看签名即可判定“是否真的看得到变化”。
+struct ThemeSignature {
+    Tone tone{Tone::Dark};
+    float background{0.5f};
+    // 实际绘制到屏幕的玻璃透明度；透明表面为 0，不参与稳态判定
+    float glass_alpha{0.0f};
+};
+
+ThemeSignature ResolveThemeSignature(ThemeKind kind,
+                                     Tone system_tone,
+                                     SurfaceRole role,
+                                     const SceneSample& sample,
+                                     Tone preferred_tone);
 Tone DetectSystemTone();
 // 系统透明效果关闭时背板模糊不可用，磨砂需要切换到哑光材质。
 bool SystemTransparencyEnabled();

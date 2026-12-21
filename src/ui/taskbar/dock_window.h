@@ -49,7 +49,7 @@ public:
     // 外观由应用层统一解析为令牌后下发；浮层令牌继承任务栏已解析的色调。
     void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& sample,
                        bool animate);
-    void SetSceneSample(const SceneSample& sample);
+    void SetSceneSample(const SceneSample& sample, bool animate);
     bool ProbePaused() const;
     void AttachMenu(MenuWindow* menu) { menu_ = menu; }
     void AttachTooltip(TooltipWindow* tooltip) { tooltip_ = tooltip; }

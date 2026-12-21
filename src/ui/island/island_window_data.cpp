@@ -211,10 +211,10 @@ void IslandWindow::SetAppearance(ThemeKind kind, Tone system_tone,
 }
 
 void IslandWindow::SetSceneSample(const SceneSample& capsule_scene,
-                                  const SceneSample& panel_scene) {
+                                  const SceneSample& panel_scene, bool animate) {
     capsule_scene_ = capsule_scene;
     panel_scene_ = panel_scene;
-    ApplyRoleTokens(true);
+    ApplyRoleTokens(animate);
 }
 
 void IslandWindow::ApplyRoleTokens(bool animate) {

@@ -15,6 +15,7 @@
 #include "platform/async_job.h"
 #include "platform/backdrop_probe.h"
 #include "ui/core/graphics.h"
+#include "ui/core/scene_governor.h"
 #include "ui/core/theme.h"
 #include "ui/taskbar/dock_window.h"
 
@@ -99,8 +100,12 @@ private:
     void ScheduleDisplayConfigurationCheck();
     void UpdateProbeState();
     void RequestSceneSample();
+    void IssueSceneRequests();
     void ApplySceneSamples();
-    void ExpireSceneSamples();
+    void ResetSceneBaselines();
+    void EnterSceneFallback();
+    void ConfigureSceneGovernors();
+    void SettleDeferredSceneApply();
     void RebuildDock();
     // 开机与启动入场：灵动岛先、任务栏后；系统刚启动时等待合成器就绪
     void PlayStartupEntrance();
@@ -154,6 +159,19 @@ private:
     bool backdrop_paused_{false};
     bool display_change_armed_{false};
     bool sync_guard_after_drag_out_{false};
+    // 环境光稳态：raw 样本只进入判定器，窗口只消费已提交样本
+    SceneGovernor dock_scene_governor_;
+    SceneGovernor island_scene_governor_;
+    SceneAvailabilityWatch scene_availability_;
+    bool scene_request_armed_{false};
+    uint64_t last_scene_request_ms_{0};
+    int scene_unavailable_streak_{0};
+    bool scene_apply_deferred_{false};
+    uint64_t last_scene_report_ms_{0};
+    uint32_t scene_commit_count_{0};
+    uint32_t scene_noop_count_{0};
+    uint32_t scene_timeout_count_{0};
+    uint32_t scene_unavailable_count_{0};
     std::unique_ptr<IslandImmersiveGuard> guard_;
 
     std::wstring root_;
@@ -163,7 +181,6 @@ private:
     SceneSample dock_scene_{};
     SceneSample island_scene_{};
     bool appearance_applied_{false};
-    int scene_poll_ticks_{0};
     std::unique_ptr<BackdropProbe> probe_;
     bool probe_started_{false};
     Preferences preferences_;

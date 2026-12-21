@@ -79,7 +79,8 @@ public:
     // 应用层下发主题与环境光样本；胶囊与面板分别解析，形变时由基类过渡令牌。
     void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& capsule_scene,
                        const SceneSample& panel_scene, bool animate);
-    void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene);
+    void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene,
+                        bool animate);
 
     void OnMediaChanged();
     void OnClipboardChanged();
