@@ -19,6 +19,8 @@ struct ScreenRect {
 struct WindowSurfaceFacts {
     bool valid{false};
     bool shell_window{false};
+    // 任务切换器/任务视图等瞬时外壳：它只改变视图，不代表全屏会话结束
+    bool task_switcher{false};
     bool own_process{false};
     bool visible{false};
     bool minimized{false};
@@ -61,12 +63,17 @@ struct ImmersiveVerdict {
     bool foreground_fullscreen{false};
     // 系统处于锁屏/屏保/非活动会话：不可判定，状态机保持原态
     bool session_unavailable{false};
+    // 前台是任务切换器/任务视图：切换视图期间同样不可判定，状态机保持原态
+    bool transient_shell_session{false};
     // 实时分流依据：几何或 D3D 实际占用主显示器（不含演示模式）
     bool session_occluding{false};
 };
 
 // 专用外壳类精确匹配；不排除 UWP 根窗口与宿主框架窗口。
 bool IsImmersiveShellChromeClass(std::wstring_view class_name);
+
+// 任务切换器与任务视图等瞬时会话外壳精确匹配；桌面与任务栏不属于此列。
+bool IsTaskSwitcherChromeClass(std::wstring_view class_name);
 
 // 可见外框相对目标显示器的覆盖率判定；无效矩形返回 false。
 bool CoversAtLeast(const ScreenRect& frame, const ScreenRect& monitor, double fraction);

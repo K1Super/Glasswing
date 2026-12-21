@@ -378,6 +378,95 @@ void TestShellChromeClass() {
     Check(!IsImmersiveShellChromeClass(L"progman"), "外壳类名为精确匹配");
 }
 
+void TestTaskSwitcherChromeClass() {
+    using namespace gw;
+    for (const wchar_t* name : {L"MultitaskingViewFrame", L"XamlExplorerHostIslandWindow",
+                                L"TaskListThumbnailWnd", L"TaskListOverlayWnd",
+                                L"ForegroundStaging"}) {
+        Check(IsTaskSwitcherChromeClass(name), "切换器外壳类匹配命中");
+    }
+    // 桌面与任务栏是真实会话结束的去处，不能被当成切换器而保持抑制
+    for (const wchar_t* name : {L"Progman", L"WorkerW", L"Shell_TrayWnd",
+                                L"Shell_SecondaryTrayWnd", L"#32768",
+                                L"Shell_InputSwitchTopLevelWindow"}) {
+        Check(!IsTaskSwitcherChromeClass(name), "桌面与任务栏不归为切换器");
+    }
+    Check(!IsTaskSwitcherChromeClass(L"XamlExplorerHostIslandWindow2"),
+          "切换器类名为精确匹配");
+    Check(!IsTaskSwitcherChromeClass(L"xamlexplorerhostislandwindow"),
+          "切换器类名区分大小写");
+    Check(!IsTaskSwitcherChromeClass(L""), "空类名不归为切换器");
+}
+
+void TestSwitcherSessionHold() {
+    using namespace gw;
+    // 前台切换器接管时不产生正向或负向判定
+    ImmersiveEvidence switcher = WithFullscreenForeground(kQunsAccepts);
+    switcher.foreground.primary.shell_window = true;
+    switcher.foreground.primary.task_switcher = true;
+    const ImmersiveVerdict verdict = EvaluateImmersive(switcher);
+    Check(verdict.transient_shell_session, "切换器前台标记瞬时外壳会话");
+    Check(!verdict.raw_suppressed, "切换器前台不产生正向判定");
+    Check(!verdict.session_occluding, "切换器前台不产生实时占用");
+
+    // owner 链上的切换器同样识别
+    ImmersiveEvidence owner_switcher = BaseEvidence(kQunsAccepts);
+    owner_switcher.foreground.known = true;
+    owner_switcher.foreground.primary = FullScreenSurface();
+    owner_switcher.foreground.primary.frame = Rect(0, 0, 400, 300);
+    owner_switcher.foreground.owner_count = 1;
+    owner_switcher.foreground.owners[0] = FullScreenSurface();
+    owner_switcher.foreground.owners[0].task_switcher = true;
+    Check(EvaluateImmersive(owner_switcher).transient_shell_session,
+          "owner 链切换器识别为瞬时外壳会话");
+
+    // 第 4 层 owner 仍在遍历范围内
+    ImmersiveEvidence deep_owner = BaseEvidence(kQunsAccepts);
+    deep_owner.foreground.known = true;
+    deep_owner.foreground.primary = FullScreenSurface();
+    deep_owner.foreground.primary.frame = Rect(0, 0, 400, 300);
+    deep_owner.foreground.owner_count = 4;
+    deep_owner.foreground.owners[3] = FullScreenSurface();
+    deep_owner.foreground.owners[3].task_switcher = true;
+    Check(EvaluateImmersive(deep_owner).transient_shell_session,
+          "第 4 层 owner 切换器识别为瞬时外壳会话");
+
+    // 抑制中遇到切换器：保持抑制且不进入退出倒计时
+    ImmersiveStateMachine machine;
+    ImmersiveVerdict positive;
+    positive.raw_suppressed = true;
+    positive.reasons = Bit(ImmersiveReason::GeometricFullscreen);
+    positive.session_occluding = true;
+    ImmersiveVerdict negative;
+    ImmersiveVerdict transient;
+    transient.transient_shell_session = true;
+    uint64_t wake = 0;
+    machine.Update(positive, 0, 600, &wake);
+    machine.Update(negative, 1000, 600, &wake);
+    Check(wake == 1600, "负向建立退出保持");
+    Check(machine.Update(transient, 1200, 600, &wake) && wake == 0,
+          "切换器会话保持抑制且不报告退出唤醒");
+    Check(machine.reasons() == positive.reasons, "切换器会话不改写原因位");
+    Check(machine.Update(negative, 1500, 600, &wake) && wake == 2100,
+          "切换器会话清除旧计时并重新起算完整保持期");
+
+    // 未抑制时切换器不引入抑制
+    machine.Reset();
+    Check(!machine.Update(transient, 3000, 600, &wake) && !machine.suppressed(),
+          "未抑制时切换器不引入抑制");
+
+    // 与锁屏不可判定叠加时仍保持原态
+    machine.Update(positive, 4000, 600, &wake);
+    machine.Update(negative, 5000, 600, &wake);
+    ImmersiveVerdict both_unavailable;
+    both_unavailable.session_unavailable = true;
+    both_unavailable.transient_shell_session = true;
+    Check(machine.Update(both_unavailable, 5100, 600, &wake) && wake == 0,
+          "不可判定与切换器叠加仍保持抑制");
+    Check(machine.Update(negative, 5200, 600, &wake) && wake == 5800,
+          "叠加不可判定后重新起算完整保持期");
+}
+
 void TestOwnerChain() {
     using namespace gw;
     ImmersiveEvidence evidence = BaseEvidence(kQunsAccepts);
@@ -722,6 +811,8 @@ ImmersiveTestSummary RunImmersiveTests() {
     TestSecondaryAndD3d();
     TestGeometry();
     TestShellChromeClass();
+    TestTaskSwitcherChromeClass();
+    TestSwitcherSessionHold();
     TestOwnerChain();
     TestReasonsAndOcclusion();
     TestStateMachine();

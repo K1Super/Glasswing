@@ -93,6 +93,24 @@ bool IsImmersiveShellChromeClass(std::wstring_view class_name) {
     return false;
 }
 
+bool IsTaskSwitcherChromeClass(std::wstring_view class_name) {
+    // Alt+Tab 与任务视图在会话期接管前台：它们与桌面、任务栏不同，
+    // 只是全屏会话之上的一次视图切换，不能作为“已退出全屏”的证据。
+    static constexpr std::wstring_view kClasses[] = {
+        L"MultitaskingViewFrame",
+        L"XamlExplorerHostIslandWindow",
+        L"TaskListThumbnailWnd",
+        L"TaskListOverlayWnd",
+        L"ForegroundStaging",
+    };
+    for (const std::wstring_view known : kClasses) {
+        if (class_name == known) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool CoversAtLeast(const ScreenRect& frame, const ScreenRect& monitor, double fraction) {
     if (fraction < 0.0 || fraction > 1.0) {
         return false;
@@ -108,6 +126,20 @@ ImmersiveVerdict EvaluateImmersive(const ImmersiveEvidence& evidence) {
     verdict.session_unavailable = session_unavailable;
     if (session_unavailable) {
         // 锁屏/屏保/会话切换期间事实不可信，不产生正向或负向判定。
+        return verdict;
+    }
+
+    bool task_switcher = false;
+    if (evidence.foreground.known) {
+        task_switcher = evidence.foreground.primary.task_switcher;
+        const int count = std::clamp(evidence.foreground.owner_count, 0, 4);
+        for (int i = 0; i < count && !task_switcher; ++i) {
+            task_switcher = evidence.foreground.owners[static_cast<size_t>(i)].task_switcher;
+        }
+    }
+    verdict.transient_shell_session = task_switcher;
+    if (task_switcher) {
+        // 切换器只改变视图，全屏会话本身没有结束：交给状态机保持原态。
         return verdict;
     }
 
@@ -169,7 +201,7 @@ bool ImmersiveStateMachine::Update(const ImmersiveVerdict& verdict,
     if (next_wake_ms != nullptr) {
         *next_wake_ms = 0;
     }
-    if (verdict.session_unavailable) {
+    if (verdict.session_unavailable || verdict.transient_shell_session) {
         // 不可判定期间不改变抑制态与原因位，但清除退出保持，等待下一次有效证据重新起算。
         exit_pending_ = false;
         exit_since_ms_ = 0;

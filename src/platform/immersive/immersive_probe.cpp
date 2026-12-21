@@ -178,6 +178,7 @@ WindowSurfaceFacts ReadSurfaceFacts(HWND window) {
         const std::wstring class_text(class_name, static_cast<size_t>(length));
         facts.shell_window = IsImmersiveShellChromeClass(class_text) ||
                              IsScreenshotToolWindow(window, process_id, class_text);
+        facts.task_switcher = IsTaskSwitcherChromeClass(class_text);
     }
 
     const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
@@ -663,7 +664,7 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
                         state->generation == generation &&
                         state->hold_epoch == hold_epoch) {
                         ImmersiveVerdict effective = verdict;
-                        if (!verdict.session_unavailable) {
+                        if (!verdict.session_unavailable && !verdict.transient_shell_session) {
                             state->last_occlusion = verdict.session_occluding;
                             state->have_occlusion = true;
                         } else {
