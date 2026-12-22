@@ -67,6 +67,12 @@ public:
     bool PushAxisClip(const RectF& rect);
     void PopAxisClip();
 
+    // 边缘淡出：以线性渐变不透明度遮罩推入图层，滚动字幕两端不再被硬切。
+    // 图层 bounds 同时作为裁剪边界，调用方无需再叠轴对齐裁剪；
+    // 创建失败返回 false，调用方必须回退到轴对齐裁剪。
+    bool PushEdgeFade(const RectF& bounds, float fade_left, float fade_right);
+    void PopEdgeFade();
+
     // 品牌徽记按矢量绘制：翅脉镂空属于大尺寸细节，浮层内一律使用紧凑形态。
     void DrawBrandMark(float x, float y, float size, float opacity = 1.0f);
 
@@ -164,6 +170,14 @@ private:
     float opacity_height_{0.0f};
     bool opacity_active_{false};
     int axis_clip_depth_{0};
+    // 边缘淡出层与渐变：停靠点按带宽归一化，同带宽直接复用
+    Microsoft::WRL::ComPtr<ID2D1Layer> edge_fade_layer_;
+    float edge_fade_width_{0.0f};
+    float edge_fade_height_{0.0f};
+    bool edge_fade_active_{false};
+    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> edge_fade_stops_;
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> edge_fade_brush_;
+    std::array<float, 4> edge_fade_key_{};
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> brand_geometry_;
     bool brand_attempted_{false};
     Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> brand_stops_;

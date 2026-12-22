@@ -297,6 +297,119 @@ RectF HoverPlayButton(const IslandMetrics& metrics) {
     return {right - size, top, right, top + size};
 }
 
+PeekMediaLayout ComputePeekMediaLayout(float t,
+                                       float layout_width,
+                                       float content_height,
+                                       float artwork_span) {
+    // 媒体条左半段的固定刻度：徽记起点、徽记与封面间距、封面尺寸与圆角、
+    // 封面与标题间距；常驻端与速览端取同一组端点，形变即插值。
+    constexpr float kBrandPadX = 14.0f;
+    constexpr float kBrandSizeFrom = 18.0f;
+    constexpr float kBrandSizeTo = 20.0f;
+    constexpr float kArtGapFrom = 4.0f;
+    constexpr float kArtGapTo = 14.0f;
+    constexpr float kArtSizeFrom = 18.0f;
+    constexpr float kArtSizeTo = 34.0f;
+    constexpr float kArtRadiusFrom = 5.0f;
+    constexpr float kArtRadiusTo = 9.0f;
+    constexpr float kTextGap = 10.0f;
+    // 无封面时标题直接贴到徽记右侧，间距略大于封面间距，避免与徽记粘连
+    constexpr float kTextGapNoArt = 12.0f;
+    constexpr float kTitleRightGap = 28.0f;
+    constexpr float kPlayButtonRightGap = 58.0f;
+    constexpr float kProgressInset = 16.0f;
+    constexpr float kProgressAboveBottom = 4.5f;
+    constexpr float kMinTitleSpan = 8.0f;
+
+    PeekMediaLayout layout;
+    const float unit = std::clamp(t, 0.0f, 1.0f);
+    const float span = std::clamp(artwork_span, 0.0f, 1.0f);
+    const float width = std::max(0.0f, layout_width);
+    const float height = std::max(0.0f, content_height);
+    const float pad = metric::kWindowPad;
+    const float center_y = pad + height * 0.5f;
+
+    const float brand_size =
+        kBrandSizeFrom + (kBrandSizeTo - kBrandSizeFrom) * unit;
+    const float brand_right = pad + kBrandPadX + brand_size;
+
+    const float art_size = kArtSizeFrom + (kArtSizeTo - kArtSizeFrom) * unit;
+    const float art_gap = kArtGapFrom + (kArtGapTo - kArtGapFrom) * unit;
+    const float art_left = brand_right + art_gap;
+    layout.artwork = {art_left, center_y - art_size * 0.5f, art_left + art_size,
+                      center_y + art_size * 0.5f};
+    layout.artwork_radius =
+        kArtRadiusFrom + (kArtRadiusTo - kArtRadiusFrom) * unit;
+
+    // 封面槽出现时标题右移让位；槽位回收时线性回到徽记右侧
+    const float text_left_with_art = layout.artwork.right + kTextGap;
+    const float text_left_no_art = brand_right + kTextGapNoArt;
+    const float text_left =
+        text_left_no_art + (text_left_with_art - text_left_no_art) * span;
+    const float text_right =
+        std::min(pad + metric::kIslandPeekW - kPlayButtonRightGap,
+                 pad + width - kTitleRightGap);
+    const float title_span = std::max(kMinTitleSpan, text_right - text_left);
+    const float title_top = center_y - (9.0f + (18.0f - 9.0f) * unit);
+    const float title_bottom = center_y + (9.0f + (0.0f - 9.0f) * unit);
+    layout.title = {text_left, title_top, text_left + title_span, title_bottom};
+    layout.subtitle = {text_left, center_y, text_left + title_span, center_y + 14.0f};
+
+    const float indicator_center = pad + width - 14.0f;
+    layout.indicator = {indicator_center - 8.0f, center_y - 8.0f,
+                        indicator_center + 8.0f, center_y + 8.0f};
+    layout.play_button = HoverPlayButton(MetricsFor(IslandState::Peek));
+
+    const float bar_left = pad + kProgressInset;
+    const float bar_right =
+        std::min(pad + metric::kIslandPeekW - kProgressInset, pad + width - kProgressInset);
+    const float bar_y = pad + height - kProgressAboveBottom;
+    layout.progress = {bar_left, bar_y, bar_right, bar_y + 1.5f};
+    return layout;
+}
+
+float PeekTitleFadeDip(float title_span) {
+    constexpr float kFadeMax = 10.0f;
+    constexpr float kFadeRatio = 0.30f;
+    if (!(title_span > 0.0f)) {
+        return 0.0f;
+    }
+    return std::min(kFadeMax, title_span * kFadeRatio);
+}
+
+bool MarqueeScrollAllowed(double elapsed_seconds, float cycle_dip, int budget_cycles) {
+    if (!(cycle_dip > 0.0f) || budget_cycles <= 0) {
+        return false;
+    }
+    const double budget_seconds = static_cast<double>(cycle_dip) *
+                                  static_cast<double>(budget_cycles) /
+                                  static_cast<double>(island_timing::kMarqueeSpeedDipPerSecond);
+    return elapsed_seconds < budget_seconds;
+}
+
+IdleHideDecision EvaluateIdleHide(bool media_playing,
+                                  bool can_auto_hide,
+                                  bool already_hidden,
+                                  double idle_seconds) {
+    IdleHideDecision decision;
+    if (media_playing) {
+        // 播放期常驻：不收起，同时让闲置期保持归零，暂停后重新获得完整阈值
+        decision.reset_idle = true;
+        return decision;
+    }
+    if (!can_auto_hide) {
+        decision.reset_idle = true;
+        return decision;
+    }
+    if (already_hidden) {
+        // 已经处于边缘条：不重复收起，也不推进闲置期
+        return decision;
+    }
+    const double limit = static_cast<double>(island_timing::kAutoHideMs) / 1000.0;
+    decision.hide = idle_seconds >= limit;
+    return decision;
+}
+
 RectF ScreenshotThumbRect(const RectF& row) {
     return {row.left + 8.0f, row.top + 8.0f, row.left + 96.0f, row.bottom - 8.0f};
 }

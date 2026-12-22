@@ -51,6 +51,7 @@ set(GW_SOURCES
     src/platform/image_decode.cpp
     src/platform/log.cpp
     src/platform/media_session.cpp
+    src/platform/media_source.cpp
     src/platform/persistence.cpp
     src/platform/pinned_store.cpp
     src/platform/pointer_watch.cpp
@@ -153,6 +154,7 @@ add_executable(GlasswingTests
     src/platform/icon_cache.cpp
     src/platform/image_decode.cpp
     src/platform/log.cpp
+    src/platform/media_source.cpp
     src/platform/persistence.cpp
     src/platform/preferences.cpp
     src/platform/pinned_store.cpp

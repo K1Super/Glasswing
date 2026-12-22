@@ -259,6 +259,13 @@ void IslandWindow::ResetToCompact() {
     marquee_started_ = 0.0;
     marquee_last_ = 0.0;
     marquee_overflow_ = false;
+    marquee_scrolling_ = false;
+    // 复位即吸附：下一次展示不应带封面槽的入场过渡
+    const MediaSnapshot* snapshot = MediaNow();
+    artwork_span_target_ = snapshot != nullptr && snapshot->artwork ? 1.0f : 0.0f;
+    artwork_span_ = artwork_span_target_;
+    artwork_span_from_ = artwork_span_;
+    artwork_span_started_ = 0.0;
     dock_hidden_ = 0.0f;
     dock_hidden_target_ = 0.0f;
     drag_tab_switched_ = false;
@@ -516,19 +523,19 @@ void IslandWindow::TickIdleWatch() {
         return;
     }
     const double now = AnimationClockSeconds();
-    // 正在被使用或不在常驻态：闲置起点持续后移，离开即从最后一刻起算
-    if (!CanAutoHide()) {
+    // 播放态与进度、播放键、徽记律动同源：点击瞬间的乐观态同样视为正在播放
+    const bool playing = MediaPresent() && DisplayPlaying();
+    const IdleHideDecision decision = EvaluateIdleHide(
+        playing, CanAutoHide(), dock_hidden_target_ > 0.5f, now - idle_from_);
+    if (decision.reset_idle) {
         idle_from_ = now;
-        return;
     }
-    if (dock_hidden_target_ > 0.5f) {
-        return;
-    }
-    const double limit = (MediaPresent() && DisplayPlaying())
-                             ? static_cast<double>(island_timing::kAutoHideMediaMs) / 1000.0
-                             : static_cast<double>(island_timing::kAutoHideMs) / 1000.0;
-    if (now - idle_from_ >= limit) {
+    if (decision.hide) {
         SetDockHidden(1.0f);
+    }
+    // 播放中壳体却停在边缘条（此前闲置或提示回隐造成）：常驻信息必须回到完整胶囊
+    if (playing && dock_hidden_target_ > 0.5f) {
+        RevealFromTop();
     }
 }
 
@@ -545,6 +552,24 @@ void IslandWindow::SetDockHidden(float target, float duration, bool force_restar
     // 恢复比收起略快一点：唤出要跟手，收起要从容
     dock_anim_duration_ =
         duration > 0.0f ? duration : (target >= 1.0f ? 0.46f : 0.40f);
+    StartFrames();
+}
+
+void IslandWindow::SyncArtworkSpan(bool animate) {
+    const MediaSnapshot* snapshot = MediaNow();
+    const float target = snapshot != nullptr && snapshot->artwork != nullptr ? 1.0f : 0.0f;
+    if (target == artwork_span_target_) {
+        return;
+    }
+    artwork_span_target_ = target;
+    artwork_span_from_ = artwork_span_;
+    artwork_span_started_ = AnimationClockSeconds();
+    if (!animate || !AnimationsEnabled() ||
+        std::abs(artwork_span_target_ - artwork_span_) <= 0.001f) {
+        // 减少动效与复位场景直接吸附，不额外驱动帧循环
+        artwork_span_ = artwork_span_target_;
+        return;
+    }
     StartFrames();
 }
 
@@ -981,6 +1006,18 @@ bool IslandWindow::OnFrame(float delta_seconds) {
             dock_hidden_ = dock_hidden_target_;
         }
         ApplyGeometry();
+        busy = true;
+    }
+
+    // 封面槽让位/回收：与自动隐藏同为显式缓动，位移连续不跳字
+    if (artwork_span_ != artwork_span_target_) {
+        const float unit = motion::SmoothStepUnit(motion::ElapsedUnit(
+            static_cast<float>(now - artwork_span_started_), island_timing::kArtworkSpanSeconds));
+        artwork_span_ =
+            artwork_span_from_ + (artwork_span_target_ - artwork_span_from_) * unit;
+        if (unit >= 1.0f || std::abs(artwork_span_ - artwork_span_target_) < 0.002f) {
+            artwork_span_ = artwork_span_target_;
+        }
         busy = true;
     }
 

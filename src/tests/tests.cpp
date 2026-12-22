@@ -6,6 +6,7 @@
 #include "platform/drag_source.h"
 #include "platform/drop_files.h"
 #include "platform/drop_paths.h"
+#include "platform/media_source.h"
 #include "platform/media_timeline.h"
 #include "platform/persistence.h"
 #include "platform/pinned_store.h"
@@ -444,9 +445,120 @@ void TestIslandLayout() {
     CheckNear(row.top, clipboard.list.top + (clipboard.row_height + clipboard.row_gap) - 10.0f,
               0.01f, "列表行滚动偏移");
 
+    // 媒体条：封面槽只在有封面时占位，缺封面时宽度归还标题
+    const float compact_w = compact.width;
+    const float compact_h = compact.height;
+    const gw::PeekMediaLayout compact_art =
+        gw::ComputePeekMediaLayout(0.0f, compact_w, compact_h, 1.0f);
+    CheckNear(compact_art.artwork.left, 40.0f, 0.01f, "常驻封面槽左边界沿用现状");
+    CheckNear(compact_art.artwork.right, 58.0f, 0.01f, "常驻封面槽右边界沿用现状");
+    CheckNear(compact_art.title.left, 68.0f, 0.01f, "常驻标题左边界沿用现状");
+    const gw::PeekMediaLayout compact_no_art =
+        gw::ComputePeekMediaLayout(0.0f, compact_w, compact_h, 0.0f);
+    CheckNear(compact_no_art.title.left, 48.0f, 0.01f, "无封面时标题贴到徽记右侧");
+    Check(compact_no_art.title.width() >= 84.0f - 0.01f, "无封面时常驻标题带不少于 84dip");
+    Check(compact_art.title.width() >= 64.0f - 0.01f, "有封面时常驻标题带保持 64dip");
+
+    const gw::PeekMediaLayout peek_art =
+        gw::ComputePeekMediaLayout(1.0f, peek.width, peek.height, 1.0f);
+    CheckNear(peek_art.artwork.left, 52.0f, 0.01f, "速览封面槽左边界沿用现状");
+    CheckNear(peek_art.artwork.right, 86.0f, 0.01f, "速览封面槽右边界沿用现状");
+    CheckNear(peek_art.artwork_radius, 9.0f, 0.01f, "速览封面圆角沿用现状");
+    CheckNear(peek_art.title.left, 96.0f, 0.01f, "速览标题左边界沿用现状");
+    const gw::PeekMediaLayout peek_no_art =
+        gw::ComputePeekMediaLayout(1.0f, peek.width, peek.height, 0.0f);
+    CheckNear(peek_no_art.title.left, 50.0f, 0.01f, "速览无封面标题贴到徽记右侧");
+    Check(peek_no_art.title.width() >= 228.0f - 0.01f, "无封面时速览标题带不少于 228dip");
+
+    // 任意时刻标题带都不得压住右侧播放键与指示
+    Check(peek_art.title.right <= gw::HoverPlayButton(peek).left - 6.0f,
+          "速览标题带不侵入播放键");
+    Check(compact_art.title.right <= compact_art.indicator.left - 6.0f,
+          "常驻标题带不侵入播放态指示");
+    const gw::PeekMediaLayout half =
+        gw::ComputePeekMediaLayout(0.5f, peek.width, peek.height, 0.5f);
+    Check(half.title.left > compact_no_art.title.left &&
+              half.title.left < peek_art.title.left,
+          "封面槽进度插值位于两端之间");
+    CheckNear(gw::PeekTitleFadeDip(84.0f), 10.0f, 0.01f, "字幕淡出受上限约束");
+    CheckNear(gw::PeekTitleFadeDip(10.0f), 3.0f, 0.01f, "窄标题带淡出按比例收敛");
+    CheckNear(gw::PeekTitleFadeDip(0.0f), 0.0f, 0.01f, "零宽标题带不产生淡出");
+    Check(gw::PeekTitleFadeDip(84.0f) * 2.0f <= 84.0f, "两端淡出不超过标题带宽度");
+
     Check(gw::FormatDuration(65.0) == L"1:05", "时长格式化");
     Check(gw::FormatDuration(0.0) == L"0:00", "零时长格式化");
     Check(gw::FormatDuration(-3.0) == L"0:00", "负时长归零");
+}
+
+void TestMediaSource() {
+    using gw::MediaSecondaryLabel;
+    using gw::MediaSourceDisplayName;
+    Check(MediaSourceDisplayName(L"MSEdge") == L"Microsoft Edge", "浏览器来源映射");
+    Check(MediaSourceDisplayName(
+              L"Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic") == L"媒体播放器",
+          "系统播放器包族来源映射");
+    Check(MediaSourceDisplayName(L"chrome.exe") == L"Google Chrome", "可执行名来源映射");
+    Check(MediaSourceDisplayName(L"").empty(), "空来源返回空串");
+    Check(MediaSourceDisplayName(L"Contoso.Player_8wekyb3d8bbwe!App") == L"Player",
+          "未知来源按包族规则清理");
+    Check(MediaSourceDisplayName(L"SomeTray.exe") == L"SomeTray", "未知来源去扩展名");
+    // 未打包应用的 AUMID 可能是 exe 名或完整路径：只取文件名，不按路径里的下划线截断
+    Check(MediaSourceDisplayName(L"C:\\Program Files\\my_music\\app.exe") == L"app",
+          "路径形态来源先取文件名");
+    Check(MediaSourceDisplayName(L"D:\\tools.v2\\my_app\\player.exe") == L"player",
+          "路径含点与下划线不影响文件名");
+    Check(MediaSourceDisplayName(L"my_music_player.exe") == L"my_music_player",
+          "带下划线的可执行名不被截断");
+    Check(MediaSourceDisplayName(L"C:").empty(), "路径分量不产生来源名");
+    Check(MediaSecondaryLabel(L"", L"C:\\Program Files\\my_music\\app.exe") == L"app",
+          "路径来源只把文件名交给副标题");
+
+    Check(MediaSecondaryLabel(L"王心凌", L"MSEdge") == L"王心凌", "有歌手时优先歌手");
+    Check(MediaSecondaryLabel(L"", L"MSEdge") == L"Microsoft Edge",
+          "缺歌手时回退来源应用");
+    Check(MediaSecondaryLabel(L"", L"") == L"系统媒体", "无来源时回退系统媒体");
+}
+
+void TestIdleHideDecision() {
+    // 播放期常驻：无论闲置多久都不收起，并持续复位闲置期
+    gw::IdleHideDecision decision = gw::EvaluateIdleHide(true, true, false, 3600.0);
+    Check(!decision.hide && decision.reset_idle, "播放中永不自动收起并复位闲置期");
+    decision = gw::EvaluateIdleHide(true, true, true, 3600.0);
+    Check(!decision.hide && decision.reset_idle, "播放中已收起态也不重复收起");
+
+    // 界面阻断条件：只复位，不收起
+    decision = gw::EvaluateIdleHide(false, false, false, 3600.0);
+    Check(!decision.hide && decision.reset_idle, "界面阻断只复位闲置期");
+
+    // 暂停态按统一阈值裁决
+    decision = gw::EvaluateIdleHide(false, true, false, 4.9);
+    Check(!decision.hide && !decision.reset_idle, "未到阈值不收起也不复位");
+    decision = gw::EvaluateIdleHide(false, true, false, 5.0);
+    Check(decision.hide, "达到阈值收起");
+    decision = gw::EvaluateIdleHide(false, true, true, 3600.0);
+    Check(!decision.hide && !decision.reset_idle, "已收起态不重复收起也不复位");
+
+    // 播放判定优先于界面阻断与已收起：任何组合下都不得收起
+    for (int mask = 0; mask < 8; ++mask) {
+        const bool can_auto_hide = (mask & 1) != 0;
+        const bool already_hidden = (mask & 2) != 0;
+        const double idle = (mask & 4) != 0 ? 3600.0 : 0.0;
+        Check(!gw::EvaluateIdleHide(true, can_auto_hide, already_hidden, idle).hide,
+              "播放中任意界面状态都不收起");
+    }
+}
+
+void TestMarqueeBudget() {
+    // 循环 208dip、26dip/s、3 个循环 → 24s 预算
+    Check(gw::MarqueeScrollAllowed(0.0, 208.0f, 3), "起点允许滚动");
+    Check(gw::MarqueeScrollAllowed(23.9, 208.0f, 3), "预算内允许滚动");
+    Check(!gw::MarqueeScrollAllowed(24.0, 208.0f, 3), "预算耗尽停止滚动");
+    Check(!gw::MarqueeScrollAllowed(3600.0, 208.0f, 3), "长时间常驻不再滚动");
+    // 短循环按整循环折算预算
+    Check(gw::MarqueeScrollAllowed(5.9, 52.0f, 3), "短循环预算内允许滚动");
+    Check(!gw::MarqueeScrollAllowed(6.0, 52.0f, 3), "短循环预算耗尽停止滚动");
+    Check(!gw::MarqueeScrollAllowed(1.0, 0.0f, 3), "零循环长度不允许滚动");
+    Check(!gw::MarqueeScrollAllowed(1.0, 208.0f, 0), "零预算不允许滚动");
 }
 
 void TestIslandInteractions() {
@@ -1991,6 +2103,9 @@ int main() {
     TestScreenshotIndex();
     TestClipboardIndex();
     TestMediaTimeline();
+    TestMediaSource();
+    TestIdleHideDecision();
+    TestMarqueeBudget();
     TestPersistence(root);
     TestIslandLayout();
     TestIslandInteractions();

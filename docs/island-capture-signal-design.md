@@ -377,8 +377,8 @@ float SignalHandoffResidentAlpha(float elapsed, float start_resident_alpha);
 
 **回隐**：
 
-- 退场完成（FinishSignal）：若 `woke_for_signal_ && !signal_interacted_ && !cursor_inside_ && state_ == Compact` → 立即 `SetDockHidden(1.0f)`（既有 0.46s 收起），回隐途中再来信号按 Waking 反向接续；否则 `idle_from_ = now`，交由既有 `TickIdleWatch`（5s / 媒体 12s）正常收起。
-- 快速回隐裁决纯函数 `ShouldQuickRetract(woke, interacted, cursor_inside, state_is_compact)` 单测全组合。
+- 退场完成（FinishSignal）：若 `woke_for_signal_ && !signal_interacted_ && !cursor_inside_ && state_ == Compact && 非媒体播放期` → 立即 `SetDockHidden(1.0f)`（既有 0.46s 收起），回隐途中再来信号按 Waking 反向接续；否则 `idle_from_ = now`，交由既有 `TickIdleWatch`（5s；媒体播放期常驻不收起，见 `island-media-resident-design.md`）正常收起。
+- 快速回隐裁决纯函数 `ShouldQuickRetract(woke, interacted, cursor_inside, state_is_compact, media_resident)` 单测全组合。
 
 ### 5.6 交互接管（无硬切、无坐标漂移、形变链不叠加）
 

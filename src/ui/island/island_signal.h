@@ -340,11 +340,16 @@ struct SignalPendingSlot {
     }
 };
 
+// 提示退场后的快速回隐：因提示被唤出、用户未交互、指针不在岛内且仍处于胶囊态才收回。
+// 媒体播放期属于常驻展示，回隐必须让位，否则每次提示退场都会把壳体收起，
+// 与播放期常驻形成"收起↔唤出"的来回拉扯。
 inline bool ShouldQuickRetract(bool woke_for_signal,
                                bool interacted,
                                bool cursor_inside,
-                               bool state_is_compact) {
-    return woke_for_signal && !interacted && !cursor_inside && state_is_compact;
+                               bool state_is_compact,
+                               bool media_resident) {
+    return woke_for_signal && !interacted && !cursor_inside && state_is_compact &&
+           !media_resident;
 }
 
 }  // namespace gw

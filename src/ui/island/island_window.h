@@ -155,6 +155,8 @@ private:
     const MediaSnapshot* MediaNow() const;
     // 媒体常驻胶囊：快照可用即默认展示封面与曲目，无需悬浮或展开
     bool MediaPresent() const;
+    // 按当前快照把封面槽目标对齐到有/无封面，缺口存在时按固定时长缓动
+    void SyncArtworkSpan(bool animate);
     // 播放态展示值：点击后立即翻转，快照回读或超时后交还真实状态
     bool DisplayPlaying() const;
     // 自动隐藏：闲置后上移只留边缘条；任何悬停、按下、展开都会立即唤出
@@ -280,6 +282,8 @@ private:
     void DrawFileIcon(Painter& painter, const std::wstring& path, const RectF& rect,
                       float opacity);
     void DrawEmptyMedia(Painter& painter, const IslandLayout& layout);
+    // 缺封面的中性占位：双联音符笔画，不复用品牌几何
+    void DrawArtworkNote(Painter& painter, const RectF& rect, float alpha);
 
     static constexpr UINT kHoverEnterTimer = 0x4951;
     static constexpr UINT kHoverLeaveTimer = 0x4952;
@@ -454,6 +458,14 @@ private:
     double marquee_started_{0.0};
     double marquee_last_{0.0};
     bool marquee_overflow_{false};
+    // 上一帧的滚动判定：由关变开时重新锚定相位，避免标题带变窄后从字符串中段起滚
+    bool marquee_scrolling_{false};
+    // 封面槽可见进度：目标只由快照是否有封面决定，切换按固定时长缓动，
+    // 让标题回收/让位的位移连续，避免播放中切歌时跳字
+    float artwork_span_{0.0f};
+    float artwork_span_target_{0.0f};
+    float artwork_span_from_{0.0f};
+    double artwork_span_started_{0.0};
     // 提交 seek 后到媒体快照回读之间保持目标位置，避免进度条先回跳再跳到新位置
     double pending_seek_seconds_{-1.0};
     double pending_seek_until_{0.0};

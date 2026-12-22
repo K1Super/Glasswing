@@ -2,6 +2,7 @@
 // 交互几何只从 island_layout 读取，绘制层不自行推导命中区域。
 #include "ui/island/island_window.h"
 
+#include "platform/media_source.h"
 #include "platform/win_util.h"
 #include "ui/core/frame_clock.h"
 #include "ui/core/motion.h"
@@ -305,33 +306,21 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset,
 
     const MediaSnapshot* snapshot = MediaNow();
     if (media && snapshot != nullptr) {
-        // 封面：常驻时与品牌徽记同尺寸，速览时生长到 34dip
-        const float art_center_x =
-            Lerp(metric::kWindowPad + 45.0f, metric::kWindowPad + 65.0f, unit);
-        const float art_size = Lerp(18.0f, 34.0f, unit);
-        const float art_radius = Lerp(5.0f, 9.0f, unit);
-        const RectF art_rect{art_center_x - art_size * 0.5f, center_y - art_size * 0.5f,
-                             art_center_x + art_size * 0.5f, center_y + art_size * 0.5f};
-        if (snapshot->artwork) {
-            painter.DrawImage(snapshot->artwork, art_rect, content, art_radius);
-        } else {
-            painter.FillRounded(art_rect, art_radius, ScaleAlpha(island_.fill, content));
-            if (art_size > 26.0f) {
-                painter.DrawBrandMark(art_rect.left + art_size * 0.23f,
-                                      art_rect.top + art_size * 0.23f, art_size * 0.54f,
-                                      0.55f * content);
-            }
+        // 媒体条几何全部来自纯函数：封面槽存在性只由 artwork_span 决定，
+        // 无封面时槽位宽度归还标题，槽位出现或消失按固定时长连续过渡，
+        // 绘制层不再自行推导左边界与标题带
+        const PeekMediaLayout media_layout = ComputePeekMediaLayout(
+            unit, resolved_layout_width, metrics_.height, artwork_span_);
+        const float art_alpha = content * artwork_span_;
+        if (snapshot->artwork != nullptr && art_alpha > 0.004f) {
+            painter.DrawImage(snapshot->artwork, media_layout.artwork, art_alpha,
+                              media_layout.artwork_radius);
         }
 
         // 曲目：胶囊里单行显示，速览时标题上移、艺术家与完整播放键进入
-        const float text_left =
-            Lerp(metric::kWindowPad + 64.0f, metric::kWindowPad + 92.0f, unit);
-        const float text_right =
-            std::min(metric::kWindowPad + peek.width - 58.0f,
-                     metric::kWindowPad + resolved_layout_width - 28.0f);
-        const float text_span = std::max(8.0f, text_right - text_left);
-        const float title_top = center_y - Lerp(9.0f, 18.0f, unit);
-        const float title_bottom = center_y + Lerp(9.0f, 0.0f, unit);
+        const RectF& title_band = media_layout.title;
+        const float text_left = title_band.left;
+        const float text_span = title_band.width();
         const std::wstring title =
             snapshot->title.empty() ? L"未知曲目" : snapshot->title;
         if (!freeze_marquee && marquee_title_ != title) {
@@ -344,60 +333,76 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset,
             freeze_marquee && marquee_title_ != title
                 ? painter.MeasureText(title, TextStyle::BodyStrong)
                 : marquee_text_width_;
-        const bool scroll = AnimationsEnabled() && measured_width > text_span + 1.0f;
-        if (!freeze_marquee) {
+        const float cycle = measured_width + 28.0f;
+        const double clock = freeze_marquee ? frozen_clock : AnimationClockSeconds();
+        double elapsed = std::max(0.0, clock - marquee_started_);
+        // 轮播预算：同一标题连续滚动到上限后停在起点，改用静态省略号。
+        // 播放期常驻会让壳体长期不收进边缘条，没有预算时这条 90fps 帧循环
+        // 会持续整个播放时长；预算按整循环计，收尾正好落在文字回到起点的相位
+        const bool overflow = AnimationsEnabled() && measured_width > text_span + 1.0f;
+        const bool scroll = overflow && MarqueeScrollAllowed(
+                                           elapsed, cycle, island_timing::kMarqueeCycleBudget);
+        if (!freeze_marquee) {            // 滚动状态由关变开时重新锚定起点：封面槽让位会改变可用带宽，
+            // 不重锚的话位移会按标题首次出现的时刻取模，标题将从字符串中段开始滚动
+            if (scroll && !marquee_scrolling_) {
+                marquee_started_ = clock;
+                elapsed = 0.0;
+            }
+            marquee_scrolling_ = scroll;
             // 壳体已收进屏幕顶端时不再推进轮播帧循环
             marquee_overflow_ = scroll && dock_hidden_ < 0.5f;
         }
         if (scroll) {
-            const float cycle = measured_width + 28.0f;
-            const double clock = freeze_marquee ? frozen_clock : AnimationClockSeconds();
             const float travelled = static_cast<float>(std::fmod(
-                std::max(0.0, clock - marquee_started_) * 26.0, cycle));
+                elapsed * island_timing::kMarqueeSpeedDipPerSecond, cycle));
             const float draw_x = text_left - travelled;
-            if (painter.PushAxisClip({text_left, title_top, text_left + text_span,
-                                      title_bottom})) {
+            // 两端渐变淡出：图层边界即裁剪边界，字形不会在滚动带上被硬切；
+            // 渐变层不可用时回退轴对齐裁剪，仍保证不越界绘制
+            const float fade = PeekTitleFadeDip(text_span);
+            const bool faded = painter.PushEdgeFade(title_band, fade, fade);
+            const bool clipped = !faded && painter.PushAxisClip(title_band);
+            if (faded || clipped) {
                 for (int copy = 0; copy < 2; ++copy) {
                     const float left = draw_x + cycle * static_cast<float>(copy);
                     painter.DrawText(title, TextStyle::BodyStrong,
                                      ScaleAlpha(island_.text_primary, content),
-                                     {left, title_top, left + measured_width, title_bottom},
+                                     {left, title_band.top, left + measured_width,
+                                      title_band.bottom},
                                      DWRITE_TEXT_ALIGNMENT_LEADING,
                                      DWRITE_PARAGRAPH_ALIGNMENT_FAR, false);
                 }
-                painter.PopAxisClip();
+                if (faded) {
+                    painter.PopEdgeFade();
+                } else {
+                    painter.PopAxisClip();
+                }
             }
         } else {
             painter.DrawText(title, TextStyle::BodyStrong,
-                             ScaleAlpha(island_.text_primary, content),
-                             {text_left, title_top, text_left + text_span, title_bottom},
+                             ScaleAlpha(island_.text_primary, content), title_band,
                              DWRITE_TEXT_ALIGNMENT_LEADING,
                              DWRITE_PARAGRAPH_ALIGNMENT_FAR, true);
         }
         const float subtitle = SmoothStep(0.45f, 0.95f, unit) * content;
         if (subtitle > 0.01f) {
-            painter.DrawText(snapshot->artist.empty() ? L"系统媒体" : snapshot->artist,
+            // 歌手缺失时回退到真实来源应用，所在应用比占位文案更有信息量
+            painter.DrawText(MediaSecondaryLabel(snapshot->artist, snapshot->source_app),
                              TextStyle::Micro, ScaleAlpha(island_.text_tertiary, subtitle),
-                             {text_left, center_y, text_left + text_span, center_y + 14.0f},
-                             DWRITE_TEXT_ALIGNMENT_LEADING,
+                             media_layout.subtitle, DWRITE_TEXT_ALIGNMENT_LEADING,
                              DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
         }
 
         // 胶囊右端只保留一枚播放态指示，随速览展开让位给完整播放键
         const float glyph = 1.0f - SmoothStep(0.18f, 0.52f, unit);
         if (glyph > 0.01f) {
-            const float glyph_center = metric::kWindowPad + resolved_layout_width - 14.0f;
-            DrawPlayGlyph(painter,
-                          {glyph_center - 8.0f, center_y - 8.0f, glyph_center + 8.0f,
-                           center_y + 8.0f},
-                          DisplayPlaying(),
+            DrawPlayGlyph(painter, media_layout.indicator, DisplayPlaying(),
                           ScaleAlpha(island_.text_secondary, 0.9f * glyph * content), 0.62f);
         }
 
         // 播放键在右侧随宽度展开后出现，尺寸一并生长，避免突然出现一个完整圆
         const float play = SmoothStep(0.35f, 0.90f, unit);
         if (play > 0.01f) {
-            const RectF final_play = HoverPlayButton(peek);
+            const RectF& final_play = media_layout.play_button;
             const float center_x = (final_play.left + final_play.right) * 0.5f;
             const bool pressed = IsPressed(IslandHit{IslandHit::Kind::PeekPlay, -1, true});
             const float play_hover = hover_.Alpha(11);
@@ -428,11 +433,9 @@ void IslandWindow::DrawPeekMorph(Painter& painter, float t, float y_offset,
                 duration > 0.0
                     ? static_cast<float>(std::clamp(position / duration, 0.0, 1.0))
                     : 0.0f;
-            const float bar_left = metric::kWindowPad + 16.0f;
-            const float bar_right =
-                std::min(metric::kWindowPad + peek.width - 16.0f,
-                         metric::kWindowPad + resolved_layout_width - 16.0f);
-            const float bar_y = metric::kWindowPad + metrics_.height - 4.5f;
+            const float bar_left = media_layout.progress.left;
+            const float bar_right = media_layout.progress.right;
+            const float bar_y = media_layout.progress.top;
             if (bar_right - bar_left > 4.0f) {
                 painter.FillRounded({bar_left, bar_y, bar_right, bar_y + 1.5f}, 0.75f,
                                     ScaleAlpha(island_.text_primary, 0.16f * line * content));

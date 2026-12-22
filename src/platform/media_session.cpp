@@ -48,6 +48,8 @@ struct Worker {
     bool failure_logged{false};
     uint64_t retry_at{0};
     std::wstring artwork_signature;
+    // 封面缓存所属会话：跨会话即使标题与歌手相同也必须重新取图
+    std::wstring artwork_session;
     ImageRef artwork;
     // 封面加载失败后的重试时刻：签名相同也允许到期重试一次
     uint64_t artwork_retry_at{0};
@@ -161,6 +163,7 @@ MediaSnapshot QueryTransport(Worker& worker, const MediaSnapshot* previous) {
     if (previous != nullptr) {
         snapshot.title = previous->title;
         snapshot.artist = previous->artist;
+        snapshot.source_app = previous->source_app;
         snapshot.artwork = previous->artwork;
         snapshot.playback_rate = previous->playback_rate;
     }
@@ -170,6 +173,7 @@ MediaSnapshot QueryTransport(Worker& worker, const MediaSnapshot* previous) {
             return snapshot;
         }
         snapshot.available = true;
+        snapshot.source_app = HStringToWide(session.SourceAppUserModelId());
         ReadTransportState(session, snapshot);
         snapshot.captured_ms = GetTickCount64();
         if (snapshot.title.empty()) {
@@ -218,6 +222,7 @@ MediaSnapshot QuerySnapshot(Worker& worker) {
             return snapshot;
         }
         snapshot.available = true;
+        snapshot.source_app = HStringToWide(session.SourceAppUserModelId());
         ReadTransportState(session, snapshot);
         std::wstring signature;
         try {
@@ -227,10 +232,12 @@ MediaSnapshot QuerySnapshot(Worker& worker) {
                 snapshot.artist = HStringToWide(properties.Artist());
                 signature = snapshot.title + L"\x1f" + snapshot.artist;
                 const bool signature_changed = signature != worker.artwork_signature;
+                const bool session_changed = snapshot.source_app != worker.artwork_session;
                 const bool retry_due =
                     worker.artwork == nullptr && GetTickCount64() >= worker.artwork_retry_at;
-                if (signature_changed || retry_due) {
+                if (signature_changed || session_changed || retry_due) {
                     worker.artwork_signature = signature;
+                    worker.artwork_session = snapshot.source_app;
                     worker.artwork = LoadArtwork(properties);
                     // 失败后进入冷却重试窗口，避免同一曲目永久缺失封面或每次轮询都重试
                     worker.artwork_retry_at =
@@ -270,7 +277,8 @@ bool SameContent(const MediaSnapshot& left, const MediaSnapshot& right) {
     if (left.available != right.available || left.playing != right.playing ||
         left.can_previous != right.can_previous || left.can_toggle != right.can_toggle ||
         left.can_next != right.can_next || left.can_seek != right.can_seek ||
-        left.title != right.title || left.artist != right.artist) {
+        left.title != right.title || left.artist != right.artist ||
+        left.source_app != right.source_app) {
         return false;
     }
     const uint64_t left_art = left.artwork ? left.artwork->id : 0;

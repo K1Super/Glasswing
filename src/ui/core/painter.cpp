@@ -154,6 +154,13 @@ void Painter::ClearCaches() {
     opacity_width_ = 0.0f;
     opacity_height_ = 0.0f;
     opacity_active_ = false;
+    edge_fade_layer_.Reset();
+    edge_fade_width_ = 0.0f;
+    edge_fade_height_ = 0.0f;
+    edge_fade_active_ = false;
+    edge_fade_stops_.Reset();
+    edge_fade_brush_.Reset();
+    edge_fade_key_ = {};
     brand_geometry_.Reset();
     brand_attempted_ = false;
     brand_stops_.Reset();
@@ -520,6 +527,91 @@ void Painter::PopAxisClip() {
     }
     target_->PopAxisAlignedClip();
     --axis_clip_depth_;
+}
+
+bool Painter::PushEdgeFade(const RectF& bounds, float fade_left, float fade_right) {
+    if (target_ == nullptr || edge_fade_active_) {
+        return false;
+    }
+    const float width = bounds.width();
+    const float height = bounds.height();
+    if (!(width > 2.0f) || !(height > 1.0f)) {
+        return false;
+    }
+    // 两端淡出不允许相互越界：单侧最多吃掉一半带宽
+    const float left = std::clamp(fade_left, 0.0f, width * 0.5f);
+    const float right = std::clamp(fade_right, 0.0f, width * 0.5f);
+    if (left <= 0.0f && right <= 0.0f) {
+        return false;
+    }
+    if (!edge_fade_layer_ || width > edge_fade_width_ || height > edge_fade_height_) {
+        edge_fade_layer_.Reset();
+        edge_fade_width_ = 0.0f;
+        edge_fade_height_ = 0.0f;
+        if (FAILED(target_->CreateLayer(D2D1::SizeF(std::max(1.0f, width),
+                                                    std::max(1.0f, height)),
+                                       &edge_fade_layer_)) ||
+            !edge_fade_layer_) {
+            return false;
+        }
+        edge_fade_width_ = width;
+        edge_fade_height_ = height;
+    }
+    // 停靠点按带宽归一化：带宽不变时逐帧复用，形变期才重建画刷
+    const std::array<float, 4> key{width, height, left, right};
+    if (!edge_fade_brush_ || key != edge_fade_key_) {
+        const auto white = [](float alpha) {
+            return D2D1::ColorF(1.0f, 1.0f, 1.0f, alpha);
+        };
+        std::vector<D2D1_GRADIENT_STOP> stops;
+        stops.reserve(4);
+        stops.push_back({0.0f, white(left > 0.0f ? 0.0f : 1.0f)});
+        if (left > 0.0f) {
+            stops.push_back({left / width, white(1.0f)});
+        }
+        if (right > 0.0f) {
+            stops.push_back({(width - right) / width, white(1.0f)});
+            stops.push_back({1.0f, white(0.0f)});
+        } else {
+            stops.push_back({1.0f, white(1.0f)});
+        }
+        edge_fade_stops_.Reset();
+        edge_fade_brush_.Reset();
+        if (FAILED(target_->CreateGradientStopCollection(
+                stops.data(), static_cast<UINT32>(stops.size()), D2D1_GAMMA_1_0,
+                D2D1_EXTEND_MODE_CLAMP, &edge_fade_stops_)) ||
+            !edge_fade_stops_) {
+            edge_fade_key_ = {};
+            return false;
+        }
+        // 渐变画刷的停靠点集合只读，带宽或淡出长度变化时必须重建画刷
+        if (FAILED(target_->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                    D2D1::Point2F(1.0f, 0.0f)),
+                edge_fade_stops_.Get(), &edge_fade_brush_)) ||
+            !edge_fade_brush_) {
+            edge_fade_key_ = {};
+            return false;
+        }
+        edge_fade_key_ = key;
+    }
+    const float center_y = (bounds.top + bounds.bottom) * 0.5f + offset_y_;
+    edge_fade_brush_->SetStartPoint(
+        D2D1::Point2F(bounds.left + offset_x_, center_y));
+    edge_fade_brush_->SetEndPoint(D2D1::Point2F(bounds.right + offset_x_, center_y));
+    const D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters(
+        ToD2D(bounds, offset_x_, offset_y_), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        D2D1::IdentityMatrix(), 1.0f, edge_fade_brush_.Get());
+    target_->PushLayer(parameters, edge_fade_layer_.Get());
+    edge_fade_active_ = true;
+    return true;
+}
+
+void Painter::PopEdgeFade() {
+    if (target_ != nullptr && edge_fade_active_) {
+        target_->PopLayer();
+        edge_fade_active_ = false;
+    }
 }
 
 bool Painter::DrawImageMirrored(const ImageRef& image, const RectF& rect, float opacity) {

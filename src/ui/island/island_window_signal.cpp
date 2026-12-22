@@ -341,7 +341,8 @@ void IslandWindow::FinishSignal(double now) {
     UpdateTimelineTimer();
     idle_from_ = now;
     const bool retract = ShouldQuickRetract(woke_for_signal_, signal_interacted_, cursor_inside_,
-                                            state_ == IslandState::Compact);
+                                            state_ == IslandState::Compact,
+                                            MediaPresent() && DisplayPlaying());
     woke_for_signal_ = false;
     signal_interacted_ = false;
     if (retract) {

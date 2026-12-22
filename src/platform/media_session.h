@@ -20,6 +20,8 @@ struct MediaSnapshot {
     bool can_seek{false};
     std::wstring title;
     std::wstring artist;
+    // 来源应用 AUMID：次级信息回退与跨会话封面隔离都以它为身份
+    std::wstring source_app;
     double position_seconds{0.0};
     double duration_seconds{0.0};
     double playback_rate{1.0};

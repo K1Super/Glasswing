@@ -61,6 +61,8 @@ void IslandWindow::OnMediaChanged() {
     media_snapshot_ = media_.Current();
     const MediaSnapshot* before = previous.snapshot.get();
     const MediaSnapshot* now = media_snapshot_.snapshot.get();
+    // 封面槽目标跟随快照：播放中切歌的无封面/有封面切换必须连续过渡
+    SyncArtworkSpan(IsSurfaceActive());
     // 快照已经反映点击结果：乐观状态立即退场，交还给真实的播放态
     if (optimistic_active_ && now != nullptr && now->playing == optimistic_playing_) {
         optimistic_active_ = false;

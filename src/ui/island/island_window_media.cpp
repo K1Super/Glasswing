@@ -1,6 +1,7 @@
 // 灵动岛媒体页绘制职责：封面、曲目信息、进度拖动与传输控制。
 #include "ui/island/island_window.h"
 
+#include "platform/media_source.h"
 #include "ui/core/painter.h"
 #include "ui/island/island_draw_util.h"
 
@@ -9,6 +10,33 @@
 
 namespace gw {
 using namespace island_draw;
+
+void IslandWindow::DrawArtworkNote(Painter& painter, const RectF& rect, float alpha) {
+    // 缺封面占位：双联音符纯笔画，不使用品牌几何，也不引入位图资源
+    const float side = std::min(rect.width(), rect.height());
+    if (side <= 8.0f || alpha <= 0.004f) {
+        return;
+    }
+    const float note = side * 0.42f;
+    const float left = (rect.left + rect.right) * 0.5f - note * 0.5f;
+    const float top = (rect.top + rect.bottom) * 0.5f - note * 0.5f;
+    const D2D1_COLOR_F ink = WithAlpha(island_.text_tertiary, 0.55f * alpha);
+    const float stroke = std::max(1.2f, note * 0.055f);
+    const float head_rx = note * 0.155f;
+    const float head_ry = head_rx * 0.78f;
+    const float head_y = top + note * 0.74f;
+    const float left_head_x = left + note * 0.26f;
+    const float right_head_x = left + note * 0.68f;
+    const float stem_left_x = left_head_x + head_rx * 0.82f;
+    const float stem_right_x = right_head_x + head_rx * 0.82f;
+    const float stem_top = top + note * 0.20f;
+    painter.DrawLine(stem_left_x, stem_top, stem_left_x, head_y, ink, stroke);
+    painter.DrawLine(stem_right_x, stem_top, stem_right_x, head_y, ink, stroke);
+    painter.FillEllipse(left_head_x, head_y, head_rx, head_ry, ink);
+    painter.FillEllipse(right_head_x, head_y, head_rx, head_ry, ink);
+    // 符杠：一条加粗横线把两根符干连成双联音符
+    painter.DrawLine(stem_left_x, stem_top, stem_right_x, stem_top, ink, stroke * 2.2f);
+}
 
 void IslandWindow::DrawMedia(Painter& painter, const IslandLayout& layout) {
     const MediaSnapshot* snapshot = MediaNow();
@@ -21,15 +49,13 @@ void IslandWindow::DrawMedia(Painter& painter, const IslandLayout& layout) {
         painter.DrawImage(snapshot->artwork, layout.art, 1.0f, 14.0f);
     } else {
         painter.FillRounded(layout.art, 14.0f, island_.fill);
-        const float center_x = (layout.art.left + layout.art.right) * 0.5f;
-        const float center_y = (layout.art.top + layout.art.bottom) * 0.5f;
-        painter.DrawBrandMark(center_x - 17.0f, center_y - 17.0f, 34.0f, 0.55f);
+        DrawArtworkNote(painter, layout.art, 1.0f);
     }
 
     painter.DrawText(snapshot->title.empty() ? L"未知曲目" : snapshot->title,
                      TextStyle::Title2, island_.text_primary, layout.title,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    painter.DrawText(snapshot->artist.empty() ? L"未知艺术家" : snapshot->artist,
+    painter.DrawText(MediaSecondaryLabel(snapshot->artist, snapshot->source_app),
                      TextStyle::Body, island_.text_secondary, layout.artist,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     painter.DrawText(DisplayPlaying() ? L"正在播放" : L"已暂停", TextStyle::Caption,

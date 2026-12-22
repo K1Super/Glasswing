@@ -538,20 +538,22 @@ void TestPendingSlotAndRetract() {
 
     int accepted = 0;
     int total = 0;
-    for (int mask = 0; mask < 16; ++mask) {
+    for (int mask = 0; mask < 32; ++mask) {
         const bool woke = (mask & 1) != 0;
         const bool interacted = (mask & 2) != 0;
         const bool inside = (mask & 4) != 0;
         const bool compact = (mask & 8) != 0;
+        const bool media_resident = (mask & 16) != 0;
         ++total;
-        const bool expected = woke && !interacted && !inside && compact;
-        Check(ShouldQuickRetract(woke, interacted, inside, compact) == expected,
+        const bool expected =
+            woke && !interacted && !inside && compact && !media_resident;
+        Check(ShouldQuickRetract(woke, interacted, inside, compact, media_resident) == expected,
               "回隐裁决穷举与真值一致");
         if (expected) {
             ++accepted;
         }
     }
-    Check(total == 16 && accepted == 1, "回隐裁决仅唤醒且无交互时成立");
+    Check(total == 32 && accepted == 1, "回隐裁决仅唤醒无交互且非播放时成立");
 }
 
 void TestPeekAndHandoffPureFunctions() {

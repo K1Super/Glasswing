@@ -65,6 +65,31 @@ RectF HoverPlayButton(const IslandMetrics& metrics);
 // 截图卡片的缩略图区域：点击它用默认照片查看器打开原图
 RectF ScreenshotThumbRect(const RectF& row);
 
+// 胶囊与速览共用的媒体条几何：品牌徽记、封面槽、标题带与右侧控件
+// 在一条左对齐坐标轴上连续排布，形变只是参数变化，不存在第二套布局。
+// artwork_span 为封面槽可见进度：0 表示无封面并已把槽位宽度归还标题。
+struct PeekMediaLayout {
+    // 封面槽几何：是否绘制由 artwork_span 决定，几何本身与进度无关
+    RectF artwork{};
+    float artwork_radius{0.0f};
+    RectF title{};
+    RectF subtitle{};
+    // 胶囊右端的播放态指示
+    RectF indicator{};
+    // 速览态的完整播放键
+    RectF play_button{};
+    RectF progress{};
+};
+PeekMediaLayout ComputePeekMediaLayout(float t,
+                                       float layout_width,
+                                       float content_height,
+                                       float artwork_span);
+// 滚动字幕两端的淡出长度：不超过带宽的固定比例，保证任意带宽都有实心可读区
+float PeekTitleFadeDip(float title_span);
+// 轮播预算：同一标题连续滚动到上限后停止，改用静态省略号。
+// 预算按整循环计，收尾相位正好落在文字回到起点的位置，停轮不产生跳字。
+bool MarqueeScrollAllowed(double elapsed_seconds, float cycle_dip, int budget_cycles);
+
 // 暂存网格：行的数量、格子几何与坐标反查。
 // 索引约定为行主序（index = 行 × 列数 + 列），绘制、命中与拖出快照共用。
 int GridRowCount(int count, int columns);
@@ -197,14 +222,34 @@ constexpr int kHoverMaxDwellMs = 600;
 constexpr int kHoverAuditMs = 120;
 
 // 自动隐藏：闲置后整体上移，只在屏幕顶端保留一条玻璃边缘条。
-// 有媒体播放时延长闲置判定，常驻信息不因短暂停顿立刻消失。
+// 媒体播放期不自动收起（正在播放的信息本身就是常驻展示目的），
+// 暂停后按同一阈值重新计时，因此不需要媒体专用的延长阈值。
 constexpr int kAutoHideMs = 5000;
-constexpr int kAutoHideMediaMs = 12000;
 constexpr float kDockStripDip = 8.0f;
 
 // 复制成功后的提示展示时长
 constexpr float kCopiedFeedbackSeconds = 1.2f;
 
+// 封面槽出现或消失的过渡时长：标题让位/回收必须连续，不能跳字
+constexpr float kArtworkSpanSeconds = 0.18f;
+
+// 长标题轮播：横向速度与循环预算。预算按整循环计，
+// 播放期常驻时不会因为没有收起而在整个播放时长里维持逐帧重绘。
+constexpr float kMarqueeSpeedDipPerSecond = 26.0f;
+constexpr int kMarqueeCycleBudget = 3;
+
 }  // namespace island_timing
+
+// 闲置收起裁决：媒体播放期属于常驻展示，既不收起也不允许闲置期继续累积；
+// 界面阻断条件（展开、悬停、拖拽等）同样只复位闲置期。
+// 裁决与执行分离，收起策略只在这里定义一次，看护循环不得内联阈值判断。
+struct IdleHideDecision {
+    bool hide{false};
+    bool reset_idle{false};
+};
+IdleHideDecision EvaluateIdleHide(bool media_playing,
+                                  bool can_auto_hide,
+                                  bool already_hidden,
+                                  double idle_seconds);
 
 }  // namespace gw
