@@ -129,6 +129,16 @@ void TestDeviceLostRules() {
     Check(!IsDeviceLostResult(S_OK), "S_OK 不判定为设备丢失");
     Check(!IsDeviceLostResult(E_FAIL), "E_FAIL 不判定为设备丢失");
     Check(!IsDeviceLostResult(static_cast<HRESULT>(0x887A0006L)), "设备挂起不判定为设备丢失");
+
+    // 设备暂时未就绪必须延后探测，不得据此永久关闭合成器路径
+    Check(DecideCompositorProbe(true, false) == CompositorProbeDecision::DeferForDevice,
+          "设备未就绪时延后合成器探测而非复用旧表面");
+    Check(DecideCompositorProbe(false, false) == CompositorProbeDecision::DeferForDevice,
+          "设备未就绪时不创建合成器表面也不标记永久失败");
+    Check(DecideCompositorProbe(true, true) == CompositorProbeDecision::ReuseExisting,
+          "设备就绪且表面有效时复用合成器表面");
+    Check(DecideCompositorProbe(false, true) == CompositorProbeDecision::CreateSurface,
+          "设备就绪且无表面时创建合成器表面");
 }
 
 void TestSceneSupport() {

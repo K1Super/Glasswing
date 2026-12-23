@@ -13,4 +13,22 @@ inline bool IsDeviceLostResult(HRESULT hr) {
     return hr == kDeviceRemoved || hr == kDeviceReset || hr == kRecreateTarget;
 }
 
+// 合成器能力探测分类：图形设备未就绪属于设备丢失或重建退避期间的暂时态，
+// 必须等待设备恢复后重试；只有设备就绪且创建合成器表面失败才永久回退。
+enum class CompositorProbeDecision {
+    ReuseExisting,
+    DeferForDevice,
+    CreateSurface,
+};
+
+inline CompositorProbeDecision DecideCompositorProbe(bool existing_valid, bool device_ready) {
+    if (!device_ready) {
+        return CompositorProbeDecision::DeferForDevice;
+    }
+    if (existing_valid) {
+        return CompositorProbeDecision::ReuseExisting;
+    }
+    return CompositorProbeDecision::CreateSurface;
+}
+
 }  // namespace gw

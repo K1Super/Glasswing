@@ -58,6 +58,8 @@ public:
     // 显示条带并应用视口/遮罩/动画；返回 false 表示条带后端当前不可用
     bool ApplyStrip(const CompositorStrip::Frame& frame);
     void HideStrip();
+    // 运行期条带失败：标记条带后端不可用并隐藏，调用方回退整窗逐帧轮播
+    void FailStrip();
     // 效果工厂加载状态：Failed 时调用方整体回退整窗逐帧轮播
     CompositorStrip::Load strip_load();
 

@@ -574,11 +574,14 @@ void TestMarqueeBudget() {
 }
 
 void TestMarqueeStrip() {
-    // 周期推导：周期 = 实测文字宽 + 间隔，条带容纳两份周期，时长由速度推导
+    // 周期推导：周期 = 实测文字宽 + 间隔，条带容纳三份同相内容，时长由速度推导
+    Check(gw::kMarqueeStripCopies == 3, "条带表面容纳三份同相内容");
     const gw::MarqueeStripGeometry geometry =
         gw::ComputeMarqueeStripGeometry(200.0f, 26.0f, 28.0f);
     CheckNear(geometry.cycle_dip, 228.0f, 0.001f, "轮播周期等于文字宽加间隔");
-    CheckNear(geometry.strip_width_dip, 456.0f, 0.001f, "条带表面宽度为两份周期");
+    CheckNear(geometry.strip_width_dip, 684.0f, 0.001f, "条带表面宽度为三份周期");
+    CheckNear(gw::ComputeMarqueeStripGeometry(0.0f, 26.0f, 28.0f).strip_width_dip, 84.0f,
+              0.001f, "零文字宽时条带表面宽度为三份间隔");
     CheckNear(geometry.duration_seconds, 228.0f / 26.0f, 0.001f, "周期时长由速度推导");
     const gw::MarqueeStripGeometry slower =
         gw::ComputeMarqueeStripGeometry(200.0f, 13.0f, 28.0f);

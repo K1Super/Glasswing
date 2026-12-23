@@ -3,10 +3,12 @@
 #include "ui/island/island_marquee.h"
 #include "ui/island/island_window.h"
 
+#include "base/log.h"
 #include "base/win_util.h"
 #include "ui/core/composition/composition_strip_math.h"
 #include "ui/core/composition/composition_surface.h"
 #include "ui/core/motion/frame_clock.h"
+#include "ui/core/render/graphics_device_rules.h"
 #include "ui/core/render/painter.h"
 #include "ui/core/composition/surface_policy.h"
 #include "ui/island/island_draw_util.h"
@@ -82,16 +84,19 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
     const float scale = dpi_value / 96.0f;
     // 单份像素宽按 DIP×缩放取整，条带表面容纳三份同相内容：
     // 任意起播相位都能覆盖视口，循环回绕前后画面完全一致
-    const float cycle_units = request.text_width + island_timing::kMarqueeGapDip;
+    const MarqueeStripGeometry geometry = ComputeMarqueeStripGeometry(
+        request.text_width, island_timing::kMarqueeSpeedDipPerSecond, island_timing::kMarqueeGapDip);
+    const float cycle_units = geometry.cycle_dip;
     const int copy_px = std::max(1, static_cast<int>(std::lround(cycle_units * scale)));
     const int height_px =
         std::max(1, static_cast<int>(std::lround(request.height * scale)));
-    const int width_px = copy_px * 3;
+    const int width_px = copy_px * kMarqueeStripCopies;
     bool created = false;
     if (!surface->EnsureStripSurface(width_px, height_px, &created)) {
-        surface->HideStrip();
+        // 条带表面分配失败属于条带后端失败：降级整窗回退，不升级为整窗设备重建
+        surface->FailStrip();
         owner_.marquee_strip_running_ = false;
-        return E_FAIL;
+        return S_OK;
     }
     const float cycle_dip = static_cast<float>(copy_px) * 96.0f / dpi_value;
     const float strip_height_dip = static_cast<float>(height_px) * 96.0f / dpi_value;
@@ -108,9 +113,16 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
         POINT offset{};
         const HRESULT begin = surface->BeginStripDraw(&context, &offset);
         if (FAILED(begin) || context == nullptr) {
+            const HRESULT failure = FAILED(begin) ? begin : E_FAIL;
             surface->HideStrip();
             owner_.marquee_strip_running_ = false;
-            return FAILED(begin) ? begin : E_FAIL;
+            if (IsDeviceLostResult(failure)) {
+                return failure;
+            }
+            Log::Warn("条带绘制开始失败 hr=" + WideToUtf8(FormatHResult(failure)) +
+                      "，回退整窗轮播");
+            surface->FailStrip();
+            return S_OK;
         }
         context->SetDpi(dpi_value, dpi_value);
         context->SetTransform(D2D1::Matrix3x2F::Translation(SurfaceOffsetToDip(offset.x, dpi),
@@ -121,7 +133,7 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
         const bool bound = painter.BeginFrame(context, owner_.graphics_.generation());
         if (bound) {
             // 三份同相内容：每份起点等于单份像素宽折算的 DIP，与动画位移严格闭合
-            for (int copy = 0; copy < 3; ++copy) {
+            for (int copy = 0; copy < kMarqueeStripCopies; ++copy) {
                 const float left = cycle_dip * static_cast<float>(copy);
                 painter.DrawText(request.title, TextStyle::BodyStrong, request.color,
                                  {left, 0.0f, left + request.text_width, request.height},
@@ -132,14 +144,21 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
         context->Release();
         const HRESULT end = surface->EndStripDraw();
         if (!bound) {
-            surface->HideStrip();
+            Log::Warn("条带绘制上下文绑定失败，回退整窗轮播");
+            surface->FailStrip();
             owner_.marquee_strip_running_ = false;
-            return E_FAIL;
+            return S_OK;
         }
         if (FAILED(end)) {
             surface->HideStrip();
             owner_.marquee_strip_running_ = false;
-            return end;
+            if (IsDeviceLostResult(end)) {
+                return end;
+            }
+            Log::Warn("条带绘制提交失败 hr=" + WideToUtf8(FormatHResult(end)) +
+                      "，回退整窗轮播");
+            surface->FailStrip();
+            return S_OK;
         }
         owner_.marquee_content_valid_ = true;
         owner_.marquee_raster_title_ = request.title;
@@ -168,7 +187,7 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
     frame.corner_radius = 0.0f;
     frame.fade_dip = PeekTitleFadeDip(request.width);
     frame.cycle_dip = cycle_dip;
-    frame.strip_width_dip = cycle_dip * 3.0f;
+    frame.strip_width_dip = cycle_dip * static_cast<float>(kMarqueeStripCopies);
     frame.strip_height_dip = strip_height_dip;
     frame.speed_dip_per_second = island_timing::kMarqueeSpeedDipPerSecond;
     frame.start_phase_dip = start_phase;
@@ -184,7 +203,8 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
             owner_.marquee_strip_running_ = true;
         }
     } else {
-        surface->HideStrip();
+        // 条带应用失败（含 Apply 内部异常标记 Failed）：降级整窗回退，不升级为整窗设备重建
+        surface->FailStrip();
         owner_.marquee_strip_running_ = false;
     }
     return S_OK;
@@ -205,9 +225,18 @@ void IslandMarquee::UpdateMarqueePoll() {
         if (owner_.marquee_overflow_ && !owner_.frames_running()) {
             // 条带后端失败且本帧已走整窗回退路径：立即启动逐帧轮播，功能不降级
             owner_.StartFrames();
-        } else if (!owner_.marquee_overflow_ && owner_.marquee_poll_armed_) {
-            // 保留一拍定时器回投：下一次重绘切入整窗回退路径并启动帧循环
-            return;
+        } else if (!owner_.marquee_overflow_) {
+            if (owner_.marquee_poll_armed_) {
+                // 保留一拍定时器回投：下一次重绘切入整窗回退路径并启动帧循环
+                return;
+            }
+            if (owner_.marquee_request_.visible && owner_.hwnd() != nullptr) {
+                // 本帧刚登记条带请求但后端已失败：补发一拍定时器回投，
+                // 下一次重绘改走整窗回退路径，避免标题停留在缺失状态
+                owner_.marquee_poll_armed_ = true;
+                SetTimer(owner_.hwnd(), IslandWindow::kStripPollTimer, 20, nullptr);
+                return;
+            }
         }
     }
     if (owner_.marquee_poll_armed_) {

@@ -4,8 +4,10 @@
 
 namespace gw {
 
-// 条带轮播几何：周期 = 实测文字宽 + 间隔，条带表面容纳两份周期用于首尾同相循环；
-// 时长由速度推导，体系内不出现帧率常量。
+// 条带表面容纳三份同相内容：任意起播相位都能覆盖视口，循环回绕前后画面一致；
+// 周期 = 实测文字宽 + 间隔，时长由速度推导，体系内不出现帧率常量。
+inline constexpr int kMarqueeStripCopies = 3;
+
 struct MarqueeStripGeometry {
     float cycle_dip{0.0f};
     float strip_width_dip{0.0f};
@@ -19,7 +21,7 @@ inline MarqueeStripGeometry ComputeMarqueeStripGeometry(float text_width_dip,
     const float width = std::max(0.0f, text_width_dip);
     const float gap = std::max(0.0f, gap_dip);
     geometry.cycle_dip = width + gap;
-    geometry.strip_width_dip = geometry.cycle_dip * 2.0f;
+    geometry.strip_width_dip = geometry.cycle_dip * static_cast<float>(kMarqueeStripCopies);
     geometry.duration_seconds =
         speed_dip_per_second > 0.0f ? geometry.cycle_dip / speed_dip_per_second : 0.0f;
     return geometry;

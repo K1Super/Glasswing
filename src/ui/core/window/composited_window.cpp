@@ -479,9 +479,23 @@ bool CompositedWindow::EnsureCompositorSurface() {
         Log::Info("合成器路径已被诊断开关禁用: " + WideToUtf8(class_name_));
         return false;
     }
-    if (compositor_surface_ && compositor_surface_->valid() &&
-        device_generation_ == graphics_.generation()) {
-        return true;
+    const bool existing_valid = compositor_surface_ && compositor_surface_->valid() &&
+                                device_generation_ == graphics_.generation();
+    switch (DecideCompositorProbe(existing_valid, graphics_.d2d_device() != nullptr)) {
+        case CompositorProbeDecision::ReuseExisting:
+            return true;
+        case CompositorProbeDecision::DeferForDevice:
+            // 图形设备尚未就绪（设备丢失或重建退避窗口）：属于暂时不可用，
+            // 不标记能力失败，交由设备恢复流程在重建后继续尝试合成器后端
+            if (compositor_surface_) {
+                compositor_surface_.reset();
+                surface_width_ = 0;
+                surface_height_ = 0;
+                device_generation_ = 0;
+            }
+            return false;
+        case CompositorProbeDecision::CreateSurface:
+            break;
     }
     compositor_surface_.reset();
     surface_width_ = 0;

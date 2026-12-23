@@ -329,6 +329,12 @@ void CompositorSurface::HideStrip() {
     }
 }
 
+void CompositorSurface::FailStrip() {
+    if (impl_ && impl_->strip) {
+        impl_->strip->Fail();
+    }
+}
+
 CompositorStrip::Load CompositorSurface::strip_load() {
     return impl_ && impl_->strip ? impl_->strip->load() : CompositorStrip::Load::Failed;
 }

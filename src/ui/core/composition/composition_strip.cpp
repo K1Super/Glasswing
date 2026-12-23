@@ -377,9 +377,12 @@ bool CompositorStrip::EnsureSurface(int width_px, int height_px, bool* created) 
         }
         return true;
     } catch (winrt::hresult_error const& error) {
-        Log::Warn("条带绘制表面创建失败 hr=" + HresultText(error.code()));
+        Log::Warn("条带绘制表面创建失败 hr=" + HresultText(error.code()) + "，回退整窗轮播");
+        Fail();
         return false;
     } catch (...) {
+        Log::Warn("条带绘制表面创建失败，回退整窗轮播");
+        Fail();
         return false;
     }
 }
@@ -527,13 +530,22 @@ bool CompositorStrip::Apply(const Frame& frame) {
         }
         return true;
     } catch (winrt::hresult_error const& error) {
-        Log::Warn("条带合成层应用失败 hr=" + HresultText(error.code()));
-        Hide();
+        Log::Warn("条带合成层应用失败 hr=" + HresultText(error.code()) + "，回退整窗轮播");
+        Fail();
         return false;
     } catch (...) {
-        Hide();
+        Log::Warn("条带合成层应用失败，回退整窗轮播");
+        Fail();
         return false;
     }
+}
+
+void CompositorStrip::Fail() {
+    if (!impl_) {
+        return;
+    }
+    impl_->load = Load::Failed;
+    Hide();
 }
 
 void CompositorStrip::Hide() {

@@ -64,6 +64,8 @@ public:
     bool Apply(const Frame& frame);
     // 隐藏视口并停止动画；再次显示时从相位 0 重新开始。
     void Hide();
+    // 运行期条带失败：标记后端不可用并隐藏，调用方据此回退整窗逐帧轮播且不再重试条带层。
+    void Fail();
 
 private:
     void StartAnimation(const Frame& frame);

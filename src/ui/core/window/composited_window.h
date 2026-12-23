@@ -186,7 +186,8 @@ private:
     LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
     bool EnsureTarget();
     bool EnsureSurface(int required_width, int required_height);
-    // 创建合成器后端；失败后该窗口不再重试，整体走 IDComposition 路径
+    // 创建合成器后端；仅真实能力失败后该窗口不再重试并整体走 IDComposition 路径，
+    // 图形设备暂时未就绪时延后到设备恢复后重试
     bool EnsureCompositorSurface();
     HRESULT BeginSurfaceDraw(Microsoft::WRL::ComPtr<ID2D1DeviceContext>* context, POINT* offset);
     HRESULT EndSurfaceDraw();
