@@ -161,13 +161,25 @@ void TestContentDropMediaReset() {
 
     MediaState media;
     media.artwork_span_ = 0.0f;
+    media.presence_ = 0.0f;
     media.pending_seek_seconds_ = 12.0;
-    media.Reset(ResetKind::Compact, true);
+    media.Reset(ResetKind::Compact, true, true);
     Check(media.artwork_span_ == 1.0f, "封面复位按快照吸附");
+    Check(media.presence_ == 1.0f && media.presence_target_ == 1.0f,
+          "媒体在场复位按快照吸附");
     Check(media.pending_seek_seconds_ < 0.0, "媒体复位清除 seek 提交窗口");
+    media.presence_ = 0.4f;
+    media.Reset(ResetKind::Compact, false, false);
+    Check(media.presence_ == 0.0f && media.presence_target_ == 0.0f,
+          "无媒体复位吸附到不在场");
+    Check(media.outgoing_snapshot_.snapshot == nullptr &&
+              media.swap_snapshot_.snapshot == nullptr && media.content_swap_ == 1.0f,
+          "媒体复位清空退场与换曲快照");
     media.artwork_span_ = 0.4f;
-    media.Reset(ResetKind::Modal, true);
+    media.presence_ = 0.4f;
+    media.Reset(ResetKind::Modal, true, true);
     Check(media.artwork_span_ == 0.4f, "抑制复位不改动封面槽进度");
+    Check(media.presence_ == 0.4f, "抑制复位不改动在场相位");
 }
 
 void TestSignalExitStartsFromCurrentFrame() {

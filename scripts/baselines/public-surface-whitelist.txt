@@ -202,3 +202,8 @@ EXTRA|4|WicFactoryCreationCount
 
 # 阶段 4（实机修复）：CF_DIB 位域布局解析（BI_BITFIELDS 标准 BGRA 掩码）。
 EXTRA|4|DibPixelLayout
+
+# 媒体在场过渡（本次）：MediaState::Reset 增加媒体在场入参；
+# 媒体快照身份判定纯函数落在既有策略头文件内。
+MISSING|4|void Reset(ResetKind kind, bool has_artwork);
+EXTRA|4|file:src/platform/media/media_snapshot_policy.h

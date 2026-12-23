@@ -14,6 +14,8 @@ constexpr float kHeaderHeight = 30.0f;
 constexpr float kItemHeight = 32.0f;
 constexpr float kSeparatorHeight = 9.0f;
 constexpr float kPad = 6.0f;
+// 标题行与选项行共用同一文字内缩，保证左边缘严格对齐
+constexpr float kTextInset = 12.0f;
 
 bool PointIn(const RectF& rect, float x, float y) {
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
@@ -201,7 +203,7 @@ void MenuWindow::Draw(Painter& painter, float width_dip, float height_dip) {
         const MenuItem& item = items_[static_cast<size_t>(row.item_index)];
         if (item.kind == MenuItem::Kind::Header) {
             RectF text_rect = row.rect;
-            text_rect.left += 4.0f;
+            text_rect.left += kTextInset;
             text_rect.top += 4.0f;
             painter.DrawText(item.label, TextStyle::CaptionStrong, palette_.text_tertiary,
                              text_rect, DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -221,8 +223,8 @@ void MenuWindow::Draw(Painter& painter, float width_dip, float height_dip) {
                                   palette_.chip);
         }
         RectF text_rect = row.rect;
-        text_rect.left += 12.0f;
-        text_rect.right -= 12.0f;
+        text_rect.left += kTextInset;
+        text_rect.right -= kTextInset;
         painter.DrawText(item.label, TextStyle::Body,
                          item.destructive ? palette_.danger : palette_.text_primary,
                          text_rect, DWRITE_TEXT_ALIGNMENT_LEADING,

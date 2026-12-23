@@ -107,7 +107,8 @@ void IslandWindow::ResetTransient(ResetKind kind) {
     domains_.content.Reset(kind);
     domains_.drop.Reset(kind);
     const MediaSnapshot* snapshot = content_controller_.MediaNow();
-    domains_.media.Reset(kind, snapshot != nullptr && snapshot->artwork);
+    domains_.media.Reset(kind, snapshot != nullptr && snapshot->available,
+                         snapshot != nullptr && snapshot->artwork);
 }
 
 void IslandWindow::SetDpiScale(float scale) {
@@ -150,6 +151,11 @@ void IslandWindow::NotifyHidden() {
     // 隐藏收敛后只属于可见期的提示与关闭观察必须收口；两者均幂等
     signal_presenter_.ClearSignal();
     click_away_.DisarmClickAway();
+    // 隐藏后媒体过渡不再有绘制消费者：释放保留快照并吸附相位，避免旧封面常驻
+    domains_.media.outgoing_snapshot_ = {};
+    domains_.media.swap_snapshot_ = {};
+    domains_.media.content_swap_ = 1.0f;
+    domains_.media.presence_ = domains_.media.presence_target_;
 }
 
 void IslandWindow::OpenPathAsync(const std::wstring& path) {
@@ -375,6 +381,38 @@ bool IslandWindow::OnFrame(float delta_seconds) {
             domains_.presentation.dock_hidden_ = domains_.presentation.dock_hidden_target_;
         }
         geometry_.ApplyGeometry();
+        busy = true;
+    }
+
+    // 媒体在场相位：出现/消失的交接由绘制层按该相位采样，推进保持线性，
+    // 曲线只在绘制层应用一次；收敛到 0 时释放退场保留快照
+    if (domains_.media.presence_ != domains_.media.presence_target_) {
+        const float unit = motion::ElapsedUnit(
+            static_cast<float>(now - domains_.media.presence_started_),
+            domains_.media.presence_duration_);
+        domains_.media.presence_ =
+            domains_.media.presence_from_ +
+            (domains_.media.presence_target_ - domains_.media.presence_from_) * unit;
+        if (unit >= 1.0f ||
+            std::abs(domains_.media.presence_ - domains_.media.presence_target_) < 0.002f) {
+            domains_.media.presence_ = domains_.media.presence_target_;
+            if (domains_.media.presence_target_ <= 0.0001f) {
+                domains_.media.outgoing_snapshot_ = {};
+            }
+        }
+        busy = true;
+    }
+
+    // 换曲交叉淡化：旧内容与退场快照在同一进度轴上，收敛后释放旧内容
+    if (domains_.media.content_swap_ < 1.0f) {
+        const float unit = motion::ElapsedUnit(
+            static_cast<float>(now - domains_.media.content_swap_started_),
+            island_timing::kMediaSwapSeconds);
+        domains_.media.content_swap_ = unit;
+        if (unit >= 1.0f) {
+            domains_.media.content_swap_ = 1.0f;
+            domains_.media.swap_snapshot_ = {};
+        }
         busy = true;
     }
 

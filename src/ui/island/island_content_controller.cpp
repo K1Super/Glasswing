@@ -2,6 +2,7 @@
 #include "ui/island/island_content_controller.h"
 #include "ui/island/island_window.h"
 
+#include "platform/media/media_snapshot_policy.h"
 #include "platform/media/media_timeline.h"
 #include "platform/storage/file_status.h"
 #include "platform/shell/shell_icon.h"
@@ -17,6 +18,27 @@ const MediaSnapshot* IslandContentController::MediaNow() const {
     return domains_.media.media_snapshot_.snapshot.get();
 }
 
+const MediaSnapshot* IslandContentController::MediaDisplay() const {
+    const MediaSnapshot* live = peers_.content_controller->MediaNow();
+    if (live != nullptr && live->available) {
+        return live;
+    }
+    // 媒体刚不可用时仍在退场：绘制继续读最后一份在场快照，相位收敛到 0 才释放
+    const MediaSnapshot* outgoing = domains_.media.outgoing_snapshot_.snapshot.get();
+    if (domains_.media.presence_ > 0.0001f && outgoing != nullptr && outgoing->available) {
+        return outgoing;
+    }
+    return nullptr;
+}
+
+const MediaSnapshot* IslandContentController::MediaSwapPrevious() const {
+    if (domains_.media.content_swap_ >= 0.999f) {
+        return nullptr;
+    }
+    const MediaSnapshot* previous = domains_.media.swap_snapshot_.snapshot.get();
+    return previous != nullptr && previous->available ? previous : nullptr;
+}
+
 bool IslandContentController::MediaPresent() const {
     const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
     return snapshot != nullptr && snapshot->available;
@@ -28,6 +50,16 @@ bool IslandContentController::DisplayPlaying() const {
     }
     const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
     return snapshot != nullptr && snapshot->available && snapshot->playing;
+}
+
+bool IslandContentController::DisplayPlayingVisual() const {
+    const MediaSnapshot* live = peers_.content_controller->MediaNow();
+    if (live != nullptr && live->available) {
+        return peers_.content_controller->DisplayPlaying();
+    }
+    // 退场淡出期沿用展示快照的最后播放态：图标不得在淡出途中翻成暂停
+    const MediaSnapshot* display = peers_.content_controller->MediaDisplay();
+    return display != nullptr && display->available && display->playing;
 }
 
 void IslandContentController::SyncArtworkSpan(bool animate) {
@@ -48,13 +80,45 @@ void IslandContentController::SyncArtworkSpan(bool animate) {
     host_.RequestFrames();
 }
 
+void IslandContentController::SyncMediaPresence(bool animate) {
+    const float target = peers_.content_controller->MediaPresent() ? 1.0f : 0.0f;
+    if (target == domains_.media.presence_target_) {
+        return;
+    }
+    domains_.media.presence_target_ = target;
+    domains_.media.presence_from_ = domains_.media.presence_;
+    domains_.media.presence_started_ = AnimationClockSeconds();
+    domains_.media.presence_duration_ = target > 0.5f
+                                            ? island_timing::kMediaPresenceInSeconds
+                                            : island_timing::kMediaPresenceOutSeconds;
+    // 交接上下文在目标变化瞬间采样一次并保持到过渡结束：
+    // 胶囊没有旧内容可直接淡入，速览/面板存在环境内容时走顺序交接
+    domains_.media.presence_handoff_ = domains_.presentation.state_ != IslandState::Compact;
+    if (!animate || !AnimationsEnabled() ||
+        std::abs(target - domains_.media.presence_) <= 0.001f) {
+        domains_.media.presence_ = target;
+        if (target <= 0.0001f) {
+            domains_.media.outgoing_snapshot_ = {};
+        }
+        return;
+    }
+    if (target > 0.5f) {
+        // 出现方向从文本起点接管：过渡期静态标题与收敛后的条带相位严格同源
+        domains_.marquee.marquee_title_.clear();
+        domains_.marquee.marquee_text_width_ = 0.0f;
+        domains_.media.content_swap_ = 1.0f;
+        domains_.media.swap_snapshot_ = {};
+    }
+    host_.RequestFrames();
+}
+
 double IslandContentController::DisplayDuration() const {
-    const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
+    const MediaSnapshot* snapshot = peers_.content_controller->MediaDisplay();
     return snapshot != nullptr ? snapshot->duration_seconds : 0.0;
 }
 
 double IslandContentController::DisplayPosition() const {
-    const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
+    const MediaSnapshot* snapshot = peers_.content_controller->MediaDisplay();
     if (snapshot == nullptr) {
         return 0.0;
     }
@@ -65,8 +129,11 @@ double IslandContentController::DisplayPosition() const {
     if (domains_.media.pending_seek_seconds_ >= 0.0 && AnimationClockSeconds() < domains_.media.pending_seek_until_) {
         return std::clamp(domains_.media.pending_seek_seconds_, 0.0, std::max(0.0, duration));
     }
+    // 退场淡出期没有 live 快照：进度冻结在最后位置，不继续外推也不跳回 0
+    const MediaSnapshot* live = peers_.content_controller->MediaNow();
+    const bool playing = live != nullptr && live->available && peers_.content_controller->DisplayPlaying();
     // 投影规则集中在一个纯函数里：界面与单测使用同一套外推与夹取语义
-    return ProjectMediaPosition(*snapshot, peers_.content_controller->DisplayPlaying(), GetTickCount64());
+    return ProjectMediaPosition(*snapshot, playing, GetTickCount64());
 }
 
 int IslandContentController::ItemCountFor(IslandTab tab) const {
@@ -346,6 +413,29 @@ void IslandContentController::OnMediaChanged() {
     domains_.media.media_snapshot_ = services_.media.Current();
     const MediaSnapshot* before = previous.snapshot.get();
     const MediaSnapshot* now = domains_.media.media_snapshot_.snapshot.get();
+    const bool before_live = before != nullptr && before->available;
+    const bool now_live = now != nullptr && now->available;
+    // 换曲交接：只有双方在场且相位稳定时启动，避免与在场交接在同一画面叠画
+    if (before_live && now_live && peers_.state_machine->IsSurfaceActive() &&
+        domains_.media.presence_ >= 0.999f && domains_.media.content_swap_ >= 0.999f &&
+        AnimationsEnabled() && MediaContentIdentityChanged(*before, *now)) {
+        domains_.media.swap_snapshot_ = previous;
+        domains_.media.content_swap_ = 0.0f;
+        domains_.media.content_swap_started_ = AnimationClockSeconds();
+        // 过渡期标题由静态交叉淡化承担，收敛后条带从文本起点接管
+        domains_.marquee.marquee_title_.clear();
+        domains_.marquee.marquee_text_width_ = 0.0f;
+    }
+    // 媒体退场：保留最后一份在场快照供相位淡出，收敛到 0 时才释放
+    if (before_live && !now_live) {
+        domains_.media.outgoing_snapshot_ = previous;
+        domains_.media.swap_snapshot_ = {};
+        domains_.media.content_swap_ = 1.0f;
+    } else if (!before_live && now_live) {
+        // 重新在场：退场残影立即作废，相位从当前值反向接续
+        domains_.media.outgoing_snapshot_ = {};
+    }
+    peers_.content_controller->SyncMediaPresence(peers_.state_machine->IsSurfaceActive());
     // 封面槽目标跟随快照：播放中切歌的无封面/有封面切换必须连续过渡
     peers_.content_controller->SyncArtworkSpan(peers_.state_machine->IsSurfaceActive());
     // 快照已经反映点击结果：乐观状态立即退场，交还给真实的播放态
@@ -376,6 +466,11 @@ void IslandContentController::OnMediaChanged() {
     // 播放态会改变徽记目标形态，必须推进帧循环才能看到振翅过渡
     if (peers_.state_machine->IsSurfaceActive()) {
         host_.RequestFrames();
+    }
+    // 媒体出现或开始播放是展示边沿：壳体若停在边缘条必须立即唤回，
+    // 不能等一秒一次的闲置看护，否则打开音乐后观感上仍是延迟出现
+    if (now != nullptr && now->available && peers_.content_controller->DisplayPlaying()) {
+        peers_.state_machine->RevealFromTop();
     }
     peers_.content_controller->RefreshUnlessDragOut();
 }

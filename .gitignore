@@ -10,8 +10,11 @@ dist/
 CMakeUserPresets.json
 build-full.log
 
-# 生成物：公开面快照每次检查都会重写，仅 baseline 与 whitelist 入库
-docs/public-surface-snapshot.txt
+# 设计与审计文档
+docs/
+
+# 公开面快照每次检查都会重写；仅 scripts/baselines 下的 baseline 与 whitelist 入库
+scripts/baselines/public-surface-snapshot.txt
 
 # 崩溃转储与本地日志不进入版本库
 *.dmp

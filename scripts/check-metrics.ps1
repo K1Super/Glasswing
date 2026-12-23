@@ -1,7 +1,7 @@
 # Layout metrics guard (ASCII only).
 # Rule: layout constexprs (kWidth/kHeight/kRadius/kGap/kPad/...) may only be
 # declared under src/ui/core/metrics. Legacy files are listed one per line in
-# docs/metrics-whitelist.txt and must be removed as they migrate.
+# scripts/baselines/metrics-whitelist.txt and must be removed as they migrate.
 # Also rejects a second "namespace metric" declaration outside the metrics home.
 # Exit code 1 when a violation exists.
 
@@ -13,7 +13,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (-not $Whitelist) { $Whitelist = Join-Path $Root 'docs/metrics-whitelist.txt' }
+if (-not $Whitelist) { $Whitelist = Join-Path $Root 'scripts/baselines/metrics-whitelist.txt' }
 
 $uiRoot = Join-Path $Root 'src/ui'
 $metricsHome = 'src/ui/core/metrics/'

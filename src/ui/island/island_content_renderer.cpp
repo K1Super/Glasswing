@@ -418,27 +418,91 @@ void IslandContentRenderer::DrawArtworkNote(Painter& painter, const RectF& rect,
 }
 
 void IslandContentRenderer::DrawMedia(Painter& painter, const IslandLayout& layout) {
-    const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
-    if (snapshot == nullptr || !snapshot->available) {
-        peers_.renderer->DrawEmptyMedia(painter, layout);
+    const float presence = domains_.media.presence_;
+    // 面板空态与媒体内容按同一在场相位顺序交接：旧内容先退场，媒体内容后入场
+    const float media_alpha = MediaPresenceAlpha(presence, true);
+    const float ambient_alpha = AmbientPresenceAlpha(presence);
+    if (ambient_alpha > 0.004f) {
+        peers_.renderer->DrawEmptyMedia(painter, layout, ambient_alpha);
+    }
+    const MediaSnapshot* snapshot = peers_.content_controller->MediaDisplay();
+    if (snapshot == nullptr || media_alpha <= 0.004f) {
         return;
     }
 
-    if (snapshot->artwork) {
-        painter.DrawImage(snapshot->artwork, layout.art, 1.0f, 14.0f);
+    const MediaSnapshot* previous = peers_.content_controller->MediaSwapPrevious();
+    const float swap = domains_.media.content_swap_;
+    const bool swap_active = previous != nullptr && swap < 0.999f;
+    const float swap_out = MediaSwapOutAlpha(swap);
+    const float swap_in = MediaSwapInAlpha(swap);
+    const auto title_of = [](const MediaSnapshot& value) {
+        return value.title.empty() ? std::wstring(L"未知曲目") : value.title;
+    };
+
+    const bool art_crossfade =
+        swap_active && previous->artwork != nullptr && snapshot->artwork != nullptr &&
+        previous->artwork->id != snapshot->artwork->id;
+    if (art_crossfade) {
+        painter.DrawImage(previous->artwork, layout.art, media_alpha * swap_out, 14.0f);
+        painter.DrawImage(snapshot->artwork, layout.art, media_alpha * swap_in, 14.0f);
+    } else if (snapshot->artwork != nullptr) {
+        painter.DrawImage(snapshot->artwork, layout.art, media_alpha, 14.0f);
+    } else if (swap_active && previous->artwork != nullptr) {
+        // 新快照暂无封面：旧封面在交接期内淡出，避免瞬间消失
+        painter.DrawImage(previous->artwork, layout.art, media_alpha * swap_out, 14.0f);
     } else {
-        painter.FillRounded(layout.art, 14.0f, domains_.appearance.island_.fill);
-        peers_.content_renderer->DrawArtworkNote(painter, layout.art, 1.0f);
+        painter.FillRounded(layout.art, 14.0f,
+                            ScaleAlpha(domains_.appearance.island_.fill, media_alpha));
+        peers_.content_renderer->DrawArtworkNote(painter, layout.art, media_alpha);
     }
 
-    painter.DrawText(snapshot->title.empty() ? L"未知曲目" : snapshot->title,
-                     TextStyle::Title2, domains_.appearance.island_.text_primary, layout.title,
-                     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    painter.DrawText(MediaSecondaryLabel(snapshot->artist, snapshot->source_app),
-                     TextStyle::Body, domains_.appearance.island_.text_secondary, layout.artist,
-                     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    painter.DrawText(peers_.content_controller->DisplayPlaying() ? L"正在播放" : L"已暂停", TextStyle::Caption,
-                     domains_.appearance.island_.text_tertiary, layout.meta, DWRITE_TEXT_ALIGNMENT_LEADING,
+    // 标题与歌手换曲交叉淡化；文本相同只画一次，避免叠画中途变暗
+    const std::wstring title = title_of(*snapshot);
+    const bool title_changed = swap_active && title_of(*previous) != title;
+    if (title_changed) {
+        painter.DrawText(title_of(*previous), TextStyle::Title2,
+                         ScaleAlpha(domains_.appearance.island_.text_primary,
+                                    media_alpha * swap_out),
+                         layout.title, DWRITE_TEXT_ALIGNMENT_LEADING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+        painter.DrawText(title, TextStyle::Title2,
+                         ScaleAlpha(domains_.appearance.island_.text_primary,
+                                    media_alpha * swap_in),
+                         layout.title, DWRITE_TEXT_ALIGNMENT_LEADING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    } else {
+        painter.DrawText(title, TextStyle::Title2,
+                         ScaleAlpha(domains_.appearance.island_.text_primary, media_alpha),
+                         layout.title, DWRITE_TEXT_ALIGNMENT_LEADING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    }
+
+    const std::wstring artist = MediaSecondaryLabel(snapshot->artist, snapshot->source_app);
+    const bool artist_changed =
+        swap_active &&
+        MediaSecondaryLabel(previous->artist, previous->source_app) != artist;
+    if (artist_changed) {
+        painter.DrawText(MediaSecondaryLabel(previous->artist, previous->source_app),
+                         TextStyle::Body,
+                         ScaleAlpha(domains_.appearance.island_.text_secondary,
+                                    media_alpha * swap_out),
+                         layout.artist, DWRITE_TEXT_ALIGNMENT_LEADING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+        painter.DrawText(artist, TextStyle::Body,
+                         ScaleAlpha(domains_.appearance.island_.text_secondary,
+                                    media_alpha * swap_in),
+                         layout.artist, DWRITE_TEXT_ALIGNMENT_LEADING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    } else {
+        painter.DrawText(artist, TextStyle::Body,
+                         ScaleAlpha(domains_.appearance.island_.text_secondary, media_alpha),
+                         layout.artist, DWRITE_TEXT_ALIGNMENT_LEADING,
+                         DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    }
+    painter.DrawText(peers_.content_controller->DisplayPlayingVisual() ? L"正在播放" : L"已暂停",
+                     TextStyle::Caption,
+                     ScaleAlpha(domains_.appearance.island_.text_tertiary, media_alpha),
+                     layout.meta, DWRITE_TEXT_ALIGNMENT_LEADING,
                      DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
     const double duration = snapshot->duration_seconds;
@@ -452,23 +516,28 @@ void IslandContentRenderer::DrawMedia(Painter& painter, const IslandLayout& layo
     const RectF track{layout.progress_track.left, center_y - kTrackThickness * 0.5f,
                       layout.progress_track.right, center_y + kTrackThickness * 0.5f};
     painter.FillRounded(track, kTrackThickness * 0.5f,
-                        WithAlpha(domains_.appearance.island_.text_primary, 0.14f));
+                        ScaleAlpha(domains_.appearance.island_.text_primary,
+                                   0.14f * media_alpha));
     if (fraction > 0.0f) {
         const float fill_right = track.left + track.width() * fraction;
         if (fill_right - track.left > 0.75f) {
             painter.FillRounded({track.left, track.top, fill_right, track.bottom},
                                 kTrackThickness * 0.5f,
-                                WithAlpha(domains_.appearance.island_.text_primary, 0.88f));
+                                ScaleAlpha(domains_.appearance.island_.text_primary,
+                                           0.88f * media_alpha));
         }
     }
     if (active) {
         const float thumb_x = track.left + track.width() * fraction;
-        painter.FillEllipse(thumb_x, center_y, 3.5f, 3.5f, domains_.appearance.island_.text_primary);
+        painter.FillEllipse(thumb_x, center_y, 3.5f, 3.5f,
+                            ScaleAlpha(domains_.appearance.island_.text_primary, media_alpha));
     }
 
     const float label_top = layout.progress_track.bottom + 4.0f;
     const D2D1_COLOR_F time_color =
-        active ? domains_.appearance.island_.text_secondary : domains_.appearance.island_.text_tertiary;
+        ScaleAlpha(active ? domains_.appearance.island_.text_secondary
+                          : domains_.appearance.island_.text_tertiary,
+                   media_alpha);
     painter.DrawText(FormatDuration(position), TextStyle::Micro, time_color,
                      {layout.progress_track.left, label_top, layout.progress_track.right,
                       label_top + 16.0f},
@@ -490,11 +559,14 @@ void IslandContentRenderer::DrawMedia(Painter& painter, const IslandLayout& layo
         play_fill = MixColor(domains_.appearance.island_.fill, domains_.appearance.island_.fill_strong, play_hover);
     }
     painter.FillGlassEllipse(play_center_x, play_center_y, 21.0f, 21.0f, play_fill,
-                             domains_.appearance.island_.chip);
-    peers_.renderer->DrawPlayGlyph(painter, layout.play, peers_.content_controller->DisplayPlaying(),
-                  snapshot->can_toggle ? domains_.appearance.island_.text_primary
-                                       : WithAlpha(domains_.appearance.island_.text_tertiary, 0.5f),
-                  1.0f);
+                             domains_.appearance.island_.chip, media_alpha);
+    peers_.renderer->DrawPlayGlyph(
+        painter, layout.play, peers_.content_controller->DisplayPlayingVisual(),
+        ScaleAlpha(snapshot->can_toggle
+                       ? domains_.appearance.island_.text_primary
+                       : WithAlpha(domains_.appearance.island_.text_tertiary, 0.5f),
+                   media_alpha),
+        1.0f);
 
     const bool previous_pressed =
         peers_.input->IsPressed(IslandHit{IslandHit::Kind::Previous, -1, true});
@@ -502,31 +574,41 @@ void IslandContentRenderer::DrawMedia(Painter& painter, const IslandLayout& layo
     if (previous_pressed) {
         painter.FillGlassEllipse((layout.previous.left + layout.previous.right) * 0.5f,
                                  (layout.previous.top + layout.previous.bottom) * 0.5f, 18.0f,
-                                 18.0f, domains_.appearance.island_.fill_strong, domains_.appearance.island_.chip);
+                                 18.0f, domains_.appearance.island_.fill_strong,
+                                 domains_.appearance.island_.chip, media_alpha);
     } else if (previous_hover > 0.02f) {
         painter.FillGlassEllipse((layout.previous.left + layout.previous.right) * 0.5f,
                                  (layout.previous.top + layout.previous.bottom) * 0.5f, 18.0f,
-                                 18.0f, domains_.appearance.island_.fill, domains_.appearance.island_.chip,
-                                 previous_hover);
+                                 18.0f, domains_.appearance.island_.fill,
+                                 domains_.appearance.island_.chip,
+                                 previous_hover * media_alpha);
     }
-    peers_.renderer->DrawSkipGlyph(painter, layout.previous, false,
-                  snapshot->can_previous ? domains_.appearance.island_.text_primary
-                                         : WithAlpha(domains_.appearance.island_.text_tertiary, 0.4f));
+    peers_.renderer->DrawSkipGlyph(
+        painter, layout.previous, false,
+        ScaleAlpha(snapshot->can_previous
+                       ? domains_.appearance.island_.text_primary
+                       : WithAlpha(domains_.appearance.island_.text_tertiary, 0.4f),
+                   media_alpha));
 
     const bool next_pressed = peers_.input->IsPressed(IslandHit{IslandHit::Kind::Next, -1, true});
     const float next_hover = domains_.gesture.hover_.Alpha(12);
     if (next_pressed) {
         painter.FillGlassEllipse((layout.next.left + layout.next.right) * 0.5f,
                                  (layout.next.top + layout.next.bottom) * 0.5f, 18.0f, 18.0f,
-                                 domains_.appearance.island_.fill_strong, domains_.appearance.island_.chip);
+                                 domains_.appearance.island_.fill_strong,
+                                 domains_.appearance.island_.chip, media_alpha);
     } else if (next_hover > 0.02f) {
         painter.FillGlassEllipse((layout.next.left + layout.next.right) * 0.5f,
                                  (layout.next.top + layout.next.bottom) * 0.5f, 18.0f, 18.0f,
-                                 domains_.appearance.island_.fill, domains_.appearance.island_.chip, next_hover);
+                                 domains_.appearance.island_.fill, domains_.appearance.island_.chip,
+                                 next_hover * media_alpha);
     }
-    peers_.renderer->DrawSkipGlyph(painter, layout.next, true,
-                  snapshot->can_next ? domains_.appearance.island_.text_primary
-                                     : WithAlpha(domains_.appearance.island_.text_tertiary, 0.4f));
+    peers_.renderer->DrawSkipGlyph(
+        painter, layout.next, true,
+        ScaleAlpha(snapshot->can_next
+                       ? domains_.appearance.island_.text_primary
+                       : WithAlpha(domains_.appearance.island_.text_tertiary, 0.4f),
+                   media_alpha));
 }
 
 }  // namespace gw

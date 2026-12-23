@@ -42,11 +42,18 @@ public:
     void RequestFileIcons();
     void PollFileStatus();
     const MediaSnapshot* MediaNow() const;
+    // 绘制用展示快照：live 不可用但仍在退场时回退到最后一份在场快照
+    const MediaSnapshot* MediaDisplay() const;
+    // 换曲交叉淡化的旧内容；不在换曲期返回 nullptr
+    const MediaSnapshot* MediaSwapPrevious() const;
     bool MediaPresent() const;
     bool DisplayPlaying() const;
+    // 绘制用播放态：退场淡出期沿用展示快照的最后播放态，避免图标中途翻转
+    bool DisplayPlayingVisual() const;
     double DisplayDuration() const;
     double DisplayPosition() const;
     void SyncArtworkSpan(bool animate);
+    void SyncMediaPresence(bool animate);
     void OnFilePollTimer();
 
 };

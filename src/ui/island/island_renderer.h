@@ -32,7 +32,7 @@ public:
     void DrawExpanded(Painter& painter, bool allow_tab_transition);
     void DrawHeader(Painter& painter, const IslandLayout& layout);
     void DrawToast(Painter& painter, const IslandLayout& layout);
-    void DrawEmptyMedia(Painter& painter, const IslandLayout& layout);
+    void DrawEmptyMedia(Painter& painter, const IslandLayout& layout, float alpha = 1.0f);
     void DrawPlayGlyph(Painter& painter, const RectF& rect, bool playing,
                        const D2D1_COLOR_F& color, float scale);
     void DrawSkipGlyph(Painter& painter, const RectF& rect, bool forward,

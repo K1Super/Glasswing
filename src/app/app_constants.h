@@ -48,6 +48,9 @@ inline constexpr uint64_t kSceneIdleFallbackMs = 30000;
 inline constexpr uint32_t kSceneIdleInputMs = 30000;
 inline constexpr uint64_t kSceneReportIntervalMs = 60000;
 inline constexpr uint32_t kSceneReportCommitThreshold = 4;
+// 媒体会话事件合并：同一动作的多条事件折叠成一次强制刷新
+inline constexpr UINT kMediaEventTimer = 7;
+inline constexpr UINT kMediaEventCoalesceMs = 80;
 inline constexpr uint64_t kIconRetryCooldownMs = 30000;
 
 }  // namespace gw

@@ -182,6 +182,7 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
     frame.speed_dip_per_second = metric::kIslandMarqueeSpeedDipPerSecond;
     frame.start_phase_dip = start_phase;
     frame.restart_animation = restart;
+    frame.opacity = request.opacity;
     switch (surface->ApplyStrip(frame)) {
         case CompositorStrip::ApplyResult::Applied:
             // 已在当前相位起播：条带占据标题，整片路径不再绘制文字
@@ -284,7 +285,8 @@ bool IslandMarquee::RegisterFrameRequest(Painter& painter,
                                         float text_span,
                                         const RectF& title_band,
                                         float content,
-                                        bool freeze_marquee) {
+                                        bool freeze_marquee,
+                                        float opacity) {
     if (!freeze_marquee && domains_.marquee.marquee_title_ != title) {
         // 曲目变化：重新测宽并从起点开始条带滚动，长标题循环展示
         domains_.marquee.marquee_title_ = title;
@@ -316,6 +318,8 @@ bool IslandMarquee::RegisterFrameRequest(Painter& painter,
     request.width = text_span;
     request.height = title_band.height();
     request.color = ScaleAlpha(domains_.appearance.island_.text_primary, content);
+    // 媒体退场期条带继续承载标题，整体透明度由合成器视口承担，不重栅格化文字
+    request.opacity = std::clamp(opacity, 0.0f, 1.0f);
     domains_.marquee.marquee_request_ = std::move(request);
     return true;
 }

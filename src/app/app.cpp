@@ -326,6 +326,7 @@ void App::Shutdown() {
         KillTimer(host_, kIslandExitTimer);
         KillTimer(host_, kDisplayChangeTimer);
         KillTimer(host_, kSceneTimer);
+        KillTimer(host_, kMediaEventTimer);
         WTSUnRegisterSessionNotification(host_);
         if (lifecycle_coordinator_) {
             lifecycle_coordinator_->DisarmTimers();
@@ -474,6 +475,13 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 lifecycle_coordinator_->OnDisplayChangeTimer();
             } else if (wparam == kSceneTimer) {
                 scene_controller_->OnSceneTimer();
+            } else if (wparam == kMediaEventTimer) {
+                KillTimer(host_, kMediaEventTimer);
+                // 合并窗口期间状态可能变化：到点按当前可见性与抑制重新裁决
+                if (!exiting_ && !shutting_down_ && preferences_.island_visible &&
+                    GuardAvailability() == IslandAvailability::Clear) {
+                    media_.Refresh(true);
+                }
             } else if (wparam == kClipboardRetryTimer) {
                 clipboard_.RetryPending();
             }
@@ -535,6 +543,13 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case msg::kMediaSnapshot:
             if (island_) {
                 island_->OnMediaChanged();
+            }
+            return 0;
+        case msg::kMediaEvent:
+            // 媒体会话事件只重置合并窗口：抑制与隐藏期不响应，恢复由既有仲裁触发刷新
+            if (!exiting_ && !shutting_down_ && preferences_.island_visible &&
+                GuardAvailability() == IslandAvailability::Clear) {
+                SetTimer(host_, kMediaEventTimer, kMediaEventCoalesceMs, nullptr);
             }
             return 0;
         case msg::kClipboardChanged:

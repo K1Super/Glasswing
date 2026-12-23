@@ -190,10 +190,20 @@ void DropState::Reset(ResetKind kind) {
     }
 }
 
-void MediaState::Reset(ResetKind kind, bool has_artwork) {
+void MediaState::Reset(ResetKind kind, bool media_present, bool has_artwork) {
     pending_seek_seconds_ = -1.0;
     pending_seek_until_ = 0.0;
     if (kind == ResetKind::Compact) {
+        // 复位即吸附到当前事实：下一次展示不带入场过渡，也不保留上一场残影
+        presence_target_ = media_present ? 1.0f : 0.0f;
+        presence_ = presence_target_;
+        presence_from_ = presence_;
+        presence_started_ = 0.0;
+        presence_handoff_ = false;
+        outgoing_snapshot_ = {};
+        swap_snapshot_ = {};
+        content_swap_ = 1.0f;
+        content_swap_started_ = 0.0;
         artwork_span_target_ = has_artwork ? 1.0f : 0.0f;
         artwork_span_ = artwork_span_target_;
         artwork_span_from_ = artwork_span_;

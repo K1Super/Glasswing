@@ -32,6 +32,8 @@ public:
         // 起播相位（0..cycle）：提示冻结结束后从冻结相位接续，避免标题跳回起点
         float start_phase_dip{0.0f};
         bool restart_animation{false};
+        // 视口整体不透明度：媒体退场时条带继续承载标题并淡出，不重栅格化文字
+        float opacity{1.0f};
     };
 
     // Pending：效果工厂编译中；Ready：可用于滚动；

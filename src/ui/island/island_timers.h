@@ -69,6 +69,11 @@ constexpr float kCopiedFeedbackSeconds = 1.2f;
 // 封面槽出现或消失的过渡时长：标题让位/回收必须连续，不能跳字
 constexpr float kArtworkSpanSeconds = 0.18f;
 
+// 媒体在场相位：出现从容、消失干脆；换曲交叉淡化复用消失级的短节奏
+constexpr float kMediaPresenceInSeconds = 0.22f;
+constexpr float kMediaPresenceOutSeconds = 0.18f;
+constexpr float kMediaSwapSeconds = 0.18f;
+
 // 长标题轮播：横向速度与两份内容间隔。
 // 运动由合成器条带按速度与周期推进，体系内不存在重绘帧率与循环预算。
 

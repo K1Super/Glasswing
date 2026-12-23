@@ -34,6 +34,8 @@ inline constexpr UINT kStagingMoveDone = WM_APP + 220;
 inline constexpr UINT kImmersiveChanged = WM_APP + 221;
 // 外壳环境快照更新：采集线程发布新的主屏/工作区/DPI/任务栏快照后通知宿主窗口
 inline constexpr UINT kEnvironmentChanged = WM_APP + 222;
+// 系统媒体会话事件：工作线程只投递信号，界面线程按合并窗口触发强制刷新
+inline constexpr UINT kMediaEvent = WM_APP + 223;
 
 inline constexpr wchar_t kSingleInstanceMessage[] = L"Glasswing.SingleInstance.OpenIsland";
 

@@ -4,6 +4,7 @@
 #include "platform/backdrop/backdrop_stats.h"
 #include "platform/desktop/catalog_events.h"
 #include "base/bounded_map.h"
+#include "base/image.h"
 #include "base/lifetime_token.h"
 #include "base/log.h"
 #include "base/log_internal.h"
@@ -18,6 +19,8 @@
 #include "platform/imaging/image_decode.h"
 #include "platform/immersive/immersive_schedule.h"
 #include "platform/media/async_wait.h"
+#include "platform/media/media_snapshot_policy.h"
+#include "platform/media/media_subscription_policy.h"
 #include "platform/media/media_source.h"
 #include "platform/media/media_timeline.h"
 #include "platform/storage/persistence.h"
@@ -1186,6 +1189,89 @@ void TestMediaTimeline() {
               0.0f, 0.001f, "无时长时不产生越界进度");
 }
 
+void TestMediaSnapshotPolicy() {
+    gw::MediaSnapshot base;
+    base.available = true;
+    base.playing = true;
+    base.can_toggle = true;
+    base.can_previous = true;
+    base.can_next = true;
+    base.can_seek = true;
+    base.title = L"不哭";
+    base.artist = L"王心凌";
+    base.source_app = L"Microsoft.ZuneMusic";
+    base.duration_seconds = 200.0;
+    base.position_seconds = 30.0;
+    base.playback_rate = 1.0;
+    base.captured_ms = 1000;
+
+    gw::MediaSnapshot same = base;
+    same.position_seconds = 180.0;
+    same.captured_ms = 9000;
+    Check(gw::MediaSnapshotSameContent(base, same), "位置与捕获时刻不触发内容发布");
+
+    gw::MediaSnapshot changed = base;
+    changed.title = L"下一页";
+    Check(!gw::MediaSnapshotSameContent(base, changed), "标题变化视为内容变化");
+    changed = base;
+    changed.artist = L"未知";
+    Check(!gw::MediaSnapshotSameContent(base, changed), "歌手变化视为内容变化");
+    changed = base;
+    changed.source_app = L"Spotify";
+    Check(!gw::MediaSnapshotSameContent(base, changed), "来源应用变化视为内容变化");
+    changed = base;
+    changed.playing = false;
+    Check(!gw::MediaSnapshotSameContent(base, changed), "播放态变化视为内容变化");
+    changed = base;
+    changed.can_next = false;
+    Check(!gw::MediaSnapshotSameContent(base, changed), "可用控制变化视为内容变化");
+    changed = base;
+    changed.available = false;
+    Check(!gw::MediaSnapshotSameContent(base, changed), "可用性变化视为内容变化");
+    changed = base;
+    changed.playback_rate = 1.5;
+    Check(!gw::MediaSnapshotSameContent(base, changed), "变速播放必须重新发布");
+    changed = base;
+    changed.duration_seconds = 201.0;
+    Check(!gw::MediaSnapshotSameContent(base, changed), "时长变化超过阈值必须重新发布");
+    changed = base;
+    changed.duration_seconds = 200.2;
+    Check(gw::MediaSnapshotSameContent(base, changed), "时长微差视为同一曲目");
+
+    const gw::ImageRef artwork_a = gw::MakeImageRef(1, 1, std::vector<std::uint8_t>(4, 0), 11);
+    const gw::ImageRef artwork_b = gw::MakeImageRef(1, 1, std::vector<std::uint8_t>(4, 0), 12);
+    Check(artwork_a != nullptr && artwork_b != nullptr, "构造测试封面");
+    gw::MediaSnapshot with_art = base;
+    with_art.artwork = artwork_a;
+    gw::MediaSnapshot with_same_art = base;
+    with_same_art.artwork = artwork_a;
+    gw::MediaSnapshot with_other_art = base;
+    with_other_art.artwork = artwork_b;
+    Check(gw::MediaSnapshotSameContent(with_art, with_same_art), "同一封面引用视为同内容");
+    Check(!gw::MediaSnapshotSameContent(with_art, with_other_art), "封面身份变化视为内容变化");
+    Check(!gw::MediaSnapshotSameContent(base, with_art), "封面从无到有视为内容变化");
+
+    gw::MediaArtworkDecision artwork_plan = gw::PlanArtworkRefresh(true, false, true, false);
+    Check(artwork_plan.clear_cached && artwork_plan.reload, "签名变化清空缓存并重载封面");
+    artwork_plan = gw::PlanArtworkRefresh(false, true, true, false);
+    Check(artwork_plan.clear_cached && artwork_plan.reload, "会话变化清空缓存并重载封面");
+    artwork_plan = gw::PlanArtworkRefresh(false, false, true, false);
+    Check(!artwork_plan.clear_cached && !artwork_plan.reload, "同曲同会话沿用缓存封面");
+    artwork_plan = gw::PlanArtworkRefresh(false, false, false, true);
+    Check(!artwork_plan.clear_cached && artwork_plan.reload, "无封面且冷却到期只重试加载");
+    artwork_plan = gw::PlanArtworkRefresh(false, false, true, true);
+    Check(!artwork_plan.clear_cached && !artwork_plan.reload, "已有封面不因冷却重试");
+    artwork_plan = gw::PlanArtworkRefresh(false, false, false, false);
+    Check(!artwork_plan.clear_cached && !artwork_plan.reload, "无封面未到冷却不重试");
+}
+
+void TestMediaSubscriptionPolicy() {
+    Check(gw::SubscriptionRetryDue(0, 0), "无失败记录时立即允许订阅");
+    Check(!gw::SubscriptionRetryDue(1000, 2000), "冷却期内不再尝试订阅");
+    Check(gw::SubscriptionRetryDue(2000, 2000), "冷却到期允许补挂");
+    Check(gw::SubscriptionRetryDue(5000, 2000), "冷却过期后继续允许重试");
+}
+
 void TestIslandLayout() {
     const gw::IslandMetrics compact = gw::MetricsFor(gw::IslandState::Compact);
     const gw::IslandMetrics peek = gw::MetricsFor(gw::IslandState::Peek);
@@ -1329,6 +1415,58 @@ void TestIdleHideDecision() {
         Check(!gw::EvaluateIdleHide(true, can_auto_hide, already_hidden, idle).hide,
               "播放中任意界面状态都不收起");
     }
+}
+
+void TestMediaPresenceTransition() {
+    // 徽记锚点只由形态决定：媒体出现/消失不改变屏幕坐标
+    const gw::PeekBrandLayout compact_brand = gw::ComputePeekBrandLayout(0.0f);
+    const gw::PeekBrandLayout peek_brand = gw::ComputePeekBrandLayout(1.0f);
+    CheckNear(compact_brand.x, peek_brand.x, 0.001f, "徽记锚点与形态插值无关");
+    CheckNear(compact_brand.x, 18.0f, 0.001f, "徽记锚点固定为窗口内边距加 14");
+    CheckNear(compact_brand.size, 18.0f, 0.001f, "胶囊徽记尺寸");
+    CheckNear(peek_brand.size, 20.0f, 0.001f, "速览徽记尺寸");
+
+    // 在场交接：无旧内容直接淡入；有旧内容时两段不重叠
+    CheckNear(gw::MediaPresenceAlpha(0.0f, false), 0.0f, 0.001f, "胶囊媒体起点透明");
+    CheckNear(gw::MediaPresenceAlpha(1.0f, false), 1.0f, 0.001f, "胶囊媒体终点完整");
+    CheckNear(gw::MediaPresenceAlpha(0.82f, false), 1.0f, 0.001f, "胶囊媒体淡入完成点");
+    CheckNear(gw::MediaPresenceAlpha(0.39f, true), 0.0f, 0.001f, "交接期媒体尚未入场");
+    CheckNear(gw::MediaPresenceAlpha(0.96f, true), 1.0f, 0.001f, "交接期媒体完成入场");
+    CheckNear(gw::AmbientPresenceAlpha(0.0f), 1.0f, 0.001f, "旧内容起点完整");
+    CheckNear(gw::AmbientPresenceAlpha(0.34f), 0.0f, 0.001f, "旧内容退场完成点");
+    Check(gw::AmbientPresenceAlpha(0.17f) > 0.0f && gw::AmbientPresenceAlpha(0.17f) < 1.0f,
+          "旧内容退场连续");
+    Check(gw::MediaPresenceAlpha(0.37f, true) <= 0.001f &&
+              gw::AmbientPresenceAlpha(0.37f) <= 0.001f,
+          "交接窗口内两族内容不叠画");
+
+    // 换曲交叉淡化：旧内容先退场、新内容后入场
+    CheckNear(gw::MediaSwapOutAlpha(0.0f), 1.0f, 0.001f, "换曲旧内容起点完整");
+    CheckNear(gw::MediaSwapInAlpha(0.0f), 0.0f, 0.001f, "换曲新内容起点透明");
+    CheckNear(gw::MediaSwapOutAlpha(0.42f), 0.0f, 0.001f, "换曲旧内容退场完成点");
+    CheckNear(gw::MediaSwapInAlpha(0.42f), 0.0f, 0.001f, "换曲新内容尚未入场");
+    CheckNear(gw::MediaSwapOutAlpha(1.0f), 0.0f, 0.001f, "换曲旧内容终点透明");
+    CheckNear(gw::MediaSwapInAlpha(1.0f), 1.0f, 0.001f, "换曲新内容终点完整");
+
+    // 曲目身份只看标题/歌手/来源，封面由封面槽相位负责
+    gw::MediaSnapshot first;
+    first.available = true;
+    first.title = L"第一首";
+    first.artist = L"歌手";
+    first.source_app = L"app";
+    gw::MediaSnapshot second = first;
+    Check(!gw::MediaContentIdentityChanged(first, second), "同曲目不触发内容交接");
+    second.title = L"第二首";
+    Check(gw::MediaContentIdentityChanged(first, second), "标题变化触发内容交接");
+    second = first;
+    second.artist = L"另一位歌手";
+    Check(gw::MediaContentIdentityChanged(first, second), "歌手变化触发内容交接");
+    second = first;
+    second.source_app = L"another";
+    Check(gw::MediaContentIdentityChanged(first, second), "来源变化触发内容交接");
+    second = first;
+    second.available = false;
+    Check(!gw::MediaContentIdentityChanged(first, second), "可用性变化不触发内容交接");
 }
 
 void TestMarqueeStrip() {
@@ -3044,8 +3182,11 @@ int main() {
     TestScreenshotIndex();
     TestClipboardIndex();
     TestMediaTimeline();
+    TestMediaSnapshotPolicy();
+    TestMediaSubscriptionPolicy();
     TestMediaSource();
     TestIdleHideDecision();
+    TestMediaPresenceTransition();
     TestMarqueeStrip();
     TestPersistence(root);
     TestIndexWriter();

@@ -36,7 +36,6 @@ float Lerp(float from, float to, float unit) {
 
 void DrawSignalTextLayers(Painter& painter,
                           const IslandPalette& island,
-                          bool media,
                           float content_width,
                           float content_height,
                           float pad,
@@ -51,7 +50,8 @@ void DrawSignalTextLayers(Painter& painter,
                           float title_shift,
                           float detail_shift,
                           float alpha) {
-    const float anchor = media ? pad + 14.0f : pad + 12.0f;
+    // 与常驻徽记同源锚点：提示与媒体内容切换时文案左轴不跳
+    const float anchor = pad + 14.0f;
     const float title_left = anchor + 18.0f + 11.0f;
     const float content_right = pad + std::max(content_width, 0.0f);
     const float title_right = content_right - 28.0f;
@@ -269,35 +269,44 @@ float IslandRenderer::PeekFormT() const {
 void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
                                  float content_alpha, float brand_alpha, bool draw_brand,
                                  float layout_width, bool freeze_marquee) {
-    const bool media = peers_.content_controller->MediaPresent();
     const IslandMetrics compact = MetricsFor(IslandState::Compact);
     const IslandMetrics peek = MetricsFor(IslandState::Peek);
     const float unit = std::clamp(t, 0.0f, 1.0f);
     const float resolved_layout_width = layout_width >= 0.0f ? layout_width : domains_.presentation.metrics_.width;
     const float content = std::clamp(content_alpha, 0.0f, 1.0f);
-    // 媒体常驻胶囊与速览共用左对齐坐标系：宽度增长只是揭示更多内容，
-    // 不存在第二套布局参与叠画；无媒体时胶囊内容仍围绕壳体中心连续收合。
-    const float x_offset = media ? 0.0f : (resolved_layout_width - peek.width) * 0.5f;
-    painter.SetOffset(x_offset, y_offset);
-
+    const float presence = domains_.media.presence_;
+    const float media_alpha =
+        MediaPresenceAlpha(presence, domains_.media.presence_handoff_) * content;
+    const float ambient_alpha = AmbientPresenceAlpha(presence) * content;
+    const MediaSnapshot* snapshot = peers_.content_controller->MediaDisplay();
+    const MediaSnapshot* previous = peers_.content_controller->MediaSwapPrevious();
+    const float swap = domains_.media.content_swap_;
+    const bool swap_active = previous != nullptr && swap < 0.999f;
+    const float swap_out = MediaSwapOutAlpha(swap);
+    const float swap_in = MediaSwapInAlpha(swap);
+    const bool draw_media = snapshot != nullptr && media_alpha > 0.004f;
     const float center_y = metric::kWindowPad + domains_.presentation.metrics_.height * 0.5f;
-    const float brand_x =
-        media ? metric::kWindowPad + 14.0f
-              : Lerp(metric::kWindowPad + 12.0f + (peek.width - compact.width) * 0.5f,
-                     metric::kWindowPad + 14.0f, unit);
-    const float brand_size = Lerp(18.0f, 20.0f, unit);
-    // 品牌始终以当前壳体中心对齐，形变过程中不会相对表面上下漂移
-    const float brand_y = center_y - brand_size * 0.5f;
+
+    // 徽记锚点只由形态决定，且在内容层平移作用域之外绘制：
+    // 媒体出现/消失不会改变常驻徽记的屏幕坐标
+    painter.SetOffset(0.0f, y_offset);
     if (draw_brand) {
-        painter.DrawLogo(brand_x, brand_y, brand_size, brand_alpha, domains_.presentation.logo_motion_.energy());
+        const PeekBrandLayout brand = ComputePeekBrandLayout(unit);
+        painter.DrawLogo(brand.x, center_y - brand.size * 0.5f, brand.size, brand_alpha,
+                         domains_.presentation.logo_motion_.energy());
     }
 
-    if (!media) {
+    // 环境内容围绕壳体中心收合；媒体条固定左对齐。两族各用自己的坐标轴，
+    // 在场交接期间可以同时存在而不互相推挤。
+    const float ambient_offset = (resolved_layout_width - peek.width) * 0.5f;
+    if (ambient_alpha > 0.004f) {
+        painter.SetOffset(ambient_offset, y_offset);
         // 胶囊右端刻度先退场，给速览内容让出空间
         const float ticks = 1.0f - SmoothStep(0.0f, 0.28f, unit);
-        if (ticks > 0.01f && content > 0.004f) {
+        if (ticks > 0.01f) {
             const D2D1_COLOR_F color =
-                ScaleAlpha(domains_.appearance.island_.text_primary, 0.30f * ticks * content);
+                ScaleAlpha(domains_.appearance.island_.text_primary,
+                           0.30f * ticks * ambient_alpha);
             const float dots_x = metric::kWindowPad + compact.width - 16.0f +
                                  (peek.width - compact.width) * 0.5f;
             for (int i = -1; i <= 1; ++i) {
@@ -307,78 +316,131 @@ void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
         }
     }
 
-    const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
-    if (media && snapshot != nullptr) {
+    if (draw_media) {
+        painter.SetOffset(0.0f, y_offset);
         // 媒体条几何全部来自纯函数：封面槽存在性只由 artwork_span 决定，
-        // 无封面时槽位宽度归还标题，槽位出现或消失按固定时长连续过渡，
-        // 绘制层不再自行推导左边界与标题带
+        // 无封面时槽位宽度归还标题，槽位出现或消失按固定时长连续过渡
         const PeekMediaLayout media_layout = ComputePeekMediaLayout(
-            unit, resolved_layout_width, domains_.presentation.metrics_.height, domains_.media.artwork_span_);
-        const float art_alpha = content * domains_.media.artwork_span_;
-        if (snapshot->artwork != nullptr && art_alpha > 0.004f) {
-            painter.DrawImage(snapshot->artwork, media_layout.artwork, art_alpha,
+            unit, resolved_layout_width, domains_.presentation.metrics_.height,
+            domains_.media.artwork_span_);
+        const float span = domains_.media.artwork_span_;
+        const bool art_crossfade =
+            swap_active && previous->artwork != nullptr && snapshot->artwork != nullptr &&
+            previous->artwork->id != snapshot->artwork->id;
+        if (art_crossfade) {
+            painter.DrawImage(previous->artwork, media_layout.artwork,
+                              media_alpha * span * swap_out, media_layout.artwork_radius);
+            painter.DrawImage(snapshot->artwork, media_layout.artwork,
+                              media_alpha * span * swap_in, media_layout.artwork_radius);
+        } else if (snapshot->artwork != nullptr && media_alpha * span > 0.004f) {
+            painter.DrawImage(snapshot->artwork, media_layout.artwork, media_alpha * span,
+                              media_layout.artwork_radius);
+        } else if (swap_active && previous->artwork != nullptr &&
+                   media_alpha * span > 0.004f) {
+            // 新快照暂无封面且槽位正在回收：旧封面随槽位一起淡出
+            painter.DrawImage(previous->artwork, media_layout.artwork, media_alpha * span,
                               media_layout.artwork_radius);
         }
 
-        // 曲目：胶囊里单行显示，速览时标题上移、艺术家与完整播放键进入
-        const RectF& title_band = media_layout.title;
-        const float text_left = title_band.left;
-        const float text_span = title_band.width();
-        const std::wstring title =
-            snapshot->title.empty() ? L"未知曲目" : snapshot->title;
-        // 合成器条带是唯一滚动后端：稳定形态下由条带视觉接管标题，
-        // 形变/入场/提示等过渡期与条带不可用时绘制静态省略号，不产生应用帧
+        const auto title_of = [](const MediaSnapshot& value) {
+            return value.title.empty() ? std::wstring(L"未知曲目") : value.title;
+        };
+        const std::wstring title = title_of(*snapshot);
+        // 出现/换曲期间冻结条带：标题由整片路径静态呈现，收敛后条带从起点接管；
+        // 退场期间条带继续承载，以视口不透明度整体淡出
+        const bool presence_appearing =
+            domains_.media.presence_target_ > 0.5f && presence < 0.999f;
+        const bool strip_frozen = freeze_marquee || swap_active || presence_appearing;
         const bool strip_owns = peers_.marquee->RegisterFrameRequest(
-            painter, title, text_left, text_span, title_band, content, freeze_marquee);
+            painter, title, media_layout.title.left, media_layout.title.width(),
+            media_layout.title, content, strip_frozen, media_alpha);
         if (!strip_owns) {
-            painter.DrawText(title, TextStyle::BodyStrong,
-                             ScaleAlpha(domains_.appearance.island_.text_primary, content), title_band,
-                             DWRITE_TEXT_ALIGNMENT_LEADING,
-                             DWRITE_PARAGRAPH_ALIGNMENT_FAR, true);
+            const bool title_changed = swap_active && title_of(*previous) != title;
+            if (title_changed) {
+                painter.DrawText(title_of(*previous), TextStyle::BodyStrong,
+                                 ScaleAlpha(domains_.appearance.island_.text_primary,
+                                            media_alpha * swap_out),
+                                 media_layout.title, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_FAR, true);
+                painter.DrawText(title, TextStyle::BodyStrong,
+                                 ScaleAlpha(domains_.appearance.island_.text_primary,
+                                            media_alpha * swap_in),
+                                 media_layout.title, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_FAR, true);
+            } else if (media_alpha > 0.004f) {
+                painter.DrawText(title, TextStyle::BodyStrong,
+                                 ScaleAlpha(domains_.appearance.island_.text_primary, media_alpha),
+                                 media_layout.title, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_FAR, true);
+            }
         }
-        const float subtitle = SmoothStep(0.45f, 0.95f, unit) * content;
-        if (subtitle > 0.01f) {
-            // 歌手缺失时回退到真实来源应用，所在应用比占位文案更有信息量
-            painter.DrawText(MediaSecondaryLabel(snapshot->artist, snapshot->source_app),
-                             TextStyle::Micro, ScaleAlpha(domains_.appearance.island_.text_tertiary, subtitle),
-                             media_layout.subtitle, DWRITE_TEXT_ALIGNMENT_LEADING,
-                             DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+
+        const float subtitle_base = SmoothStep(0.45f, 0.95f, unit);
+        if (subtitle_base * media_alpha > 0.01f) {
+            const std::wstring artist =
+                MediaSecondaryLabel(snapshot->artist, snapshot->source_app);
+            const bool artist_changed =
+                swap_active &&
+                MediaSecondaryLabel(previous->artist, previous->source_app) != artist;
+            if (artist_changed) {
+                painter.DrawText(MediaSecondaryLabel(previous->artist, previous->source_app),
+                                 TextStyle::Micro,
+                                 ScaleAlpha(domains_.appearance.island_.text_tertiary,
+                                            subtitle_base * media_alpha * swap_out),
+                                 media_layout.subtitle, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+                painter.DrawText(artist, TextStyle::Micro,
+                                 ScaleAlpha(domains_.appearance.island_.text_tertiary,
+                                            subtitle_base * media_alpha * swap_in),
+                                 media_layout.subtitle, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+            } else {
+                painter.DrawText(artist, TextStyle::Micro,
+                                 ScaleAlpha(domains_.appearance.island_.text_tertiary,
+                                            subtitle_base * media_alpha),
+                                 media_layout.subtitle, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+            }
         }
 
         // 胶囊右端只保留一枚播放态指示，随速览展开让位给完整播放键
-        const float glyph = 1.0f - SmoothStep(0.18f, 0.52f, unit);
+        const float glyph = (1.0f - SmoothStep(0.18f, 0.52f, unit)) * media_alpha;
         if (glyph > 0.01f) {
-            peers_.renderer->DrawPlayGlyph(painter, media_layout.indicator, peers_.content_controller->DisplayPlaying(),
-                          ScaleAlpha(domains_.appearance.island_.text_secondary, 0.9f * glyph * content), 0.62f);
+            peers_.renderer->DrawPlayGlyph(
+                painter, media_layout.indicator,
+                peers_.content_controller->DisplayPlayingVisual(),
+                ScaleAlpha(domains_.appearance.island_.text_secondary, 0.9f * glyph), 0.62f);
         }
 
         // 播放键在右侧随宽度展开后出现，尺寸一并生长，避免突然出现一个完整圆
         const float play = SmoothStep(0.35f, 0.90f, unit);
-        if (play > 0.01f) {
+        if (play > 0.01f && media_alpha > 0.004f) {
             const RectF& final_play = media_layout.play_button;
-            const float center_x = (final_play.left + final_play.right) * 0.5f;
+            const float play_center_x = (final_play.left + final_play.right) * 0.5f;
             const bool pressed = peers_.input->IsPressed(IslandHit{IslandHit::Kind::PeekPlay, -1, true});
             const float play_hover = domains_.gesture.hover_.Alpha(11);
             D2D1_COLOR_F fill = domains_.appearance.island_.fill;
             if (pressed) {
                 fill = domains_.appearance.island_.fill_strong;
             } else if (play_hover > 0.01f) {
-                fill = MixColor(domains_.appearance.island_.fill, domains_.appearance.island_.fill_strong, play_hover);
+                fill = MixColor(domains_.appearance.island_.fill,
+                                domains_.appearance.island_.fill_strong, play_hover);
             }
             const float radius = Lerp(11.0f, 16.0f, play);
-            painter.FillGlassEllipse(center_x, center_y, radius, radius, fill,
-                                     domains_.appearance.island_.chip, play * content);
+            painter.FillGlassEllipse(play_center_x, center_y, radius, radius, fill,
+                                     domains_.appearance.island_.chip,
+                                     play * media_alpha);
             peers_.renderer->DrawPlayGlyph(
-                painter, final_play, peers_.content_controller->DisplayPlaying(),
+                painter, final_play, peers_.content_controller->DisplayPlayingVisual(),
                 ScaleAlpha(snapshot->can_toggle
                                ? domains_.appearance.island_.text_primary
                                : WithAlpha(domains_.appearance.island_.text_tertiary, 0.6f),
-                           play * content),
+                           play * media_alpha),
                 Lerp(0.6f, 0.85f, play));
         }
 
         // 极简进度线：只在速览展开后出现，常驻胶囊不显示进度
-        const float line = SmoothStep(0.30f, 0.75f, unit);
+        const float line = SmoothStep(0.30f, 0.75f, unit) * media_alpha;
         if (line > 0.01f) {
             const double duration = snapshot->duration_seconds;
             const double position = peers_.content_controller->DisplayPosition();
@@ -391,70 +453,73 @@ void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
             const float bar_y = media_layout.progress.top;
             if (bar_right - bar_left > 4.0f) {
                 painter.FillRounded({bar_left, bar_y, bar_right, bar_y + 1.5f}, 0.75f,
-                                    ScaleAlpha(domains_.appearance.island_.text_primary, 0.16f * line * content));
+                                    ScaleAlpha(domains_.appearance.island_.text_primary,
+                                               0.16f * line));
                 const float fill_right = bar_left + (bar_right - bar_left) * fraction;
                 if (fraction > 0.0f && fill_right - bar_left > 0.75f) {
                     painter.FillRounded({bar_left, bar_y, fill_right, bar_y + 1.5f},
                                         0.75f,
                                         ScaleAlpha(domains_.appearance.island_.text_primary,
-                                                   0.86f * line * content));
+                                                   0.86f * line));
                 }
             }
         }
-        painter.SetOffset(0.0f, 0.0f);
-        return;
     }
 
-    // 无媒体：不使用前置图标，改为“类型标签 + 内容”的纯文字预览
-    std::wstring headline;
-    std::wstring meta;
-    if (!services_.staging.items().empty()) {
-        headline = FileDisplayName(services_.staging.items().front());
-        meta = L"暂存文件";
-    } else if (!services_.clipboard.entries().empty()) {
-        const ClipEntry& entry = services_.clipboard.entries().front();
-        headline = entry.preview;
-        std::wstring kind;
-        switch (entry.kind) {
-            case ClipKind::Text:
-                kind = L"文本";
-                break;
-            case ClipKind::Image:
-                kind = L"图片";
-                break;
-            case ClipKind::Files:
-                kind = L"文件";
-                break;
+    // 无媒体或退场淡出期：环境文案按互补曲线回场，与媒体条不叠画
+    if (ambient_alpha > 0.004f) {
+        painter.SetOffset(ambient_offset, y_offset);
+        std::wstring headline;
+        std::wstring meta;
+        if (!services_.staging.items().empty()) {
+            headline = FileDisplayName(services_.staging.items().front());
+            meta = L"暂存文件";
+        } else if (!services_.clipboard.entries().empty()) {
+            const ClipEntry& entry = services_.clipboard.entries().front();
+            headline = entry.preview;
+            std::wstring kind;
+            switch (entry.kind) {
+                case ClipKind::Text:
+                    kind = L"文本";
+                    break;
+                case ClipKind::Image:
+                    kind = L"图片";
+                    break;
+                case ClipKind::Files:
+                    kind = L"文件";
+                    break;
+            }
+            meta = L"最近复制 · " + kind + L" · " + FormatClock(entry.timestamp_ms);
+        } else if (!services_.screenshots.entries().empty()) {
+            // 截图文件夹来源不会进入剪贴板历史：速览仍需有可见的最近截图
+            const ScreenshotEntry& entry = services_.screenshots.entries().front();
+            headline = L"截图 " + FormatClock(entry.meta.captured_ms);
+            meta = entry.meta.source == ScreenshotSource::Folder
+                       ? L"最近截图 · 截图文件夹"
+                       : L"最近截图 · 系统截图";
+        } else {
+            headline = kAppName;
+            meta = L"暂无最近内容";
         }
-        meta = L"最近复制 · " + kind + L" · " + FormatClock(entry.timestamp_ms);
-    } else if (!services_.screenshots.entries().empty()) {
-        // 截图文件夹来源不会进入剪贴板历史：速览仍需有可见的最近截图
-        const ScreenshotEntry& entry = services_.screenshots.entries().front();
-        headline = L"截图 " + FormatClock(entry.meta.captured_ms);
-        meta = entry.meta.source == ScreenshotSource::Folder ? L"最近截图 · 截图文件夹"
-                                                             : L"最近截图 · 系统截图";
-    } else {
-        headline = kAppName;
-        meta = L"暂无最近内容";
-    }
-    if (headline.empty()) {
-        headline = kAppName;
-    }
+        if (headline.empty()) {
+            headline = kAppName;
+        }
 
-    const float text = SmoothStep(0.24f, 0.78f, unit) * content;
-    if (text > 0.01f) {
-        const float text_left = metric::kWindowPad + 48.0f;
-        const float text_right = metric::kWindowPad + peek.width - 16.0f;
-        painter.DrawText(meta, TextStyle::Micro,
-                         ScaleAlpha(domains_.appearance.island_.text_tertiary, text),
-                         {text_left, center_y - 18.0f, text_right, center_y - 4.0f},
-                         DWRITE_TEXT_ALIGNMENT_LEADING,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
-        painter.DrawText(headline, TextStyle::BodyStrong,
-                         ScaleAlpha(domains_.appearance.island_.text_primary, text),
-                         {text_left, center_y - 4.0f, text_right, center_y + 18.0f},
-                         DWRITE_TEXT_ALIGNMENT_LEADING,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+        const float text = SmoothStep(0.24f, 0.78f, unit) * ambient_alpha;
+        if (text > 0.01f) {
+            const float text_left = metric::kWindowPad + 48.0f;
+            const float text_right = metric::kWindowPad + peek.width - 16.0f;
+            painter.DrawText(meta, TextStyle::Micro,
+                             ScaleAlpha(domains_.appearance.island_.text_tertiary, text),
+                             {text_left, center_y - 18.0f, text_right, center_y - 4.0f},
+                             DWRITE_TEXT_ALIGNMENT_LEADING,
+                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+            painter.DrawText(headline, TextStyle::BodyStrong,
+                             ScaleAlpha(domains_.appearance.island_.text_primary, text),
+                             {text_left, center_y - 4.0f, text_right, center_y + 18.0f},
+                             DWRITE_TEXT_ALIGNMENT_LEADING,
+                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+        }
     }
     painter.SetOffset(0.0f, 0.0f);
 }
@@ -462,16 +527,16 @@ void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
 void IslandRenderer::DrawSignal(Painter& painter) {
     const double now = AnimationClockSeconds();
     const bool animate = AnimationsEnabled();
-    const bool media = peers_.content_controller->MediaPresent();
     const float pad = metric::kWindowPad;
     const float content_width = domains_.presentation.metrics_.width;
     const float content_height = domains_.presentation.metrics_.height;
+    const PeekBrandLayout brand = ComputePeekBrandLayout(0.0f);
     if (domains_.signal.signal_phase_ == SignalPhase::Waking) {
         // 唤醒下滑途中只显示常驻胶囊内容，文案尚未入场
         peers_.renderer->DrawPeekMorph(painter, 0.0f, 0.0f, 1.0f, 1.0f, false, content_width, false);
-        const float anchor_x = media ? pad + 14.0f : pad + 12.0f;
         const float center_y = pad + content_height * 0.5f;
-        painter.DrawLogo(anchor_x, center_y - 9.0f, 18.0f, 1.0f, domains_.presentation.logo_motion_.energy());
+        painter.DrawLogo(brand.x, center_y - brand.size * 0.5f, brand.size, 1.0f,
+                         domains_.presentation.logo_motion_.energy());
         return;
     }
     SignalFrame frame;
@@ -491,10 +556,10 @@ void IslandRenderer::DrawSignal(Painter& painter) {
         peers_.renderer->DrawPeekMorph(painter, 0.0f, 0.0f, frame.resident_alpha, 1.0f, false,
                       content_width, true);
     }
-    const float anchor_x = media ? pad + 14.0f : pad + 12.0f;
     const float center_y = pad + content_height * 0.5f;
-    painter.DrawLogo(anchor_x, center_y - 9.0f, 18.0f, 1.0f, domains_.presentation.logo_motion_.energy());
-    DrawSignalTextLayers(painter, domains_.appearance.island_, media, content_width, content_height, pad,
+    painter.DrawLogo(brand.x, center_y - brand.size * 0.5f, brand.size, 1.0f,
+                     domains_.presentation.logo_motion_.energy());
+    DrawSignalTextLayers(painter, domains_.appearance.island_, content_width, content_height, pad,
                          prev_text, frame.prev_title_alpha, frame.prev_detail_alpha,
                          frame.prev_title_shift, frame.prev_detail_shift, text,
                          frame.title_alpha, frame.detail_alpha, frame.title_shift,
@@ -507,7 +572,7 @@ void IslandRenderer::DrawSignalTextOverlay(Painter& painter,
     if (alpha <= 0.004f || snapshot.layout_width <= 0.0f) {
         return;
     }
-    DrawSignalTextLayers(painter, domains_.appearance.island_, peers_.content_controller->MediaPresent(), snapshot.layout_width,
+    DrawSignalTextLayers(painter, domains_.appearance.island_, snapshot.layout_width,
                          domains_.presentation.metrics_.height, metric::kWindowPad, snapshot.prev_text,
                          snapshot.prev_title_alpha, snapshot.prev_detail_alpha,
                          snapshot.prev_title_shift, snapshot.prev_detail_shift,
@@ -522,17 +587,17 @@ void IslandRenderer::DrawSignalSnapshot(Painter& painter,
     if (alpha <= 0.004f || snapshot.layout_width <= 0.0f) {
         return;
     }
-    const bool media = peers_.content_controller->MediaPresent();
     if (snapshot.resident_alpha > 0.004f) {
         peers_.renderer->DrawPeekMorph(painter, 0.0f, 0.0f, snapshot.resident_alpha * alpha, 1.0f, false,
                       snapshot.layout_width, true);
     }
     if (include_brand) {
-        const float anchor_x = media ? metric::kWindowPad + 14.0f : metric::kWindowPad + 12.0f;
+        const PeekBrandLayout brand = ComputePeekBrandLayout(0.0f);
         const float center_y = metric::kWindowPad + domains_.presentation.metrics_.height * 0.5f;
-        painter.DrawLogo(anchor_x, center_y - 9.0f, 18.0f, alpha, domains_.presentation.logo_motion_.energy());
+        painter.DrawLogo(brand.x, center_y - brand.size * 0.5f, brand.size, alpha,
+                         domains_.presentation.logo_motion_.energy());
     }
-    DrawSignalTextLayers(painter, domains_.appearance.island_, media, snapshot.layout_width, domains_.presentation.metrics_.height,
+    DrawSignalTextLayers(painter, domains_.appearance.island_, snapshot.layout_width, domains_.presentation.metrics_.height,
                          metric::kWindowPad, snapshot.prev_text,
                          snapshot.prev_title_alpha, snapshot.prev_detail_alpha,
                          snapshot.prev_title_shift, snapshot.prev_detail_shift,
@@ -640,16 +705,20 @@ void IslandRenderer::DrawToast(Painter& painter, const IslandLayout& layout) {
                      true);
 }
 
-void IslandRenderer::DrawEmptyMedia(Painter& painter, const IslandLayout& layout) {
+void IslandRenderer::DrawEmptyMedia(Painter& painter, const IslandLayout& layout, float alpha) {
+    if (alpha <= 0.004f) {
+        return;
+    }
     const float center_x = (layout.list.left + layout.list.right) * 0.5f;
     const float center_y = layout.list.top + layout.list.height() * 0.42f;
-    painter.DrawBrandMark(center_x - 15.0f, center_y - 34.0f, 30.0f, 0.85f);
-    painter.DrawText(L"未在播放", TextStyle::BodyStrong, domains_.appearance.island_.text_primary,
+    painter.DrawBrandMark(center_x - 15.0f, center_y - 34.0f, 30.0f, 0.85f * alpha);
+    painter.DrawText(L"未在播放", TextStyle::BodyStrong,
+                     ScaleAlpha(domains_.appearance.island_.text_primary, alpha),
                      {layout.list.left, center_y + 4.0f, layout.list.right,
                       center_y + 26.0f},
                      DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     painter.DrawText(L"播放媒体后，这里会显示曲目与进度", TextStyle::Micro,
-                     domains_.appearance.island_.text_tertiary,
+                     ScaleAlpha(domains_.appearance.island_.text_tertiary, alpha),
                      {layout.list.left, center_y + 26.0f, layout.list.right,
                       center_y + 44.0f},
                      DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);

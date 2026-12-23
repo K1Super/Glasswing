@@ -66,6 +66,14 @@ RectF HoverPlayButton(const IslandMetrics& metrics);
 // 截图卡片的缩略图区域：点击它用默认照片查看器打开原图
 RectF ScreenshotThumbRect(const RectF& row);
 
+// 品牌徽记锚点：只由形态插值决定，与媒体是否在场无关。
+// 徽记在内容层平移作用域之外按该锚点绘制，任何内容族切换都不会让它位移。
+struct PeekBrandLayout {
+    float x{0.0f};
+    float size{0.0f};
+};
+PeekBrandLayout ComputePeekBrandLayout(float t);
+
 // 胶囊与速览共用的媒体条几何：品牌徽记、封面槽、标题带与右侧控件
 // 在一条左对齐坐标轴上连续排布，形变只是参数变化，不存在第二套布局。
 // artwork_span 为封面槽可见进度：0 表示无封面并已把槽位宽度归还标题。
@@ -93,6 +101,15 @@ bool MarqueeStripOwnsTitle(bool overflow,
                            bool animations_enabled,
                            bool stable_presentation,
                            bool strip_ready);
+
+// 媒体在场交接：旧内容先退场、媒体内容后入场，两段不重叠。
+// handoff 为真表示出现方向存在旧内容（速览环境文案/展开空态）；
+// 胶囊态没有旧内容，媒体直接淡入。消失方向由同一相位反向经过同两条曲线。
+float MediaPresenceAlpha(float presence, bool handoff);
+float AmbientPresenceAlpha(float presence);
+// 换曲交叉淡化：旧内容先退场，新内容后入场，两段不重叠
+float MediaSwapOutAlpha(float swap);
+float MediaSwapInAlpha(float swap);
 
 // 暂存网格：行的数量、格子几何与坐标反查。
 // 索引约定为行主序（index = 行 × 列数 + 列），绘制、命中与拖出快照共用。

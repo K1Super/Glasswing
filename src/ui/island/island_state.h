@@ -262,6 +262,8 @@ struct MarqueeStripRequest {
     float width{0.0f};
     float height{0.0f};
     D2D1_COLOR_F color{};
+    // 媒体在场淡出：条带保持承载，由合成器视口整体调透明度，不重栅格化文字
+    float opacity{1.0f};
 };
 
 // 轮播域：长曲目标题测宽、条带相位与栅格缓存键。
@@ -283,12 +285,27 @@ struct MarqueeState {
     bool marquee_strip_running_{false};
 };
 
-// 媒体域：媒体快照、封面槽、乐观播放态与 seek 提交窗口。
+// 媒体域：媒体快照、在场相位、退场保留快照、换曲交接、封面槽与 seek 提交窗口。
 struct MediaState {
-    // has_artwork 由协调者按当前媒体快照给出：复位即吸附，避免下一次展示带入场过渡
-    void Reset(ResetKind kind, bool has_artwork);
+    // media_present/has_artwork 由协调者按当前媒体快照给出：复位即吸附，
+    // 避免下一次展示带入场过渡，也不把上一次显示的残影带回来。
+    void Reset(ResetKind kind, bool media_present, bool has_artwork);
 
     MediaSnapshotRef media_snapshot_{};
+    // 媒体不可用后用于淡出的最后一份在场快照：相位收敛到 0 时释放
+    MediaSnapshotRef outgoing_snapshot_{};
+    // 换曲交叉淡化的旧内容：过渡结束后释放
+    MediaSnapshotRef swap_snapshot_{};
+    // 在场相位：0 完全不在场，1 完全在场；handoff 为出现方向的交接上下文
+    float presence_{0.0f};
+    float presence_target_{0.0f};
+    float presence_from_{0.0f};
+    double presence_started_{0.0};
+    float presence_duration_{0.22f};
+    bool presence_handoff_{false};
+    // 换曲交接进度：0 旧内容起点，1 新内容稳定；线性推进，曲线只在绘制层应用
+    float content_swap_{1.0f};
+    double content_swap_started_{0.0};
     float artwork_span_{0.0f};
     float artwork_span_target_{0.0f};
     float artwork_span_from_{0.0f};

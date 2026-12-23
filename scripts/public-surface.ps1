@@ -24,9 +24,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (-not $Baseline) { $Baseline = Join-Path $Root 'docs/public-surface-baseline.txt' }
-if (-not $Whitelist) { $Whitelist = Join-Path $Root 'docs/public-surface-whitelist.txt' }
-if (-not $Snapshot) { $Snapshot = Join-Path $Root 'docs/public-surface-snapshot.txt' }
+if (-not $Baseline) { $Baseline = Join-Path $Root 'scripts/baselines/public-surface-baseline.txt' }
+if (-not $Whitelist) { $Whitelist = Join-Path $Root 'scripts/baselines/public-surface-whitelist.txt' }
+if (-not $Snapshot) { $Snapshot = Join-Path $Root 'scripts/baselines/public-surface-snapshot.txt' }
 
 function Normalize-Decl([string]$text) {
     $value = $text -replace '\s+', ' '

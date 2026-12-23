@@ -28,7 +28,8 @@ public:
                               float text_span,
                               const RectF& title_band,
                               float content,
-                              bool freeze_marquee);
+                              bool freeze_marquee,
+                              float opacity = 1.0f);
     HRESULT ApplyMarqueeStrip(Painter& painter);
     void UpdateMarqueePoll();
     void StopMarqueePoll();

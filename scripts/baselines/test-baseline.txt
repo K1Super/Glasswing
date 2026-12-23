@@ -13,8 +13,15 @@
 # after fixing a null-state crash reproduced on launch.
 # Live verification (user-requested): +6 checks (ResourceCache address-of regression for
 # operator& overloading values; CF_DIB BI_BITFIELDS layout acceptance/rejection).
+# Media latency governance (event-driven session refresh, segmented snapshot publish): +23
+# checks (snapshot content dedupe and artwork reload truth tables).
+# Media presence transition governance (brand anchor, presence/swap curves, content identity,
+# reset snapping): +28 checks.
+# Review repair round: +4 media checks (artwork migration plan replaces the reload-only
+# predicate, subscription retry cooldown predicate); concurrent workspace changes shifted
+# the remaining suites, totals recorded below.
 # Note: immersive test suite was restructured in the working tree before phase 1
 # (checks changed from 2116 to 2013 for existing suites). Keep this file updated
 # together with any intentional test restructuring; counts must not decrease silently.
-checks=2965
+checks=3017
 failures=0

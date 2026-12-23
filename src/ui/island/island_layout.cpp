@@ -135,6 +135,18 @@ IslandMetrics InterpolateMetrics(const IslandMetrics& from, const IslandMetrics&
     return metrics;
 }
 
+PeekBrandLayout ComputePeekBrandLayout(float t) {
+    constexpr float kBrandPadX = 14.0f;
+    constexpr float kBrandSizeFrom = 18.0f;
+    constexpr float kBrandSizeTo = 20.0f;
+    const float unit = std::clamp(t, 0.0f, 1.0f);
+    PeekBrandLayout layout;
+    // 锚点与媒体在场解耦：两套内容族、提示层与常驻层共用同一条左轴
+    layout.x = metric::kWindowPad + kBrandPadX;
+    layout.size = kBrandSizeFrom + (kBrandSizeTo - kBrandSizeFrom) * unit;
+    return layout;
+}
+
 IslandLayout ComputeLayout(IslandState state,
                            IslandTab tab,
                            float content_width,
@@ -303,9 +315,6 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
                                        float artwork_span) {
     // 媒体条左半段的固定刻度：徽记起点、徽记与封面间距、封面尺寸与圆角、
     // 封面与标题间距；常驻端与速览端取同一组端点，形变即插值。
-    constexpr float kBrandPadX = 14.0f;
-    constexpr float kBrandSizeFrom = 18.0f;
-    constexpr float kBrandSizeTo = 20.0f;
     constexpr float kArtGapFrom = 4.0f;
     constexpr float kArtGapTo = 14.0f;
     constexpr float kArtSizeFrom = 18.0f;
@@ -329,9 +338,9 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
     const float pad = metric::kWindowPad;
     const float center_y = pad + height * 0.5f;
 
-    const float brand_size =
-        kBrandSizeFrom + (kBrandSizeTo - kBrandSizeFrom) * unit;
-    const float brand_right = pad + kBrandPadX + brand_size;
+    // 徽记锚点与常驻/提示绘制共用同一纯函数，媒体条左轴不存在第二处推导
+    const PeekBrandLayout brand = ComputePeekBrandLayout(unit);
+    const float brand_right = brand.x + brand.size;
 
     const float art_size = kArtSizeFrom + (kArtSizeTo - kArtSizeFrom) * unit;
     const float art_gap = kArtGapFrom + (kArtGapTo - kArtGapFrom) * unit;
@@ -382,6 +391,31 @@ bool MarqueeStripOwnsTitle(bool overflow,
                            bool stable_presentation,
                            bool strip_ready) {
     return overflow && animations_enabled && stable_presentation && strip_ready;
+}
+
+float MediaPresenceAlpha(float presence, bool handoff) {
+    const float unit = std::clamp(presence, 0.0f, 1.0f);
+    if (handoff) {
+        // 旧内容在 0.34 之前退场完毕，媒体内容从 0.40 开始入场
+        return SmoothStep(0.40f, 0.96f, unit);
+    }
+    // 胶囊没有旧内容：媒体直接淡入，不等待交接窗口
+    return SmoothStep(0.0f, 0.82f, unit);
+}
+
+float AmbientPresenceAlpha(float presence) {
+    const float unit = std::clamp(presence, 0.0f, 1.0f);
+    return 1.0f - SmoothStep(0.0f, 0.34f, unit);
+}
+
+float MediaSwapOutAlpha(float swap) {
+    const float unit = std::clamp(swap, 0.0f, 1.0f);
+    return 1.0f - SmoothStep(0.0f, 0.42f, unit);
+}
+
+float MediaSwapInAlpha(float swap) {
+    const float unit = std::clamp(swap, 0.0f, 1.0f);
+    return SmoothStep(0.42f, 1.0f, unit);
 }
 
 IdleHideDecision EvaluateIdleHide(bool media_playing,

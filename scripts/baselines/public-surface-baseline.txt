@@ -6,6 +6,7 @@ src/app/app_constants.h|top|inline constexpr int kTrayCommandIsland = 1;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeAdaptive = 8;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeFrost = 6;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeGlass = 5;
+src/app/app_constants.h|top|inline constexpr int kTrayCommandThemePrism = 9;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeReflection = 7;
 src/app/app_constants.h|top|inline constexpr UINT kCatalogSettleDelayMs = 160;
 src/app/app_constants.h|top|inline constexpr UINT kCatalogSettleTimer = 2;
@@ -15,6 +16,8 @@ src/app/app_constants.h|top|inline constexpr UINT kEntranceDockDelayMs = 90;
 src/app/app_constants.h|top|inline constexpr UINT kEntranceDockTimer = 3;
 src/app/app_constants.h|top|inline constexpr UINT kIslandExitDelayMs = 60;
 src/app/app_constants.h|top|inline constexpr UINT kIslandExitTimer = 4;
+src/app/app_constants.h|top|inline constexpr UINT kMediaEventCoalesceMs = 80;
+src/app/app_constants.h|top|inline constexpr UINT kMediaEventTimer = 7;
 src/app/app_constants.h|top|inline constexpr UINT kPollTimer = 1;
 src/app/app_constants.h|top|inline constexpr UINT kSceneCoalesceMs = 100;
 src/app/app_constants.h|top|inline constexpr UINT kSceneTimer = 6;
@@ -59,18 +62,17 @@ src/app/app.h|top|int RunApplication();
 src/app/catalog_monitor.h|public|~CatalogMonitor();
 src/app/catalog_monitor.h|public|CatalogMonitor(const CatalogMonitor&) = delete;
 src/app/catalog_monitor.h|public|CatalogMonitor& operator=(const CatalogMonitor&) = delete;
-src/app/catalog_monitor.h|public|explicit CatalogMonitor(App& owner);
+src/app/catalog_monitor.h|public|explicit CatalogMonitor(AppHostServices& services);
 src/app/catalog_monitor.h|public|void DetachHooks();
 src/app/catalog_monitor.h|public|void InstallHooks();
 src/app/catalog_monitor.h|public|void OnCatalogInvalidated();
 src/app/catalog_monitor.h|public|void OnPollTick();
 src/app/catalog_monitor.h|public|void OnSettleTimer();
-src/app/catalog_monitor.h|top|class App;
 src/app/catalog_monitor.h|top|class CatalogMonitor
 src/app/dock_actions.h|public|~DockActions();
 src/app/dock_actions.h|public|DockActions(const DockActions&) = delete;
 src/app/dock_actions.h|public|DockActions& operator=(const DockActions&) = delete;
-src/app/dock_actions.h|public|explicit DockActions(App& owner);
+src/app/dock_actions.h|public|explicit DockActions(AppHostServices& services);
 src/app/dock_actions.h|public|void CreateJob();
 src/app/dock_actions.h|public|void DockActivate(const DockApp& app);
 src/app/dock_actions.h|public|void DockActivateWindow(HWND window);
@@ -80,13 +82,71 @@ src/app/dock_actions.h|public|void DockReveal(const std::wstring& target);
 src/app/dock_actions.h|public|void JoinFor(unsigned timeout_ms);
 src/app/dock_actions.h|public|void RequestStop();
 src/app/dock_actions.h|public|void Reset();
-src/app/dock_actions.h|top|class App;
 src/app/dock_actions.h|top|class AsyncJob;
 src/app/dock_actions.h|top|class DockActions
 src/app/dock_actions.h|top|struct DockApp;
 src/app/dock_actions.h|top|struct RunningWindow;
+src/app/host_services.h|public|bool* exiting{nullptr};
+src/app/host_services.h|public|bool* shutting_down{nullptr};
+src/app/host_services.h|public|bool* startup_phase{nullptr};
+src/app/host_services.h|public|bool* system_shutdown{nullptr};
+src/app/host_services.h|public|ClipboardHistory* clipboard{nullptr};
+src/app/host_services.h|public|DockWindow* dock{nullptr};
+src/app/host_services.h|public|FileStatusCache* file_status{nullptr};
+src/app/host_services.h|public|Graphics* graphics{nullptr};
+src/app/host_services.h|public|HWND* host{nullptr};
+src/app/host_services.h|public|IconCache* icons{nullptr};
+src/app/host_services.h|public|IslandWindow* island{nullptr};
+src/app/host_services.h|public|MediaSession* media{nullptr};
+src/app/host_services.h|public|MenuWindow* menu{nullptr};
+src/app/host_services.h|public|Preferences* preferences{nullptr};
+src/app/host_services.h|public|ScreenshotStore* screenshots{nullptr};
+src/app/host_services.h|public|ShellEnvironmentCache* environment{nullptr};
+src/app/host_services.h|public|std::function<bool()> guard_enabled;
+src/app/host_services.h|public|std::function<bool()> guard_present;
+src/app/host_services.h|public|std::function<bool()> settle_startup_island;
+src/app/host_services.h|public|std::function<const PinnedStore&()> pinned;
+src/app/host_services.h|public|std::function<ImmersiveSnapshot()> guard_snapshot;
+src/app/host_services.h|public|std::function<IslandAvailability()> guard_availability;
+src/app/host_services.h|public|std::function<ThemeKind()> appearance;
+src/app/host_services.h|public|std::function<void()> begin_exit;
+src/app/host_services.h|public|std::function<void()> clear_island_scene_for_suppression;
+src/app/host_services.h|public|std::function<void()> guard_notify_display_changed;
+src/app/host_services.h|public|std::function<void()> guard_request_probe;
+src/app/host_services.h|public|std::function<void()> on_island_exit_cancelled;
+src/app/host_services.h|public|std::function<void()> preload_pinned_icons;
+src/app/host_services.h|public|std::function<void()> queue_preferences_save;
+src/app/host_services.h|public|std::function<void()> rebuild_dock;
+src/app/host_services.h|public|std::function<void()> request_scene_sample;
+src/app/host_services.h|public|std::function<void()> reset_island_governor;
+src/app/host_services.h|public|std::function<void()> reset_scene_baselines;
+src/app/host_services.h|public|std::function<void()> schedule_display_configuration_check;
+src/app/host_services.h|public|std::function<void()> settle_deferred_scene_apply;
+src/app/host_services.h|public|std::function<void()> show_tray_menu;
+src/app/host_services.h|public|std::function<void()> sync_backdrop_probe;
+src/app/host_services.h|public|std::function<void()> update_probe_state;
+src/app/host_services.h|public|std::function<void(bool)> on_occlusion_changed;
+src/app/host_services.h|public|std::function<void(bool)> set_dock_visible;
+src/app/host_services.h|public|std::function<void(ThemeKind)> set_appearance;
+src/app/host_services.h|public|TooltipWindow* tooltip{nullptr};
+src/app/host_services.h|public|WindowCatalog* catalog{nullptr};
+src/app/host_services.h|top|class ClipboardHistory;
+src/app/host_services.h|top|class DockWindow;
+src/app/host_services.h|top|class FileStatusCache;
+src/app/host_services.h|top|class Graphics;
+src/app/host_services.h|top|class IconCache;
+src/app/host_services.h|top|class IslandWindow;
+src/app/host_services.h|top|class MediaSession;
+src/app/host_services.h|top|class MenuWindow;
+src/app/host_services.h|top|class PinnedStore;
+src/app/host_services.h|top|class ScreenshotStore;
+src/app/host_services.h|top|class ShellEnvironmentCache;
+src/app/host_services.h|top|class TooltipWindow;
+src/app/host_services.h|top|class WindowCatalog;
+src/app/host_services.h|top|struct AppHostServices
+src/app/host_services.h|top|struct Preferences;
 src/app/icon_service.h|public|~IconService();
-src/app/icon_service.h|public|explicit IconService(App& owner);
+src/app/icon_service.h|public|explicit IconService(AppHostServices& services);
 src/app/icon_service.h|public|IconService(const IconService&) = delete;
 src/app/icon_service.h|public|IconService& operator=(const IconService&) = delete;
 src/app/icon_service.h|public|void CreateJob(HWND host);
@@ -96,9 +156,9 @@ src/app/icon_service.h|public|void PreloadPinnedIcons();
 src/app/icon_service.h|public|void QueueFileIcon(const std::wstring& path, int size);
 src/app/icon_service.h|public|void RequestStop();
 src/app/icon_service.h|public|void Reset();
-src/app/icon_service.h|top|class App;
 src/app/icon_service.h|top|class AsyncJob;
 src/app/icon_service.h|top|class IconService
+src/app/icon_service.h|top|class NotifyTarget;
 src/app/immersive_guard.h|public|~IslandImmersiveGuard();
 src/app/immersive_guard.h|public|bool change_pending_disable() const
 src/app/immersive_guard.h|public|bool clear() const
@@ -130,7 +190,7 @@ src/app/island_coordinator.h|public|bool GuardEnabled() const;
 src/app/island_coordinator.h|public|bool GuardPresent() const;
 src/app/island_coordinator.h|public|bool IslandMonitorNeeded() const;
 src/app/island_coordinator.h|public|bool SettleStartupPending();
-src/app/island_coordinator.h|public|explicit IslandCoordinator(App& owner);
+src/app/island_coordinator.h|public|explicit IslandCoordinator(AppHostServices& services);
 src/app/island_coordinator.h|public|ImmersiveSnapshot GuardSnapshot() const;
 src/app/island_coordinator.h|public|IslandAvailability GuardAvailability() const;
 src/app/island_coordinator.h|public|IslandCoordinator(const IslandCoordinator&) = delete;
@@ -150,14 +210,16 @@ src/app/island_coordinator.h|public|void SetIslandVisible(bool visible);
 src/app/island_coordinator.h|public|void ShowIslandFromTray();
 src/app/island_coordinator.h|public|void Start(HWND host);
 src/app/island_coordinator.h|public|void SyncImmersiveGuardEnabled();
-src/app/island_coordinator.h|top|class App;
 src/app/island_coordinator.h|top|class IslandCoordinator
 src/app/island_coordinator.h|top|class IslandImmersiveGuard;
 src/app/library_service.h|public|~LibraryService();
 src/app/library_service.h|public|bool RemoveStagedFile(const std::wstring& path);
-src/app/library_service.h|public|explicit LibraryService(App& owner);
+src/app/library_service.h|public|const PinnedStore& pinned() const
+src/app/library_service.h|public|const std::wstring& root() const
+src/app/library_service.h|public|explicit LibraryService(AppHostServices& services);
 src/app/library_service.h|public|LibraryService(const LibraryService&) = delete;
 src/app/library_service.h|public|LibraryService& operator=(const LibraryService&) = delete;
+src/app/library_service.h|public|StagingStore& staging()
 src/app/library_service.h|public|std::wstring PinnedPath() const;
 src/app/library_service.h|public|std::wstring SettingsPath() const;
 src/app/library_service.h|public|std::wstring StagingPath() const;
@@ -184,15 +246,16 @@ src/app/library_service.h|public|void QueuePreferencesSave();
 src/app/library_service.h|public|void QueueStagingSave();
 src/app/library_service.h|public|void RequestStop();
 src/app/library_service.h|public|void ResetJobs();
+src/app/library_service.h|public|void SetRoot(std::wstring root)
 src/app/library_service.h|public|void TakeStagingMoveResults();
-src/app/library_service.h|top|class App;
 src/app/library_service.h|top|class AsyncJob;
 src/app/library_service.h|top|class LibraryService
+src/app/library_service.h|top|class NotifyTarget;
 src/app/library_service.h|top|class Persistence;
 src/app/library_service.h|top|struct DockApp;
 src/app/lifecycle_coordinator.h|public|~LifecycleCoordinator();
 src/app/lifecycle_coordinator.h|public|bool Exiting() const;
-src/app/lifecycle_coordinator.h|public|explicit LifecycleCoordinator(App& owner);
+src/app/lifecycle_coordinator.h|public|explicit LifecycleCoordinator(AppHostServices& services);
 src/app/lifecycle_coordinator.h|public|LifecycleCoordinator(const LifecycleCoordinator&) = delete;
 src/app/lifecycle_coordinator.h|public|LifecycleCoordinator& operator=(const LifecycleCoordinator&) = delete;
 src/app/lifecycle_coordinator.h|public|void DisarmTimers();
@@ -207,18 +270,19 @@ src/app/lifecycle_coordinator.h|public|void PumpFor(uint32_t duration_ms);
 src/app/lifecycle_coordinator.h|public|void ScheduleDisplayConfigurationCheck();
 src/app/lifecycle_coordinator.h|public|void SetExiting(bool value);
 src/app/lifecycle_coordinator.h|public|void WaitForDesktopReady();
-src/app/lifecycle_coordinator.h|top|class App;
 src/app/lifecycle_coordinator.h|top|class LifecycleCoordinator
 src/app/scene_controller.h|public|~SceneController();
-src/app/scene_controller.h|public|explicit SceneController(App& owner);
+src/app/scene_controller.h|public|explicit SceneController(AppHostServices& services);
 src/app/scene_controller.h|public|SceneController(const SceneController&) = delete;
 src/app/scene_controller.h|public|SceneController& operator=(const SceneController&) = delete;
+src/app/scene_controller.h|public|ThemeKind appearance() const
 src/app/scene_controller.h|public|void ApplyAppearance(bool force, bool animate = true);
 src/app/scene_controller.h|public|void ApplySceneSamples();
 src/app/scene_controller.h|public|void ClearIslandSceneForSuppression();
 src/app/scene_controller.h|public|void ConfigureSceneGovernors();
 src/app/scene_controller.h|public|void DisarmRequest();
 src/app/scene_controller.h|public|void EnterSceneFallback();
+src/app/scene_controller.h|public|void InitializeAppearance(ThemeKind kind, Tone system_tone)
 src/app/scene_controller.h|public|void IssueSceneRequests();
 src/app/scene_controller.h|public|void OnDisplayChanged();
 src/app/scene_controller.h|public|void OnOcclusionChanged(bool session_occluding);
@@ -235,7 +299,6 @@ src/app/scene_controller.h|public|void SettleDeferredSceneApply();
 src/app/scene_controller.h|public|void StopProbe();
 src/app/scene_controller.h|public|void SyncBackdropProbe();
 src/app/scene_controller.h|public|void UpdateProbeState();
-src/app/scene_controller.h|top|class App;
 src/app/scene_controller.h|top|class SceneController
 src/app/support/lifecycle_support.h|public|std::vector<DWORD> processes;
 src/app/support/lifecycle_support.h|public|std::vector<HWND> windows;
@@ -252,16 +315,26 @@ src/app/support/lifecycle_support.h|top|void ActivateTopLevelWindow(HWND window)
 src/app/support/scene_support.h|top|bool SystemInputIdle(uint64_t now_ms);
 src/app/support/scene_support.h|top|bool UsesSceneSample(ThemeKind kind);
 src/app/support/scene_support.h|top|int RingPixels(unsigned dpi);
+src/app/theme_menu.h|public|const wchar_t* label;
+src/app/theme_menu.h|public|int command;
+src/app/theme_menu.h|public|ThemeKind kind;
+src/app/theme_menu.h|top|inline constexpr int kThemeMenuCommandFirst = kTrayCommandThemeGlass;
+src/app/theme_menu.h|top|inline constexpr int kThemeMenuCommandLast = kTrayCommandThemePrism;
+src/app/theme_menu.h|top|inline constexpr ThemeMenuEntry kThemeMenuEntries[] =
+src/app/theme_menu.h|top|inline int ThemeCommandForKind(ThemeKind kind)
+src/app/theme_menu.h|top|inline ThemeKind ThemeKindForCommand(int command)
+src/app/theme_menu.h|top|static_assert(kThemeMenuCommandLast - kThemeMenuCommandFirst + 1 == static_cast<int>(std::size(kThemeMenuEntries)), "主题命令 ID 必须连续并与映射表一一对应");
+src/app/theme_menu.h|top|struct ThemeMenuEntry
 src/app/tray_controller.h|public|~TrayController();
-src/app/tray_controller.h|public|explicit TrayController(App& owner);
+src/app/tray_controller.h|public|explicit TrayController(AppHostServices& services);
 src/app/tray_controller.h|public|int BuildMenu();
 src/app/tray_controller.h|public|TrayController(const TrayController&) = delete;
 src/app/tray_controller.h|public|TrayController& operator=(const TrayController&) = delete;
 src/app/tray_controller.h|public|void Add();
 src/app/tray_controller.h|public|void OnTaskbarCreated();
 src/app/tray_controller.h|public|void Remove();
-src/app/tray_controller.h|top|class App;
 src/app/tray_controller.h|top|class TrayController
+src/base/bounded_map.h|top|template <typename Map, typename Age> void TrimBoundedMap(Map* map, std::size_t capacity, Age age)
 src/base/image.h|public|int height{0};
 src/base/image.h|public|int width{0};
 src/base/image.h|public|std::uint64_t id{0};
@@ -271,6 +344,27 @@ src/base/image.h|top|std::uint64_t HashImagePixels(const ImageData& image);
 src/base/image.h|top|std::uint64_t NextImageIdentity();
 src/base/image.h|top|struct ImageData
 src/base/image.h|top|using ImageRef = std::shared_ptr<const ImageData>;
+src/base/lifetime_token.h|public|~LifetimeGuard()
+src/base/lifetime_token.h|public|bool alive() const
+src/base/lifetime_token.h|public|LifetimeGuard() : alive_(std::make_shared<std::atomic<bool>>(true))
+src/base/lifetime_token.h|public|LifetimeGuard(const LifetimeGuard&) = delete;
+src/base/lifetime_token.h|public|LifetimeGuard& operator=(const LifetimeGuard&) = delete;
+src/base/lifetime_token.h|public|std::weak_ptr<std::atomic<bool>> token() const
+src/base/lifetime_token.h|public|void Revoke()
+src/base/lifetime_token.h|top|class LifetimeGuard
+src/base/lifetime_token.h|top|inline bool TokenAlive(const std::weak_ptr<std::atomic<bool>>& token)
+src/base/log_internal.h|public|std::size_t size() const
+src/base/log_internal.h|public|std::vector<std::string> Snapshot() const;
+src/base/log_internal.h|public|void Clear();
+src/base/log_internal.h|public|void Push(std::string line);
+src/base/log_internal.h|top|bool RotateLogFiles(const std::wstring& path, int max_files);
+src/base/log_internal.h|top|bool ShouldRotateLog(std::uintmax_t size_bytes);
+src/base/log_internal.h|top|bool WriteCrashDump(const std::wstring& log_path, EXCEPTION_POINTERS* exception, const std::vector<std::string>& recent_lines);
+src/base/log_internal.h|top|class CrashRingBuffer
+src/base/log_internal.h|top|inline constexpr int kLogFileMaxCount = 5;
+src/base/log_internal.h|top|inline constexpr std::size_t kCrashRingLines = 200;
+src/base/log_internal.h|top|inline constexpr std::uintmax_t kLogFileLimitBytes = 8ull * 1024ull * 1024ull;
+src/base/log_internal.h|top|std::wstring RotatedLogPath(const std::wstring& path, int index);
 src/base/log.h|public|static bool Initialize(const std::wstring& path);
 src/base/log.h|public|static std::wstring DefaultPath();
 src/base/log.h|public|static void Error(const std::string& message);
@@ -288,6 +382,7 @@ src/base/messages.h|top|inline constexpr UINT kForegroundChanged = WM_APP + 213;
 src/base/messages.h|top|inline constexpr UINT kFrameTick = WM_APP + 108;
 src/base/messages.h|top|inline constexpr UINT kImagesReady = WM_APP + 207;
 src/base/messages.h|top|inline constexpr UINT kImmersiveChanged = WM_APP + 221;
+src/base/messages.h|top|inline constexpr UINT kMediaEvent = WM_APP + 223;
 src/base/messages.h|top|inline constexpr UINT kMediaSnapshot = WM_APP + 205;
 src/base/messages.h|top|inline constexpr UINT kOpenIsland = WM_APP + 211;
 src/base/messages.h|top|inline constexpr UINT kPinDropReady = WM_APP + 208;
@@ -332,7 +427,7 @@ src/base/window_classes.h|top|inline constexpr wchar_t kPreviewClass[] = L"Glass
 src/base/window_classes.h|top|inline constexpr wchar_t kPreviewThumbClass[] = L"GlasswingPreviewThumb";
 src/base/window_classes.h|top|inline constexpr wchar_t kTooltipClass[] = L"GlasswingTooltip";
 src/platform/backdrop/backdrop_probe.h|public|~BackdropProbe();
-src/platform/backdrop/backdrop_probe.h|public|BackdropProbe() = default;
+src/platform/backdrop/backdrop_probe.h|public|BackdropProbe();
 src/platform/backdrop/backdrop_probe.h|public|BackdropProbe(const BackdropProbe&) = delete;
 src/platform/backdrop/backdrop_probe.h|public|BackdropProbe& operator=(const BackdropProbe&) = delete;
 src/platform/backdrop/backdrop_probe.h|public|int ring_px{10};
@@ -432,17 +527,18 @@ src/platform/capture/screenshot_store.h|public|bool screenshot_candidate{false};
 src/platform/capture/screenshot_store.h|public|bool Start(HWND notify, const std::wstring& root);
 src/platform/capture/screenshot_store.h|public|bool thumbnail_loaded{false};
 src/platform/capture/screenshot_store.h|public|const std::vector<ScreenshotEntry>& entries() const
+src/platform/capture/screenshot_store.h|public|explicit ScreenshotStore(std::wstring watch_folder = {});
 src/platform/capture/screenshot_store.h|public|ImageRef thumbnail;
 src/platform/capture/screenshot_store.h|public|int height{0};
 src/platform/capture/screenshot_store.h|public|int width{0};
 src/platform/capture/screenshot_store.h|public|ScreenshotMeta meta{};
-src/platform/capture/screenshot_store.h|public|ScreenshotStore();
 src/platform/capture/screenshot_store.h|public|ScreenshotStore(const ScreenshotStore&) = delete;
 src/platform/capture/screenshot_store.h|public|ScreenshotStore& operator=(const ScreenshotStore&) = delete;
 src/platform/capture/screenshot_store.h|public|std::uint64_t captured_ms{0};
 src/platform/capture/screenshot_store.h|public|std::uint64_t Generation() const;
 src/platform/capture/screenshot_store.h|public|std::uint64_t id{0};
 src/platform/capture/screenshot_store.h|public|std::uint64_t pixel_hash{0};
+src/platform/capture/screenshot_store.h|public|std::uint64_t reclaimed_files() const;
 src/platform/capture/screenshot_store.h|public|std::uint64_t revision() const
 src/platform/capture/screenshot_store.h|public|std::uint64_t screenshot_generation{0};
 src/platform/capture/screenshot_store.h|public|std::uint64_t structureRevision() const
@@ -525,17 +621,18 @@ src/platform/clipboard/clipboard_index.h|top|std::vector<std::wstring> SplitClip
 src/platform/clipboard/clipboard_index.h|top|std::wstring ClipKindToText(ClipKind kind);
 src/platform/clipboard/clipboard_index.h|top|std::wstring JoinClipboardFiles(const std::vector<std::wstring>& files);
 src/platform/clipboard/clipboard_index.h|top|struct ClipIndexEntry
-src/platform/clipboard/clipboard_internal.h|public|bool index_queued{false};
+src/platform/clipboard/clipboard_internal.h|public|bool accept{false};
 src/platform/clipboard/clipboard_internal.h|public|std::map<std::uint64_t, std::wstring> text_cache;
 src/platform/clipboard/clipboard_internal.h|public|std::mutex mutex;
 src/platform/clipboard/clipboard_internal.h|public|std::mutex result_mutex;
+src/platform/clipboard/clipboard_internal.h|public|std::size_t cache_chars{0};
 src/platform/clipboard/clipboard_internal.h|public|std::unique_ptr<AsyncJob> job{std::make_unique<AsyncJob>()};
+src/platform/clipboard/clipboard_internal.h|public|std::unique_ptr<IndexWriter> writer;
 src/platform/clipboard/clipboard_internal.h|public|std::vector<Captured> captures;
 src/platform/clipboard/clipboard_internal.h|public|std::vector<ClipCopyResult> copy_results;
 src/platform/clipboard/clipboard_internal.h|public|std::vector<FallbackNotice> fallback_notices;
 src/platform/clipboard/clipboard_internal.h|public|std::vector<ReadyThumb> thumbs;
-src/platform/clipboard/clipboard_internal.h|public|std::vector<std::wstring> pending_index;
-src/platform/clipboard/clipboard_internal.h|public|std::wstring index_path;
+src/platform/clipboard/clipboard_internal.h|public|std::wstring root;
 src/platform/clipboard/clipboard_internal.h|public|struct Captured
 src/platform/clipboard/clipboard_internal.h|public|struct FallbackNotice
 src/platform/clipboard/clipboard_internal.h|public|struct ReadyThumb
@@ -548,12 +645,15 @@ src/platform/clipboard/clipboard_internal.h|top|bool HasValidPng();
 src/platform/clipboard/clipboard_internal.h|top|bool HasVisibleClipboardText();
 src/platform/clipboard/clipboard_internal.h|top|bool HasVisibleText(const std::wstring& text);
 src/platform/clipboard/clipboard_internal.h|top|bool WriteAllBytes(const std::wstring& path, const void* data, std::size_t size);
+src/platform/clipboard/clipboard_internal.h|top|ClipTextAdmission EvaluateClipTextAdmission(std::size_t byte_count);
 src/platform/clipboard/clipboard_internal.h|top|inline constexpr int kThumbnailMax = 320;
 src/platform/clipboard/clipboard_internal.h|top|inline constexpr std::size_t kMaxPayloadBytes = 256ull * 1024ull * 1024ull;
+src/platform/clipboard/clipboard_internal.h|top|inline constexpr std::size_t kTextCacheChars = (64ull * 1024ull) / sizeof(wchar_t);
 src/platform/clipboard/clipboard_internal.h|top|std::uint64_t NowUnixMs();
 src/platform/clipboard/clipboard_internal.h|top|std::wstring ClipboardOwnerClassName();
 src/platform/clipboard/clipboard_internal.h|top|std::wstring ClipboardOwnerProcessName();
 src/platform/clipboard/clipboard_internal.h|top|struct ClipboardHistory
+src/platform/clipboard/clipboard_internal.h|top|struct ClipTextAdmission
 src/platform/clipboard/clipboard_internal.h|top|UINT ClipboardFormat(const wchar_t* name);
 src/platform/desktop/catalog_events.h|top|enum class CatalogEventAction
 src/platform/desktop/catalog_events.h|top|enum class CatalogEventAction { Ignore, RefreshNow, RefreshSettled };
@@ -561,13 +661,13 @@ src/platform/desktop/catalog_events.h|top|inline CatalogEventAction ClassifyCata
 src/platform/desktop/pointer_watch.h|public|~PointerWatch();
 src/platform/desktop/pointer_watch.h|public|bool Start(HWND notify, UINT press_message, UINT ready_message);
 src/platform/desktop/pointer_watch.h|public|enum class Event { Down, Up };
-src/platform/desktop/pointer_watch.h|public|PointerWatch() = default;
+src/platform/desktop/pointer_watch.h|public|PointerWatch();
 src/platform/desktop/pointer_watch.h|public|PointerWatch(const PointerWatch&) = delete;
 src/platform/desktop/pointer_watch.h|public|PointerWatch& operator=(const PointerWatch&) = delete;
 src/platform/desktop/pointer_watch.h|public|Sample For(unsigned long long serial) const;
 src/platform/desktop/pointer_watch.h|public|struct Sample
-src/platform/desktop/pointer_watch.h|public|unsigned long long serial() const
-src/platform/desktop/pointer_watch.h|public|unsigned long long session() const
+src/platform/desktop/pointer_watch.h|public|unsigned long long serial() const;
+src/platform/desktop/pointer_watch.h|public|unsigned long long session() const;
 src/platform/desktop/pointer_watch.h|public|void Stop();
 src/platform/desktop/pointer_watch.h|top|class PointerWatch
 src/platform/desktop/shell_environment.h|public|~ShellEnvironmentCache();
@@ -613,6 +713,8 @@ src/platform/desktop/window_catalog.h|top|class WindowCatalog
 src/platform/desktop/window_catalog.h|top|struct CatalogSnapshot
 src/platform/desktop/window_catalog.h|top|struct RunningApp
 src/platform/desktop/window_catalog.h|top|struct RunningWindow
+src/platform/desktop/window_state.h|top|bool IsWindowCloaked(HWND window);
+src/platform/desktop/window_state.h|top|bool IsWindowRenderable(HWND window);
 src/platform/dragdrop/drag_source.h|public|~DragOutSession();
 src/platform/dragdrop/drag_source.h|public|bool MoveAcknowledged() const;
 src/platform/dragdrop/drag_source.h|public|DragOutResult Run(const ImageRef& drag_image, POINT drag_offset);
@@ -636,6 +738,7 @@ src/platform/dragdrop/drop_files.h|top|bool BuildDropFilesBuffer(const std::vect
 src/platform/dragdrop/drop_paths.h|top|std::vector<std::wstring> PathsFromDataObject(IDataObject* data);
 src/platform/dragdrop/drop_paths.h|top|struct IDataObject;
 src/platform/imaging/image_decode.h|top|bool ConvertFileToPng(const std::wstring& source, const std::wstring& destination);
+src/platform/imaging/image_decode.h|top|bool DibPixelLayout(const void* dib, std::size_t size, std::size_t* pixel_offset, unsigned* bytes_per_pixel, bool* has_alpha);
 src/platform/imaging/image_decode.h|top|bool PngFileToDibBytes(const std::wstring& path, std::vector<std::uint8_t>* out);
 src/platform/imaging/image_decode.h|top|bool ReadFileSize(const std::wstring& path, int* width, int* height);
 src/platform/imaging/image_decode.h|top|bool SavePngFromDib(const std::wstring& path, const void* dib, std::size_t size);
@@ -644,29 +747,34 @@ src/platform/imaging/image_decode.h|top|ImageRef DecodeDib(const void* dib, std:
 src/platform/imaging/image_decode.h|top|ImageRef DecodeFile(const std::wstring& path, int max_dimension);
 src/platform/imaging/image_decode.h|top|ImageRef DecodeHBitmap(HBITMAP bitmap, int max_dimension);
 src/platform/imaging/image_decode.h|top|ImageRef DecodeHIcon(HICON icon, int max_dimension);
+src/platform/imaging/image_decode.h|top|unsigned WicFactoryCreationCount();
 src/platform/immersive/immersive_classifier.h|public|bool cloaked{false};
 src/platform/immersive/immersive_classifier.h|public|bool foreground_fullscreen{false};
 src/platform/immersive/immersive_classifier.h|public|bool has_caption{false};
+src/platform/immersive/immersive_classifier.h|public|bool has_frame{false};
+src/platform/immersive/immersive_classifier.h|public|bool is_foreground{false};
 src/platform/immersive/immersive_classifier.h|public|bool known{false};
 src/platform/immersive/immersive_classifier.h|public|bool maximized{false};
 src/platform/immersive/immersive_classifier.h|public|bool minimized{false};
 src/platform/immersive/immersive_classifier.h|public|bool on_target_monitor{false};
 src/platform/immersive/immersive_classifier.h|public|bool own_process{false};
 src/platform/immersive/immersive_classifier.h|public|bool quns_query_ok{false};
-src/platform/immersive/immersive_classifier.h|public|bool raw_suppressed{false};
 src/platform/immersive/immersive_classifier.h|public|bool resizable_frame{false};
+src/platform/immersive/immersive_classifier.h|public|bool session_in_foreground_chain{false};
+src/platform/immersive/immersive_classifier.h|public|bool session_known{false};
 src/platform/immersive/immersive_classifier.h|public|bool session_occluding{false};
-src/platform/immersive/immersive_classifier.h|public|bool session_unavailable{false};
 src/platform/immersive/immersive_classifier.h|public|bool shell_window{false};
 src/platform/immersive/immersive_classifier.h|public|bool suppressed() const
+src/platform/immersive/immersive_classifier.h|public|bool switch_overlay_visible{false};
 src/platform/immersive/immersive_classifier.h|public|bool target_valid{false};
 src/platform/immersive/immersive_classifier.h|public|bool task_switcher{false};
-src/platform/immersive/immersive_classifier.h|public|bool transient_shell_session{false};
-src/platform/immersive/immersive_classifier.h|public|bool Update(const ImmersiveVerdict& verdict, uint64_t now_ms, uint64_t exit_hold_ms, uint64_t* next_wake_ms);
+src/platform/immersive/immersive_classifier.h|public|bool Update(const ImmersiveVerdict& verdict, uint64_t now_ms, const ImmersiveTiming& timing, uint64_t* next_wake_ms);
 src/platform/immersive/immersive_classifier.h|public|bool valid{false};
 src/platform/immersive/immersive_classifier.h|public|bool visible{false};
 src/platform/immersive/immersive_classifier.h|public|ForegroundFacts foreground{};
+src/platform/immersive/immersive_classifier.h|public|ImmersiveEvidenceKind evidence{ImmersiveEvidenceKind::Negative};
 src/platform/immersive/immersive_classifier.h|public|int owner_count{0};
+src/platform/immersive/immersive_classifier.h|public|int session_index{-1};
 src/platform/immersive/immersive_classifier.h|public|int32_t bottom{0};
 src/platform/immersive/immersive_classifier.h|public|int32_t left{0};
 src/platform/immersive/immersive_classifier.h|public|int32_t right{0};
@@ -674,31 +782,67 @@ src/platform/immersive/immersive_classifier.h|public|int32_t top{0};
 src/platform/immersive/immersive_classifier.h|public|ScreenRect frame{};
 src/platform/immersive/immersive_classifier.h|public|ScreenRect target_monitor{};
 src/platform/immersive/immersive_classifier.h|public|std::array<WindowSurfaceFacts, 4> owners{};
+src/platform/immersive/immersive_classifier.h|public|uint32_t neutral_reasons{0};
 src/platform/immersive/immersive_classifier.h|public|uint32_t notification_state{0};
 src/platform/immersive/immersive_classifier.h|public|uint32_t reasons() const
 src/platform/immersive/immersive_classifier.h|public|uint32_t reasons{0};
+src/platform/immersive/immersive_classifier.h|public|uint64_t exit_hold_ms{kImmersiveExitHoldMs};
+src/platform/immersive/immersive_classifier.h|public|uint64_t session_restore_max_ms{kSessionRestoreNeutralMaxMs};
+src/platform/immersive/immersive_classifier.h|public|uint64_t switch_settle_ms{kSwitchSettleMs};
 src/platform/immersive/immersive_classifier.h|public|uint64_t timestamp_ms{0};
 src/platform/immersive/immersive_classifier.h|public|void Reset();
-src/platform/immersive/immersive_classifier.h|public|void RestartExitHold(uint64_t now_ms);
+src/platform/immersive/immersive_classifier.h|public|void RestartExitHold(uint64_t now_ms, const ImmersiveTiming& timing);
 src/platform/immersive/immersive_classifier.h|public|WindowSurfaceFacts primary{};
+src/platform/immersive/immersive_classifier.h|public|WindowSurfaceFacts session_window{};
+src/platform/immersive/immersive_classifier.h|top|bool AcceptSwitchOverlay(const SwitchOverlayFacts& facts, bool switch_modifier_held);
 src/platform/immersive/immersive_classifier.h|top|bool CoversAtLeast(const ScreenRect& frame, const ScreenRect& monitor, double fraction);
+src/platform/immersive/immersive_classifier.h|top|bool ImmersiveSurfaceCoversMonitor(const WindowSurfaceFacts& surface, const ScreenRect& monitor);
 src/platform/immersive/immersive_classifier.h|top|bool IsImmersiveShellChromeClass(std::wstring_view class_name);
+src/platform/immersive/immersive_classifier.h|top|bool IsSwitchOverlayClass(std::wstring_view class_name);
 src/platform/immersive/immersive_classifier.h|top|bool IsTaskSwitcherChromeClass(std::wstring_view class_name);
+src/platform/immersive/immersive_classifier.h|top|bool ShouldRescanSwitchOverlay(bool switch_modifier_held, bool evidence_would_be_positive);
+src/platform/immersive/immersive_classifier.h|top|bool SwitchOverlayCacheUsable(bool window_alive, uint32_t cached_process_id, uint32_t current_process_id);
 src/platform/immersive/immersive_classifier.h|top|class ImmersiveStateMachine
+src/platform/immersive/immersive_classifier.h|top|constexpr uint32_t NeutralReasonBit(ImmersiveNeutralReason reason)
+src/platform/immersive/immersive_classifier.h|top|enum class ImmersiveEvidenceKind
+src/platform/immersive/immersive_classifier.h|top|enum class ImmersiveEvidenceKind { Positive, Negative, Neutral };
+src/platform/immersive/immersive_classifier.h|top|enum class ImmersiveNeutralReason
+src/platform/immersive/immersive_classifier.h|top|enum class ImmersiveNeutralReason : uint32_t
 src/platform/immersive/immersive_classifier.h|top|enum class ImmersiveReason
 src/platform/immersive/immersive_classifier.h|top|enum class ImmersiveReason : uint32_t
 src/platform/immersive/immersive_classifier.h|top|ImmersiveVerdict EvaluateImmersive(const ImmersiveEvidence& evidence);
+src/platform/immersive/immersive_classifier.h|top|inline constexpr int kSwitchOverlayClassCount = 3;
+src/platform/immersive/immersive_classifier.h|top|inline constexpr uint64_t kImmersiveExitHoldMs = 600;
+src/platform/immersive/immersive_classifier.h|top|inline constexpr uint64_t kSessionRestoreNeutralMaxMs = 4000;
+src/platform/immersive/immersive_classifier.h|top|inline constexpr uint64_t kSwitchSettleMs = 1200;
+src/platform/immersive/immersive_classifier.h|top|std::span<const std::wstring_view> SwitchOverlayClasses();
 src/platform/immersive/immersive_classifier.h|top|struct ForegroundFacts
 src/platform/immersive/immersive_classifier.h|top|struct ImmersiveEvidence
+src/platform/immersive/immersive_classifier.h|top|struct ImmersiveTiming
 src/platform/immersive/immersive_classifier.h|top|struct ImmersiveVerdict
 src/platform/immersive/immersive_classifier.h|top|struct ScreenRect
+src/platform/immersive/immersive_classifier.h|top|struct SwitchOverlayFacts
 src/platform/immersive/immersive_classifier.h|top|struct WindowSurfaceFacts
+src/platform/immersive/immersive_facts.h|public|bool Refresh(HWND foreground, bool evidence_would_be_positive);
+src/platform/immersive/immersive_facts.h|public|ImmersiveEvidence evidence;
+src/platform/immersive/immersive_facts.h|public|int candidate_count{0};
+src/platform/immersive/immersive_facts.h|public|int handles(std::array<HWND, kSwitchOverlayClassCount>* out) const;
+src/platform/immersive/immersive_facts.h|public|std::array<HWND, kEvidenceCandidateCount> candidates{};
+src/platform/immersive/immersive_facts.h|public|void Reset();
+src/platform/immersive/immersive_facts.h|top|class SwitchOverlayTracker
+src/platform/immersive/immersive_facts.h|top|CollectedEvidence CollectImmersiveEvidence();
+src/platform/immersive/immersive_facts.h|top|inline constexpr int kEvidenceCandidateCount = kForegroundLayerCount + kSwitchOverlayClassCount;
+src/platform/immersive/immersive_facts.h|top|inline constexpr int kForegroundLayerCount = 5;
+src/platform/immersive/immersive_facts.h|top|struct CollectedEvidence
+src/platform/immersive/immersive_facts.h|top|WindowSurfaceFacts ReadSurfaceFacts(HWND window);
 src/platform/immersive/immersive_probe.h|public|~ImmersiveProbe();
 src/platform/immersive/immersive_probe.h|public|bool foreground_fullscreen{false};
 src/platform/immersive/immersive_probe.h|public|bool JoinFor(unsigned timeout_ms);
 src/platform/immersive/immersive_probe.h|public|bool session_occluding{false};
+src/platform/immersive/immersive_probe.h|public|bool session_restore{false};
 src/platform/immersive/immersive_probe.h|public|bool settled{false};
 src/platform/immersive/immersive_probe.h|public|bool suppressed{false};
+src/platform/immersive/immersive_probe.h|public|bool switch_session{false};
 src/platform/immersive/immersive_probe.h|public|ImmersiveProbe(const ImmersiveProbe&) = delete;
 src/platform/immersive/immersive_probe.h|public|ImmersiveProbe(HWND notify, UINT changed_message);
 src/platform/immersive/immersive_probe.h|public|ImmersiveProbe& operator=(const ImmersiveProbe&) = delete;
@@ -714,8 +858,14 @@ src/platform/immersive/immersive_probe.h|public|void RequestStop();
 src/platform/immersive/immersive_probe.h|public|void SetActive(bool active);
 src/platform/immersive/immersive_probe.h|public|void Start();
 src/platform/immersive/immersive_probe.h|top|class ImmersiveProbe
-src/platform/immersive/immersive_probe.h|top|inline constexpr uint64_t kImmersiveExitHoldMs = 600;
 src/platform/immersive/immersive_probe.h|top|struct ImmersiveSnapshot
+src/platform/immersive/immersive_schedule.h|top|inline constexpr std::uint64_t kBaseFallbackSampleMs = 1000;
+src/platform/immersive/immersive_schedule.h|top|inline constexpr std::uint64_t kStableFallbackSampleMs = 5000;
+src/platform/immersive/immersive_schedule.h|top|inline std::uint64_t NextFallbackIntervalMs(std::uint64_t stable_samples)
+src/platform/media/async_wait.h|top|inline constexpr std::uint32_t kAsyncBudgetMs = 3000;
+src/platform/media/async_wait.h|top|inline constexpr std::uint32_t kAsyncSliceMs = 200;
+src/platform/media/async_wait.h|top|template <typename Async, typename Result> bool AwaitWithBudget(Async& operation, Result* out)
+src/platform/media/async_wait.h|top|template <typename Async, typename Result> bool AwaitWithBudgetFor(Async& operation, std::chrono::milliseconds budget, std::chrono::milliseconds slice, Result* out)
 src/platform/media/media_session.h|public|~MediaSession();
 src/platform/media/media_session.h|public|bool available{false};
 src/platform/media/media_session.h|public|bool can_next{false};
@@ -750,8 +900,14 @@ src/platform/media/media_session.h|public|void WaitStopped(unsigned timeout_ms);
 src/platform/media/media_session.h|top|class MediaSession
 src/platform/media/media_session.h|top|struct MediaSnapshot
 src/platform/media/media_session.h|top|struct MediaSnapshotRef
+src/platform/media/media_snapshot_policy.h|public|bool clear_cached{false};
+src/platform/media/media_snapshot_policy.h|public|bool reload{false};
+src/platform/media/media_snapshot_policy.h|top|inline bool MediaSnapshotSameContent(const MediaSnapshot& left, const MediaSnapshot& right)
+src/platform/media/media_snapshot_policy.h|top|inline MediaArtworkDecision PlanArtworkRefresh(bool signature_changed, bool session_changed, bool has_artwork, bool retry_due)
+src/platform/media/media_snapshot_policy.h|top|struct MediaArtworkDecision
 src/platform/media/media_source.h|top|std::wstring MediaSecondaryLabel(const std::wstring& artist, const std::wstring& app_user_model_id);
 src/platform/media/media_source.h|top|std::wstring MediaSourceDisplayName(const std::wstring& app_user_model_id);
+src/platform/media/media_subscription_policy.h|top|inline bool SubscriptionRetryDue(std::uint64_t now_ms, std::uint64_t retry_at_ms)
 src/platform/media/media_timeline.h|top|inline double ProjectMediaPosition(const MediaSnapshot& snapshot, bool playing, std::uint64_t now_ms)
 src/platform/runtime/async_job.h|public|~AsyncJob();
 src/platform/runtime/async_job.h|public|AsyncJob(const AsyncJob&) = delete;
@@ -759,9 +915,12 @@ src/platform/runtime/async_job.h|public|AsyncJob& operator=(const AsyncJob&) = d
 src/platform/runtime/async_job.h|public|bool busy() const;
 src/platform/runtime/async_job.h|public|bool CancelAndJoin();
 src/platform/runtime/async_job.h|public|bool JoinFor(unsigned timeout_ms);
+src/platform/runtime/async_job.h|public|bool readonly() const;
 src/platform/runtime/async_job.h|public|bool SubmitCommand(Job job);
 src/platform/runtime/async_job.h|public|explicit AsyncJob(std::function<void()> on_complete = {});
+src/platform/runtime/async_job.h|public|std::shared_ptr<WorkerToken> token() const;
 src/platform/runtime/async_job.h|public|using Job = JobQueue::Job;
+src/platform/runtime/async_job.h|public|void Abort();
 src/platform/runtime/async_job.h|public|void RequestStop();
 src/platform/runtime/async_job.h|public|void SubmitRefresh(Job job);
 src/platform/runtime/async_job.h|top|class AsyncJob
@@ -772,8 +931,39 @@ src/platform/runtime/job_queue.h|public|bool PushCommand(Job job)
 src/platform/runtime/job_queue.h|public|static constexpr std::size_t kMaxCommands = 16;
 src/platform/runtime/job_queue.h|public|std::size_t pending_commands() const
 src/platform/runtime/job_queue.h|public|using Job = std::function<void()>;
+src/platform/runtime/job_queue.h|public|void Drop()
 src/platform/runtime/job_queue.h|public|void PushRefresh(Job job)
 src/platform/runtime/job_queue.h|top|class JobQueue
+src/platform/runtime/notify_target.h|public|~NotifyTarget();
+src/platform/runtime/notify_target.h|public|bool alive() const;
+src/platform/runtime/notify_target.h|public|bool Post(UINT message, WPARAM wparam, LPARAM lparam, unsigned generation) const;
+src/platform/runtime/notify_target.h|public|NotifyTarget();
+src/platform/runtime/notify_target.h|public|NotifyTarget(const NotifyTarget&) = delete;
+src/platform/runtime/notify_target.h|public|NotifyTarget& operator=(const NotifyTarget&) = delete;
+src/platform/runtime/notify_target.h|public|static unsigned NextGeneration();
+src/platform/runtime/notify_target.h|public|unsigned generation() const;
+src/platform/runtime/notify_target.h|public|void Bind(HWND window, unsigned generation);
+src/platform/runtime/notify_target.h|public|void Revoke();
+src/platform/runtime/notify_target.h|top|class NotifyTarget
+src/platform/runtime/worker_thread.h|public|~WorkerThread();
+src/platform/runtime/worker_thread.h|public|bool detached() const;
+src/platform/runtime/worker_thread.h|public|bool Start(std::function<void(std::shared_ptr<WorkerToken>)> body);
+src/platform/runtime/worker_thread.h|public|bool started() const;
+src/platform/runtime/worker_thread.h|public|enum class JoinResult { Joined, Detached };
+src/platform/runtime/worker_thread.h|public|JoinResult JoinFor(unsigned timeout_ms);
+src/platform/runtime/worker_thread.h|public|static void JoinAll(std::span<WorkerThread*> services, unsigned overall_budget_ms);
+src/platform/runtime/worker_thread.h|public|std::atomic<bool> aborted{false};
+src/platform/runtime/worker_thread.h|public|std::atomic<bool> detached{false};
+src/platform/runtime/worker_thread.h|public|std::atomic<bool> readonly{false};
+src/platform/runtime/worker_thread.h|public|std::atomic<bool> stop{false};
+src/platform/runtime/worker_thread.h|public|std::shared_ptr<WorkerToken> token() const;
+src/platform/runtime/worker_thread.h|public|void Abort();
+src/platform/runtime/worker_thread.h|public|void RequestStop();
+src/platform/runtime/worker_thread.h|public|WorkerThread();
+src/platform/runtime/worker_thread.h|public|WorkerThread(const WorkerThread&) = delete;
+src/platform/runtime/worker_thread.h|public|WorkerThread& operator=(const WorkerThread&) = delete;
+src/platform/runtime/worker_thread.h|top|class WorkerThread
+src/platform/runtime/worker_thread.h|top|struct WorkerToken
 src/platform/shell/app_identity.h|top|bool IsSharedHostExecutable(const std::wstring& exe_path);
 src/platform/shell/app_identity.h|top|bool NormalizeWindowIdentity(std::wstring* exe_path, std::wstring* aumid);
 src/platform/shell/app_identity.h|top|bool SameAppIdentity(const std::wstring& left_aumid, const std::wstring& left_exe, const std::wstring& right_aumid, const std::wstring& right_exe);
@@ -820,10 +1010,30 @@ src/platform/storage/file_status.h|public|void SetNotifyWindow(HWND window);
 src/platform/storage/file_status.h|public|void Stop();
 src/platform/storage/file_status.h|public|void WaitStopped(unsigned timeout_ms);
 src/platform/storage/file_status.h|top|class FileStatusCache
+src/platform/storage/index_writer.h|public|~IndexWriter();
+src/platform/storage/index_writer.h|public|bool readonly() const;
+src/platform/storage/index_writer.h|public|enum class FlushResult { Durable, Abandoned, ReadOnly };
+src/platform/storage/index_writer.h|public|enum class QueueResult { Accepted, RejectedReadOnly, RejectedStale };
+src/platform/storage/index_writer.h|public|FlushResult Flush(unsigned timeout_ms = kDefaultFlushTimeoutMs);
+src/platform/storage/index_writer.h|public|IndexWriter(const IndexWriter&) = delete;
+src/platform/storage/index_writer.h|public|IndexWriter(std::wstring path, std::shared_ptr<IIndexBackend> backend);
+src/platform/storage/index_writer.h|public|IndexWriter& operator=(const IndexWriter&) = delete;
+src/platform/storage/index_writer.h|public|QueueResult Queue(std::uint64_t source_version, std::vector<std::wstring> lines);
+src/platform/storage/index_writer.h|public|static constexpr unsigned kDefaultFlushTimeoutMs = 500;
+src/platform/storage/index_writer.h|public|static constexpr unsigned kLeaseWaitMs = 50;
+src/platform/storage/index_writer.h|public|std::uint64_t last_written_version() const;
+src/platform/storage/index_writer.h|public|virtual ~IIndexBackend() = default;
+src/platform/storage/index_writer.h|public|virtual bool WriteAtomic(const std::wstring& path, const std::vector<std::wstring>& lines) = 0;
+src/platform/storage/index_writer.h|public|void MarkReadOnly();
+src/platform/storage/index_writer.h|top|class IIndexBackend
+src/platform/storage/index_writer.h|top|class IndexWriter
+src/platform/storage/index_writer.h|top|std::shared_ptr<IIndexBackend> CreateFileIndexBackend();
 src/platform/storage/persistence.h|public|~Persistence();
+src/platform/storage/persistence.h|public|bool dirty() const;
 src/platform/storage/persistence.h|public|Persistence();
 src/platform/storage/persistence.h|public|Persistence(const Persistence&) = delete;
 src/platform/storage/persistence.h|public|Persistence& operator=(const Persistence&) = delete;
+src/platform/storage/persistence.h|public|std::uint64_t failure_count() const;
 src/platform/storage/persistence.h|public|void Flush();
 src/platform/storage/persistence.h|public|void Queue(const std::wstring& path, std::vector<std::wstring> lines);
 src/platform/storage/persistence.h|top|class Persistence
@@ -833,6 +1043,7 @@ src/platform/storage/pinned_store.h|public|bool Move(int from, int to);
 src/platform/storage/pinned_store.h|public|bool operator==(const PinnedItem& other) const = default;
 src/platform/storage/pinned_store.h|public|bool Remove(const std::wstring& key);
 src/platform/storage/pinned_store.h|public|bool Save() const;
+src/platform/storage/pinned_store.h|public|bool writable() const
 src/platform/storage/pinned_store.h|public|const std::vector<PinnedItem>& items() const
 src/platform/storage/pinned_store.h|public|const std::wstring& path() const
 src/platform/storage/pinned_store.h|public|int IndexOf(const std::wstring& key) const;
@@ -851,6 +1062,7 @@ src/platform/storage/pinned_store.h|top|struct PinnedItem
 src/platform/storage/preferences.h|public|bool dock_visible{true};
 src/platform/storage/preferences.h|public|bool island_visible{true};
 src/platform/storage/preferences.h|public|bool Save(const std::wstring& path) const;
+src/platform/storage/preferences.h|public|bool writable() const
 src/platform/storage/preferences.h|public|std::vector<std::wstring> Serialize() const;
 src/platform/storage/preferences.h|public|std::wstring appearance{L"adaptive"};
 src/platform/storage/preferences.h|public|store::ReadStatus Load(const std::wstring& path);
@@ -858,6 +1070,7 @@ src/platform/storage/preferences.h|top|struct Preferences
 src/platform/storage/staging_store.h|public|bool Add(const std::wstring& path);
 src/platform/storage/staging_store.h|public|bool Remove(const std::wstring& path);
 src/platform/storage/staging_store.h|public|bool Save() const;
+src/platform/storage/staging_store.h|public|bool writable() const
 src/platform/storage/staging_store.h|public|const std::vector<std::wstring>& items() const
 src/platform/storage/staging_store.h|public|std::vector<std::wstring> Serialize() const;
 src/platform/storage/staging_store.h|public|store::ReadStatus Load(const std::wstring& path);
@@ -868,34 +1081,56 @@ src/platform/storage/staging_store.h|top|class StagingStore
 src/platform/storage/store_format.h|public|bool ok() const
 src/platform/storage/store_format.h|public|ReadStatus status{ReadStatus::Missing};
 src/platform/storage/store_format.h|public|std::vector<std::wstring> lines;
+src/platform/storage/store_format.h|top|bool IsSafeFileName(std::wstring_view name);
 src/platform/storage/store_format.h|top|bool WriteLines(const std::wstring& path, const std::vector<std::wstring>& lines);
 src/platform/storage/store_format.h|top|enum class ReadStatus
-src/platform/storage/store_format.h|top|enum class ReadStatus { Ok, Missing, Unreadable, Malformed };
+src/platform/storage/store_format.h|top|enum class ReadStatus { Missing, Empty, Oversize, Corrupt, Unreadable, Ok };
 src/platform/storage/store_format.h|top|ReadResult ReadLines(const std::wstring& path);
 src/platform/storage/store_format.h|top|std::wstring EscapeField(const std::wstring& value);
 src/platform/storage/store_format.h|top|std::wstring UnescapeField(const std::wstring& value);
 src/platform/storage/store_format.h|top|struct ReadResult
+src/platform/storage/store_state.h|public|bool index_ok{false};
+src/platform/storage/store_state.h|public|bool writable{true};
+src/platform/storage/store_state.h|public|ReadStatus status{ReadStatus::Missing};
+src/platform/storage/store_state.h|public|std::vector<std::wstring> lines;
+src/platform/storage/store_state.h|top|bool SafeDelete(const std::wstring& root, const std::wstring& name);
+src/platform/storage/store_state.h|top|bool StoreWritable(const std::wstring& path);
+src/platform/storage/store_state.h|top|StoreLoad LoadStore(const std::wstring& root, const std::wstring& path, const StoreValidator& validator);
+src/platform/storage/store_state.h|top|struct StoreLoad
+src/platform/storage/store_state.h|top|using StoreValidator = std::function<bool(const std::vector<std::wstring>&)>;
 src/shell/single_instance.h|top|bool NotifyExistingInstance(UINT message);
 src/shell/single_instance.h|top|enum class SingleInstanceState
 src/shell/single_instance.h|top|SingleInstanceState AcquireSingleInstance(HANDLE* mutex);
+src/ui/core/composition/composition_strip_math.h|public|bool rebuild{false};
 src/ui/core/composition/composition_strip_math.h|public|float alpha[4]{1.0f, 1.0f, 1.0f, 1.0f};
 src/ui/core/composition/composition_strip_math.h|public|float cycle_dip{0.0f};
 src/ui/core/composition/composition_strip_math.h|public|float duration_seconds{0.0f};
 src/ui/core/composition/composition_strip_math.h|public|float offset[4]{0.0f, 0.0f, 1.0f, 1.0f};
 src/ui/core/composition/composition_strip_math.h|public|float strip_width_dip{0.0f};
+src/ui/core/composition/composition_strip_math.h|public|int attempt{0};
+src/ui/core/composition/composition_strip_math.h|public|std::uint64_t due_ms{0};
+src/ui/core/composition/composition_strip_math.h|public|std::uint64_t wait_ms{0};
 src/ui/core/composition/composition_strip_math.h|top|inline constexpr int kMarqueeStripCopies = 3;
+src/ui/core/composition/composition_strip_math.h|top|inline constexpr std::uint64_t kStripRetryInitialDelayMs = 2000;
+src/ui/core/composition/composition_strip_math.h|top|inline constexpr std::uint64_t kStripRetryMaxDelayMs = 60000;
 src/ui/core/composition/composition_strip_math.h|top|inline MarqueeFadeStops ComputeMarqueeFadeStops(float viewport_width_dip, float fade_dip)
 src/ui/core/composition/composition_strip_math.h|top|inline MarqueeStripGeometry ComputeMarqueeStripGeometry(float text_width_dip, float speed_dip_per_second, float gap_dip)
+src/ui/core/composition/composition_strip_math.h|top|inline std::uint64_t StripRetryConsume(StripRetryState& state, std::uint64_t now_ms)
+src/ui/core/composition/composition_strip_math.h|top|inline std::uint64_t StripRetryDelayMs(int attempt)
+src/ui/core/composition/composition_strip_math.h|top|inline StripRetryDecision StripRetryStep(StripRetryState& state, bool strip_ready, bool strip_failed, std::uint64_t now_ms)
 src/ui/core/composition/composition_strip_math.h|top|struct MarqueeFadeStops
 src/ui/core/composition/composition_strip_math.h|top|struct MarqueeStripGeometry
+src/ui/core/composition/composition_strip_math.h|top|struct StripRetryDecision
+src/ui/core/composition/composition_strip_math.h|top|struct StripRetryState
 src/ui/core/composition/composition_strip.h|public|~CompositorStrip();
-src/ui/core/composition/composition_strip.h|public|bool Apply(const Frame& frame);
+src/ui/core/composition/composition_strip.h|public|ApplyResult Apply(const Frame& frame);
 src/ui/core/composition/composition_strip.h|public|bool Attach(winrt::Windows::UI::Composition::Compositor const& compositor, winrt::Windows::UI::Composition::CompositionGraphicsDevice const& graphics_device, winrt::Windows::UI::Composition::ContainerVisual const& root);
 src/ui/core/composition/composition_strip.h|public|bool EnsureSurface(int width_px, int height_px, bool* created);
 src/ui/core/composition/composition_strip.h|public|CompositorStrip();
 src/ui/core/composition/composition_strip.h|public|CompositorStrip(const CompositorStrip&) = delete;
 src/ui/core/composition/composition_strip.h|public|CompositorStrip& operator=(const CompositorStrip&) = delete;
-src/ui/core/composition/composition_strip.h|public|enum class Load { Absent, Pending, Ready, Failed };
+src/ui/core/composition/composition_strip.h|public|enum class ApplyResult { Applied, Skipped, Failed };
+src/ui/core/composition/composition_strip.h|public|enum class Load { Pending, Ready, Failed };
 src/ui/core/composition/composition_strip.h|public|HRESULT BeginDraw(ID2D1DeviceContext** context, POINT* offset);
 src/ui/core/composition/composition_strip.h|public|HRESULT EndDraw();
 src/ui/core/composition/composition_strip.h|public|int surface_height() const;
@@ -907,11 +1142,13 @@ src/ui/core/composition/composition_strip.h|public|void Hide();
 src/ui/core/composition/composition_strip.h|public|void Reset();
 src/ui/core/composition/composition_strip.h|top|class CompositorStrip
 src/ui/core/composition/composition_surface.h|public|~CompositorSurface();
-src/ui/core/composition/composition_surface.h|public|bool ApplyStrip(const CompositorStrip::Frame& frame);
+src/ui/core/composition/composition_surface.h|public|bool AdvanceStripRetry(bool allow_rebuild);
 src/ui/core/composition/composition_surface.h|public|bool Create(Graphics& graphics, HWND hwnd, bool topmost);
 src/ui/core/composition/composition_surface.h|public|bool EnsureStripSurface(int width_px, int height_px, bool* created);
 src/ui/core/composition/composition_surface.h|public|bool EnsureSurface(int width_px, int height_px);
+src/ui/core/composition/composition_surface.h|public|bool StripRetryAvailable() const;
 src/ui/core/composition/composition_surface.h|public|bool valid() const;
+src/ui/core/composition/composition_surface.h|public|CompositorStrip::ApplyResult ApplyStrip(const CompositorStrip::Frame& frame);
 src/ui/core/composition/composition_surface.h|public|CompositorStrip::Load strip_load();
 src/ui/core/composition/composition_surface.h|public|CompositorSurface();
 src/ui/core/composition/composition_surface.h|public|CompositorSurface(const CompositorSurface&) = delete;
@@ -924,6 +1161,7 @@ src/ui/core/composition/composition_surface.h|public|int strip_surface_height() 
 src/ui/core/composition/composition_surface.h|public|int strip_surface_width() const;
 src/ui/core/composition/composition_surface.h|public|int surface_height() const;
 src/ui/core/composition/composition_surface.h|public|int surface_width() const;
+src/ui/core/composition/composition_surface.h|public|ULONGLONG StripRetryWaitMs() const;
 src/ui/core/composition/composition_surface.h|public|void FailStrip();
 src/ui/core/composition/composition_surface.h|public|void HideStrip();
 src/ui/core/composition/composition_surface.h|public|void Reset();
@@ -947,6 +1185,69 @@ src/ui/core/geometry/geometry.h|top|bool RoundedRectContains(const RectF& rect, 
 src/ui/core/geometry/geometry.h|top|float DipToPx(float dip, unsigned dpi);
 src/ui/core/geometry/geometry.h|top|inline int ClampAxis(int value, int lo, int hi)
 src/ui/core/geometry/geometry.h|top|struct RectF
+src/ui/core/geometry/hover_id.h|public|constexpr bool valid() const
+src/ui/core/geometry/hover_id.h|public|friend constexpr bool operator!=(HoverId left, HoverId right)
+src/ui/core/geometry/hover_id.h|public|friend constexpr bool operator==(HoverId left, HoverId right)
+src/ui/core/geometry/hover_id.h|public|HoverKind kind{HoverKind::None};
+src/ui/core/geometry/hover_id.h|public|int index{-1};
+src/ui/core/geometry/hover_id.h|public|static constexpr HoverId None()
+src/ui/core/geometry/hover_id.h|top|enum class HoverKind
+src/ui/core/geometry/hover_id.h|top|enum class HoverKind { None, DockIcon, IslandSignal, IslandTab, IslandRow, PreviewCard };
+src/ui/core/geometry/hover_id.h|top|struct HoverId
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kAppCell = 40.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kAppIcon = 28.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kAppIconRadius = 7.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kBrandCell = 40.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kCellGap = 2.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kDockBottomGap = 60.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kDockHeight = 48.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kDockPadX = 8.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kDockRadius = 22.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kDockSideMargin = 24.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandCompactH = 36.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandCompactRadius = 18.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandCompactW = 156.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandDockStripDip = 8.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandDragOutOutsideExtraDip = 24.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandDragOutTravelDip = 12.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandDragThresholdDip = 6.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandExpandedH = 304.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandExpandedRadius = 26.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandExpandedW = 400.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandHoverJitterDip = 3.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandMarqueeGapDip = 28.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandMarqueeSpeedDipPerSecond = 26.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandPad = 14.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandPeekH = 58.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandPeekRadius = 22.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandPeekW = 332.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kIslandTop = 10.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kMenuItemHeight = 30.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kMenuPad = 6.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kMenuRadius = 10.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kMenuSeparatorHeight = 7.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kMenuWidth = 220.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewCardGap = 6.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewCardWidth = 192.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewCloseGlyph = 9.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewCloseHit = 26.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewDockGap = 12.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewPad = 6.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewRadius = 12.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewScreenMargin = 24.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewTitleGap = 4.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewTitleHeight = 24.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewTitleIcon = 14.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewTitleIconGap = 6.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewTitleIconInset = 4.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewTitleIconRadius = 3.5f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kPreviewWellHeight = 112.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kTooltipGap = 8.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kTooltipHeight = 26.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kTooltipPadX = 10.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kTooltipRadius = 8.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr float kWindowPad = 4.0f;
+src/ui/core/metrics/layout_metrics.h|top|constexpr int kPreviewMaxVisible = 4;
 src/ui/core/motion/entrance_timeline.h|public|bool active() const
 src/ui/core/motion/entrance_timeline.h|public|bool finished{true};
 src/ui/core/motion/entrance_timeline.h|public|EntranceDirection direction() const
@@ -973,9 +1274,9 @@ src/ui/core/motion/entrance_timeline.h|top|enum class EntranceDirection
 src/ui/core/motion/entrance_timeline.h|top|enum class EntranceDirection { Enter, Exit };
 src/ui/core/motion/entrance_timeline.h|top|struct EntrancePhases
 src/ui/core/motion/entrance_timeline.h|top|struct EntranceSpec
-src/ui/core/motion/frame_clock.h|public|bool Attach(HWND window);
+src/ui/core/motion/frame_clock.h|public|class Subscription
 src/ui/core/motion/frame_clock.h|public|static FrameClock& Instance();
-src/ui/core/motion/frame_clock.h|public|void Detach(HWND window);
+src/ui/core/motion/frame_clock.h|public|Subscription Subscribe(HWND window);
 src/ui/core/motion/frame_clock.h|top|class FrameClock
 src/ui/core/motion/frame_clock.h|top|double AnimationClockSeconds();
 src/ui/core/motion/hover_fade.h|public|bool moving() const;
@@ -1045,11 +1346,26 @@ src/ui/core/render/graphics.h|public|void Shutdown();
 src/ui/core/render/graphics.h|top|class Graphics
 src/ui/core/render/graphics.h|top|enum class TextStyle
 src/ui/core/render/painter_cache_policy.h|top|inline bool PainterCacheRequiresReset(bool bound, std::uint64_t cached_device_generation, std::uint64_t current_device_generation)
+src/ui/core/render/painter_layers.h|public|bool Balanced() const
+src/ui/core/render/painter_layers.h|public|bool opacity_active() const
+src/ui/core/render/painter_layers.h|public|bool PopAxis()
+src/ui/core/render/painter_layers.h|public|bool PopOpacity()
+src/ui/core/render/painter_layers.h|public|bool PopRounded()
+src/ui/core/render/painter_layers.h|public|bool PushAxis()
+src/ui/core/render/painter_layers.h|public|bool PushOpacity()
+src/ui/core/render/painter_layers.h|public|bool PushRounded()
+src/ui/core/render/painter_layers.h|public|int axis_depth() const
+src/ui/core/render/painter_layers.h|public|int rounded_depth() const
+src/ui/core/render/painter_layers.h|public|static constexpr int kMaxAxisDepth = 4;
+src/ui/core/render/painter_layers.h|public|static constexpr int kMaxRoundedDepth = 4;
+src/ui/core/render/painter_layers.h|public|void Reset()
+src/ui/core/render/painter_layers.h|top|class LayerStack
+src/ui/core/render/painter_layers.h|top|inline bool SubsurfaceFrameAllowed(int rounded_depth, int axis_depth, bool opacity_active, std::uint64_t bound_generation, std::uint64_t requested_generation)
 src/ui/core/render/painter.h|public|bool BeginFrame(ID2D1RenderTarget* target, std::uint64_t device_generation);
+src/ui/core/render/painter.h|public|bool BeginSubsurfaceFrame(ID2D1RenderTarget* target, std::uint64_t device_generation);
 src/ui/core/render/painter.h|public|bool DrawImage(const ImageRef& image, const RectF& rect, float opacity = 1.0f, float radius = 0.0f);
 src/ui/core/render/painter.h|public|bool DrawImageMirrored(const ImageRef& image, const RectF& rect, float opacity = 1.0f);
 src/ui/core/render/painter.h|public|bool PushAxisClip(const RectF& rect);
-src/ui/core/render/painter.h|public|bool PushEdgeFade(const RectF& bounds, float fade_left, float fade_right);
 src/ui/core/render/painter.h|public|bool PushOpacity(const RectF& bounds, float opacity);
 src/ui/core/render/painter.h|public|bool PushRoundedClip(const RectF& rect, float radius);
 src/ui/core/render/painter.h|public|explicit Painter(Graphics& graphics);
@@ -1057,22 +1373,92 @@ src/ui/core/render/painter.h|public|float MeasureText(const std::wstring& text, 
 src/ui/core/render/painter.h|public|ID2D1Layer* EnsureFadeLayer(float width_dip, float height_dip);
 src/ui/core/render/painter.h|public|ID2D1RenderTarget* target() const
 src/ui/core/render/painter.h|public|void DrawBrandMark(float x, float y, float size, float opacity = 1.0f);
+src/ui/core/render/painter.h|public|void DrawGlassRim(const RectF& rect, float radius, const D2D1_COLOR_F& glow);
 src/ui/core/render/painter.h|public|void DrawLine(float x1, float y1, float x2, float y2, const D2D1_COLOR_F& color, float stroke_width = 1.0f);
 src/ui/core/render/painter.h|public|void DrawLogo(float x, float y, float size, float opacity = 1.0f, float energy = 0.0f);
 src/ui/core/render/painter.h|public|void DrawRoundedHairline(const RectF& rect, float radius, const D2D1_COLOR_F& color, float stroke_width = 1.0f);
 src/ui/core/render/painter.h|public|void DrawText(const std::wstring& text, TextStyle style, const D2D1_COLOR_F& color, const RectF& rect, DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT paragraph = DWRITE_PARAGRAPH_ALIGNMENT_CENTER, bool ellipsis = false);
+src/ui/core/render/painter.h|public|void EndFrame();
+src/ui/core/render/painter.h|public|void EndSubsurfaceFrame();
 src/ui/core/render/painter.h|public|void FillEllipse(float center_x, float center_y, float radius_x, float radius_y, const D2D1_COLOR_F& color);
+src/ui/core/render/painter.h|public|void FillGlassChip(const RectF& rect, float radius, const D2D1_COLOR_F& base, const ChipTokens& chip, float alpha = 1.0f);
+src/ui/core/render/painter.h|public|void FillGlassEllipse(float center_x, float center_y, float radius_x, float radius_y, const D2D1_COLOR_F& base, const ChipTokens& chip, float alpha = 1.0f);
 src/ui/core/render/painter.h|public|void FillGrain(const RectF& rect, float radius, const D2D1_COLOR_F& color, float alpha);
 src/ui/core/render/painter.h|public|void FillRect(const RectF& rect, const D2D1_COLOR_F& color);
 src/ui/core/render/painter.h|public|void FillRounded(const RectF& rect, float radius, const D2D1_COLOR_F& color);
 src/ui/core/render/painter.h|public|void FillTriangle(float x1, float y1, float x2, float y2, float x3, float y3, const D2D1_COLOR_F& color);
 src/ui/core/render/painter.h|public|void PopAxisClip();
-src/ui/core/render/painter.h|public|void PopEdgeFade();
 src/ui/core/render/painter.h|public|void PopOpacity();
 src/ui/core/render/painter.h|public|void PopRoundedClip();
 src/ui/core/render/painter.h|public|void SetOffset(float x, float y);
 src/ui/core/render/painter.h|public|void StrokeRounded(const RectF& rect, float radius, const D2D1_COLOR_F& color, float stroke_width = 1.0f);
 src/ui/core/render/painter.h|top|class Painter
+src/ui/core/render/render_backend.h|public|bool restart_animation{false};
+src/ui/core/render/render_backend.h|public|Decision Resolve(int required_width, int required_height, int budget_width, int budget_height, int current_width, int current_height, std::uint64_t surface_generation, std::uint64_t device_generation) const;
+src/ui/core/render/render_backend.h|public|DrawAction Report(DrawFailureDomain domain, bool generation_match);
+src/ui/core/render/render_backend.h|public|enum class Kind { Reuse, Rebuild, Reject };
+src/ui/core/render/render_backend.h|public|float corner_radius{0.0f};
+src/ui/core/render/render_backend.h|public|float cycle_dip{0.0f};
+src/ui/core/render/render_backend.h|public|float fade_dip{0.0f};
+src/ui/core/render/render_backend.h|public|float speed_dip_per_second{0.0f};
+src/ui/core/render/render_backend.h|public|float start_phase_dip{0.0f};
+src/ui/core/render/render_backend.h|public|float strip_height_dip{0.0f};
+src/ui/core/render/render_backend.h|public|float strip_width_dip{0.0f};
+src/ui/core/render/render_backend.h|public|float viewport_height{0.0f};
+src/ui/core/render/render_backend.h|public|float viewport_left{0.0f};
+src/ui/core/render/render_backend.h|public|float viewport_top{0.0f};
+src/ui/core/render/render_backend.h|public|float viewport_width{0.0f};
+src/ui/core/render/render_backend.h|public|int consecutive(DrawFailureDomain domain) const;
+src/ui/core/render/render_backend.h|public|struct Decision
+src/ui/core/render/render_backend.h|public|virtual ~ILayerHost() = default;
+src/ui/core/render/render_backend.h|public|virtual ~RenderBackend() = default;
+src/ui/core/render/render_backend.h|public|virtual bool EnsureStrip(int width, int height) = 0;
+src/ui/core/render/render_backend.h|public|virtual bool EnsureSurface(int width, int height) = 0;
+src/ui/core/render/render_backend.h|public|virtual bool EnsureTarget(HWND window) = 0;
+src/ui/core/render/render_backend.h|public|virtual bool SupportsCompositionLayers() const = 0;
+src/ui/core/render/render_backend.h|public|virtual DrawFailureDomain last_domain() const = 0;
+src/ui/core/render/render_backend.h|public|virtual HRESULT BeginDraw(ID2D1DeviceContext** context, POINT* offset) = 0;
+src/ui/core/render/render_backend.h|public|virtual HRESULT BeginStripDraw(ID2D1DeviceContext** context, POINT* offset) = 0;
+src/ui/core/render/render_backend.h|public|virtual HRESULT EndDraw() = 0;
+src/ui/core/render/render_backend.h|public|virtual HRESULT EndStripDraw() = 0;
+src/ui/core/render/render_backend.h|public|virtual HRESULT Present(float content_scale, unsigned dpi) = 0;
+src/ui/core/render/render_backend.h|public|virtual ILayerHost* layers() = 0;
+src/ui/core/render/render_backend.h|public|virtual StripApply ApplyStrip(const StripFrame& frame) = 0;
+src/ui/core/render/render_backend.h|public|virtual unsigned StripRetryWaitMs() const = 0;
+src/ui/core/render/render_backend.h|public|virtual void FailStrip() = 0;
+src/ui/core/render/render_backend.h|public|virtual void FallbackBackend() = 0;
+src/ui/core/render/render_backend.h|public|virtual void HideStrip() = 0;
+src/ui/core/render/render_backend.h|public|virtual void RecoverStrip() = 0;
+src/ui/core/render/render_backend.h|public|virtual void ReleaseDeviceResources() = 0;
+src/ui/core/render/render_backend.h|public|virtual void ReleaseSurface() = 0;
+src/ui/core/render/render_backend.h|public|virtual void ReleaseTarget() = 0;
+src/ui/core/render/render_backend.h|public|void Reset();
+src/ui/core/render/render_backend.h|public|void Succeeded();
+src/ui/core/render/render_backend.h|top|class DrawFailureTracker
+src/ui/core/render/render_backend.h|top|class ILayerHost
+src/ui/core/render/render_backend.h|top|class RenderBackend
+src/ui/core/render/render_backend.h|top|class SurfaceBroker
+src/ui/core/render/render_backend.h|top|DrawAction ApplyDrawFailure(DrawFailureTracker& tracker, RenderBackend& backend, DrawFailureDomain domain, bool generation_match);
+src/ui/core/render/render_backend.h|top|DrawAction DrawFailurePolicy(DrawFailureDomain domain, int consecutive, bool generation_match);
+src/ui/core/render/render_backend.h|top|enum class DrawAction
+src/ui/core/render/render_backend.h|top|enum class DrawAction { Ignore, RebuildSurface, RebuildTarget, RebuildDevice, FallbackBackend };
+src/ui/core/render/render_backend.h|top|enum class DrawFailureDomain
+src/ui/core/render/render_backend.h|top|enum class DrawFailureDomain { Surface, Target, Device, Content };
+src/ui/core/render/render_backend.h|top|enum class StripApply
+src/ui/core/render/render_backend.h|top|enum class StripApply { Applied, Skipped, Failed };
+src/ui/core/render/render_backend.h|top|enum class StripFailureAction
+src/ui/core/render/render_backend.h|top|enum class StripFailureAction { Ignore, RetryOnce, FallbackWholeWindow };
+src/ui/core/render/render_backend.h|top|StripFailureAction StripFailurePolicy(HRESULT hr, int consecutive);
+src/ui/core/render/render_backend.h|top|struct StripFrame
+src/ui/core/render/resource_cache.h|public|const Value* Peek(const Key& key) const
+src/ui/core/render/resource_cache.h|public|std::size_t capacity() const
+src/ui/core/render/resource_cache.h|public|std::size_t size() const
+src/ui/core/render/resource_cache.h|public|template <typename Key, typename Value, typename Hash = std::hash<Key>> explicit ResourceCache(std::size_t capacity = 128) : capacity_(capacity == 0 ? 1 : capacity)
+src/ui/core/render/resource_cache.h|public|Value* Find(const Key& key)
+src/ui/core/render/resource_cache.h|public|Value* Insert(const Key& key, Value value)
+src/ui/core/render/resource_cache.h|public|void Clear()
+src/ui/core/render/resource_cache.h|public|void SetCapacity(std::size_t capacity)
+src/ui/core/render/resource_cache.h|top|class ResourceCache
 src/ui/core/theme/contrast.h|top|D2D1_COLOR_F CompositeOver(const D2D1_COLOR_F& top, const D2D1_COLOR_F& bottom);
 src/ui/core/theme/contrast.h|top|D2D1_COLOR_F LiftTowardLuminance(const D2D1_COLOR_F& color, float target_luminance, bool light_ink);
 src/ui/core/theme/contrast.h|top|D2D1_COLOR_F MixLinear(const D2D1_COLOR_F& from, const D2D1_COLOR_F& to, float unit);
@@ -1107,6 +1493,7 @@ src/ui/core/theme/theme_transition.h|top|class ThemeTransition
 src/ui/core/theme/theme_transition.h|top|ThemeTokens MixTokens(const ThemeTokens& from, const ThemeTokens& to, float unit);
 src/ui/core/theme/theme.h|public|bool blur{false};
 src/ui/core/theme/theme.h|public|bool valid{false};
+src/ui/core/theme/theme.h|public|ChipTokens chip;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F border;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F danger;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F fill_strong;
@@ -1118,13 +1505,18 @@ src/ui/core/theme/theme.h|public|D2D1_COLOR_F grain_color;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F hover;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F indicator;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F inner_shade;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F lead;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F pressed;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F primary;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F rim_bottom;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F rim_glow;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F rim_top;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F secondary;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F selected;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F separator;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F success;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F surface;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F tail;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F tertiary;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F text_primary;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F text_secondary;
@@ -1153,63 +1545,17 @@ src/ui/core/theme/theme.h|top|bool SameTokens(const ThemeTokens& first, const Th
 src/ui/core/theme/theme.h|top|bool SystemTransparencyEnabled();
 src/ui/core/theme/theme.h|top|const wchar_t* ThemeDisplayName(ThemeKind kind);
 src/ui/core/theme/theme.h|top|const wchar_t* ThemePreferenceValue(ThemeKind kind);
-src/ui/core/theme/theme.h|top|constexpr float kAppCell = 40.0f;
-src/ui/core/theme/theme.h|top|constexpr float kAppIcon = 28.0f;
-src/ui/core/theme/theme.h|top|constexpr float kAppIconRadius = 7.0f;
-src/ui/core/theme/theme.h|top|constexpr float kBrandCell = 40.0f;
-src/ui/core/theme/theme.h|top|constexpr float kCellGap = 2.0f;
-src/ui/core/theme/theme.h|top|constexpr float kDockBottomGap = 60.0f;
-src/ui/core/theme/theme.h|top|constexpr float kDockHeight = 48.0f;
-src/ui/core/theme/theme.h|top|constexpr float kDockPadX = 8.0f;
-src/ui/core/theme/theme.h|top|constexpr float kDockRadius = 22.0f;
-src/ui/core/theme/theme.h|top|constexpr float kDockSideMargin = 24.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandCompactH = 36.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandCompactRadius = 18.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandCompactW = 156.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandExpandedH = 304.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandExpandedRadius = 26.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandExpandedW = 400.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandPad = 14.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandPeekH = 58.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandPeekRadius = 22.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandPeekW = 332.0f;
-src/ui/core/theme/theme.h|top|constexpr float kIslandTop = 10.0f;
-src/ui/core/theme/theme.h|top|constexpr float kMenuItemHeight = 30.0f;
-src/ui/core/theme/theme.h|top|constexpr float kMenuPad = 6.0f;
-src/ui/core/theme/theme.h|top|constexpr float kMenuRadius = 10.0f;
-src/ui/core/theme/theme.h|top|constexpr float kMenuSeparatorHeight = 7.0f;
-src/ui/core/theme/theme.h|top|constexpr float kMenuWidth = 220.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewCardGap = 6.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewCardWidth = 192.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewCloseGlyph = 9.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewCloseHit = 26.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewDockGap = 12.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewPad = 6.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewRadius = 12.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewScreenMargin = 24.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewTitleGap = 4.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewTitleHeight = 24.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewTitleIcon = 14.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewTitleIconGap = 6.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewTitleIconInset = 4.0f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewTitleIconRadius = 3.5f;
-src/ui/core/theme/theme.h|top|constexpr float kPreviewWellHeight = 112.0f;
-src/ui/core/theme/theme.h|top|constexpr float kTooltipGap = 8.0f;
-src/ui/core/theme/theme.h|top|constexpr float kTooltipHeight = 26.0f;
-src/ui/core/theme/theme.h|top|constexpr float kTooltipPadX = 10.0f;
-src/ui/core/theme/theme.h|top|constexpr float kTooltipRadius = 8.0f;
-src/ui/core/theme/theme.h|top|constexpr float kWindowPad = 4.0f;
-src/ui/core/theme/theme.h|top|constexpr int kPreviewMaxVisible = 4;
 src/ui/core/theme/theme.h|top|enum class SurfaceRole
 src/ui/core/theme/theme.h|top|enum class SurfaceRole { Dock, IslandCapsule, IslandPanel, Menu, Tooltip, Preview };
 src/ui/core/theme/theme.h|top|enum class ThemeKind
-src/ui/core/theme/theme.h|top|enum class ThemeKind { Glass, Frost, Adaptive, Reflection };
+src/ui/core/theme/theme.h|top|enum class ThemeKind { Glass, Frost, Adaptive, Reflection, Prism };
 src/ui/core/theme/theme.h|top|enum class Tone
 src/ui/core/theme/theme.h|top|enum class Tone { Dark, Light };
 src/ui/core/theme/theme.h|top|inline constexpr wchar_t kAppName[] = L"Glasswing";
 src/ui/core/theme/theme.h|top|inline constexpr wchar_t kFontFamily[] = L"Microsoft YaHei UI";
 src/ui/core/theme/theme.h|top|IslandPalette MakeIslandPaletteView(const ThemeTokens& tokens);
 src/ui/core/theme/theme.h|top|Palette MakeWindowPalette(const ThemeTokens& tokens);
+src/ui/core/theme/theme.h|top|struct ChipTokens
 src/ui/core/theme/theme.h|top|struct InkTokens
 src/ui/core/theme/theme.h|top|struct InteractionTokens
 src/ui/core/theme/theme.h|top|struct IslandPalette
@@ -1219,16 +1565,21 @@ src/ui/core/theme/theme.h|top|struct SceneSample
 src/ui/core/theme/theme.h|top|struct SurfaceTokens
 src/ui/core/theme/theme.h|top|struct ThemeSignature
 src/ui/core/theme/theme.h|top|struct ThemeTokens
+src/ui/core/theme/theme.h|top|template <typename Visitor> void VisitThemeTokens(const ThemeTokens& first, const ThemeTokens& second, ThemeTokens& out, Visitor&& visitor)
+src/ui/core/theme/theme.h|top|template <typename Visitor> void VisitThemeTokens(const ThemeTokens& first, const ThemeTokens& second, Visitor&& visitor)
+src/ui/core/theme/theme.h|top|template <typename Visitor> void VisitThemeTokens(const ThemeTokens& tokens, Visitor&& visitor)
 src/ui/core/theme/theme.h|top|ThemeSignature ResolveThemeSignature(ThemeKind kind, Tone system_tone, SurfaceRole role, const SceneSample& sample, Tone preferred_tone);
 src/ui/core/theme/theme.h|top|ThemeTokens MatteFallback(const ThemeTokens& tokens);
 src/ui/core/theme/theme.h|top|ThemeTokens ResolveTheme(ThemeKind kind, Tone system_tone, SurfaceRole role, const SceneSample& sample, Tone preferred_tone);
 src/ui/core/theme/theme.h|top|Tone DetectSystemTone();
+src/ui/core/theme/theme.h|top|VISIT(interaction.chip.tail) \ VISIT(interaction.chip.rim_top) \ VISIT(interaction.chip.rim_bottom) \ VISIT(island.surface) \ VISIT(island.border) \ VISIT(island.fill) \ VISIT(island.fill_strong) \ VISIT(island.separator) template <typename Visitor> void VisitThemeTokens(ThemeTokens& tokens, Visitor&& visitor)
 src/ui/core/window/composited_window.h|protected|bool frames_running() const
 src/ui/core/window/composited_window.h|protected|bool StepThemeTransition(double now);
 src/ui/core/window/composited_window.h|protected|CompositorSurface* compositor_surface() const
 src/ui/core/window/composited_window.h|protected|float reveal_alpha() const
 src/ui/core/window/composited_window.h|protected|Graphics& graphics_;
 src/ui/core/window/composited_window.h|protected|HWND hwnd_{nullptr};
+src/ui/core/window/composited_window.h|protected|PresenceState presence_axes_state() const
 src/ui/core/window/composited_window.h|protected|unsigned dpi_{96};
 src/ui/core/window/composited_window.h|protected|virtual bool DefersRender() const
 src/ui/core/window/composited_window.h|protected|virtual bool HitTest(POINT client) const = 0;
@@ -1240,6 +1591,7 @@ src/ui/core/window/composited_window.h|protected|virtual bool OnMessage(UINT, WP
 src/ui/core/window/composited_window.h|protected|virtual bool OnRightButtonUp(POINT)
 src/ui/core/window/composited_window.h|protected|virtual bool OverrideCursor(POINT, LPCWSTR&) const
 src/ui/core/window/composited_window.h|protected|virtual bool UsesCompositorSurface() const
+src/ui/core/window/composited_window.h|protected|virtual FrameSceneKind frame_scene_kind() const
 src/ui/core/window/composited_window.h|protected|virtual HRESULT DrawCompositorLayers(Painter&)
 src/ui/core/window/composited_window.h|protected|virtual void DesiredSurfaceCapacity(int required_width, int required_height, int* capacity_width, int* capacity_height) const
 src/ui/core/window/composited_window.h|protected|virtual void Draw(Painter& painter, float width_dip, float height_dip) = 0;
@@ -1260,52 +1612,153 @@ src/ui/core/window/composited_window.h|protected|virtual void OnRightClick(POINT
 src/ui/core/window/composited_window.h|protected|virtual void OnSettingChange()
 src/ui/core/window/composited_window.h|protected|virtual void OnThemeApplied(const ThemeTokens&)
 src/ui/core/window/composited_window.h|protected|virtual void OnTimer(UINT)
-src/ui/core/window/composited_window.h|protected|void MarkShown()
 src/ui/core/window/composited_window.h|protected|void ResetMouseTracking()
 src/ui/core/window/composited_window.h|protected|void SetMonitorDpi(unsigned dpi)
 src/ui/core/window/composited_window.h|protected|void StartFrames();
 src/ui/core/window/composited_window.h|protected|void StopFrames();
 src/ui/core/window/composited_window.h|public|bool backdrop_blur_active() const
 src/ui/core/window/composited_window.h|public|bool Create(int x, int y, int width, int height, DWORD ex_style);
-src/ui/core/window/composited_window.h|public|bool leaving() const
+src/ui/core/window/composited_window.h|public|bool leaving() const;
 src/ui/core/window/composited_window.h|public|bool presented() const;
 src/ui/core/window/composited_window.h|public|bool SetBackdropBlur(bool enabled);
 src/ui/core/window/composited_window.h|public|CompositedWindow(const CompositedWindow&) = delete;
+src/ui/core/window/composited_window.h|public|CompositedWindow(Graphics& graphics, std::wstring class_name, std::unique_ptr<RenderBackend> backend);
 src/ui/core/window/composited_window.h|public|CompositedWindow(Graphics& graphics, std::wstring class_name);
 src/ui/core/window/composited_window.h|public|CompositedWindow& operator=(const CompositedWindow&) = delete;
 src/ui/core/window/composited_window.h|public|const ThemeTokens& theme_tokens() const
-src/ui/core/window/composited_window.h|public|enum class Presence { Hidden, Appearing, Shown, Leaving };
 src/ui/core/window/composited_window.h|public|HWND hwnd() const
-src/ui/core/window/composited_window.h|public|Presence presence() const
 src/ui/core/window/composited_window.h|public|RECT final_rect() const
 src/ui/core/window/composited_window.h|public|unsigned dpi() const
 src/ui/core/window/composited_window.h|public|virtual ~CompositedWindow();
 src/ui/core/window/composited_window.h|public|void CancelDeviceRetry();
 src/ui/core/window/composited_window.h|public|void Destroy();
+src/ui/core/window/composited_window.h|public|void Exit(const ExitSpec& exit);
 src/ui/core/window/composited_window.h|public|void Hide();
 src/ui/core/window/composited_window.h|public|void Refresh();
 src/ui/core/window/composited_window.h|public|void RefreshGlassRegion();
-src/ui/core/window/composited_window.h|public|void RevealFadeIn(POINT anchor_screen, float duration_seconds = motion::timing::kRevealInSeconds);
-src/ui/core/window/composited_window.h|public|void RevealIn(POINT anchor_screen, float start_scale = motion::timing::kRevealStartScale, float duration_seconds = motion::timing::kRevealInSeconds);
-src/ui/core/window/composited_window.h|public|void RevealOut();
-src/ui/core/window/composited_window.h|public|void RevealOutNow();
 src/ui/core/window/composited_window.h|public|void SetBounds(int x, int y, int width, int height);
 src/ui/core/window/composited_window.h|public|void SetGlassFrameInset(float inset_dip, float radius_dip, int x, int y, int width, int height)
 src/ui/core/window/composited_window.h|public|void SetGlassFrameInset(float inset_dip, float radius_dip);
 src/ui/core/window/composited_window.h|public|void SetThemeTokens(const ThemeTokens& tokens, bool animate);
+src/ui/core/window/composited_window.h|public|void Show(const ShowRequest& request);
 src/ui/core/window/composited_window.h|public|void Show(int command = SW_SHOWNOACTIVATE);
-src/ui/core/window/composited_window.h|public|void SlideIn(int hide_offset_px, float duration_seconds = motion::timing::kSlideInSeconds);
-src/ui/core/window/composited_window.h|public|void SlideOut(float duration_seconds = motion::timing::kSlideOutSeconds, int hide_offset_px = 0);
 src/ui/core/window/composited_window.h|top|class CompositedWindow
 src/ui/core/window/composited_window.h|top|class CompositorSurface;
 src/ui/core/window/composited_window.h|top|class Painter;
+src/ui/core/window/composited_window.h|top|class RenderBackend;
 src/ui/core/window/composited_window.h|top|void NotifyDeviceLost(Graphics& graphics, CompositedWindow* initiator);
 src/ui/core/window/composited_window.h|top|void RegisterCompositedWindow(CompositedWindow* window);
 src/ui/core/window/composited_window.h|top|void UnregisterCompositedWindow(CompositedWindow* window);
+src/ui/core/window/frame_driver.h|public|bool bounds_pending{false};
+src/ui/core/window/frame_driver.h|public|bool content_animation{false};
+src/ui/core/window/frame_driver.h|public|bool dirty_pending{false};
+src/ui/core/window/frame_driver.h|public|bool exit_pending{false};
+src/ui/core/window/frame_driver.h|public|bool pending() const
+src/ui/core/window/frame_driver.h|public|bool rendering() const
+src/ui/core/window/frame_driver.h|public|bool reveal_active{false};
+src/ui/core/window/frame_driver.h|public|bool slide_active{false};
+src/ui/core/window/frame_driver.h|public|bool theme_transition{false};
+src/ui/core/window/frame_driver.h|public|bool visible{false};
+src/ui/core/window/frame_driver.h|public|DrawDirty pending_mask() const
+src/ui/core/window/frame_driver.h|public|FrameDriver() = default;
+src/ui/core/window/frame_driver.h|public|FrameSceneKind kind{FrameSceneKind::Generic};
+src/ui/core/window/frame_driver.h|public|std::uint64_t generation() const
+src/ui/core/window/frame_driver.h|public|template <typename Draw> bool Step(Draw&& draw)
+src/ui/core/window/frame_driver.h|public|void ClearPending()
+src/ui/core/window/frame_driver.h|public|void RequestDraw(DrawDirty dirty)
+src/ui/core/window/frame_driver.h|top|bool ShouldContinueFrame(const FrameScene& scene, double now);
+src/ui/core/window/frame_driver.h|top|class FrameDriver
+src/ui/core/window/frame_driver.h|top|constexpr bool HasDirty(DrawDirty set, DrawDirty value)
+src/ui/core/window/frame_driver.h|top|constexpr DrawDirty operator|(DrawDirty first, DrawDirty second)
+src/ui/core/window/frame_driver.h|top|constexpr DrawDirty& operator|=(DrawDirty& first, DrawDirty second)
+src/ui/core/window/frame_driver.h|top|enum class DrawDirty
+src/ui/core/window/frame_driver.h|top|enum class DrawDirty : unsigned
+src/ui/core/window/frame_driver.h|top|enum class FrameSceneKind
+src/ui/core/window/frame_driver.h|top|enum class FrameSceneKind { Generic, Menu, Tooltip, Preview, Island, Dock };
+src/ui/core/window/frame_driver.h|top|struct FrameScene
+src/ui/core/window/presence_controller.h|public|bool animating{false};
+src/ui/core/window/presence_controller.h|public|bool any_animation() const
+src/ui/core/window/presence_controller.h|public|bool changed{false};
+src/ui/core/window/presence_controller.h|public|bool immediate{false};
+src/ui/core/window/presence_controller.h|public|bool interactive() const
+src/ui/core/window/presence_controller.h|public|bool leaving() const
+src/ui/core/window/presence_controller.h|public|bool presented() const
+src/ui/core/window/presence_controller.h|public|bool reveal_animating() const
+src/ui/core/window/presence_controller.h|public|bool reveal_completed{false};
+src/ui/core/window/presence_controller.h|public|bool reveal_scale_content() const
+src/ui/core/window/presence_controller.h|public|bool scale_content{true};
+src/ui/core/window/presence_controller.h|public|bool slide_animating() const
+src/ui/core/window/presence_controller.h|public|bool slide_completed{false};
+src/ui/core/window/presence_controller.h|public|bool state_changed{false};
+src/ui/core/window/presence_controller.h|public|const PresenceAxes& axes() const
+src/ui/core/window/presence_controller.h|public|float duration_scale{1.0f};
+src/ui/core/window/presence_controller.h|public|float duration_seconds{0.0f};
+src/ui/core/window/presence_controller.h|public|float duration_seconds{motion::timing::kRevealInSeconds};
+src/ui/core/window/presence_controller.h|public|float duration_seconds{motion::timing::kSlideInSeconds};
+src/ui/core/window/presence_controller.h|public|float hold_offset() const
+src/ui/core/window/presence_controller.h|public|float hold_offset{0.0f};
+src/ui/core/window/presence_controller.h|public|float normalized_progress() const;
+src/ui/core/window/presence_controller.h|public|float reveal_alpha() const
+src/ui/core/window/presence_controller.h|public|float reveal_duration() const
+src/ui/core/window/presence_controller.h|public|float reveal_progress() const
+src/ui/core/window/presence_controller.h|public|float reveal_progress{1.0f};
+src/ui/core/window/presence_controller.h|public|float slide_duration() const
+src/ui/core/window/presence_controller.h|public|float slide_offset() const
+src/ui/core/window/presence_controller.h|public|float slide_offset{0.0f};
+src/ui/core/window/presence_controller.h|public|float start_scale{motion::timing::kRevealStartScale};
+src/ui/core/window/presence_controller.h|public|int hide_offset_px{0};
+src/ui/core/window/presence_controller.h|public|int slide_hide_offset() const
+src/ui/core/window/presence_controller.h|public|MotionKind motion_hint{MotionKind::Reveal};
+src/ui/core/window/presence_controller.h|public|MotionKind motion() const
+src/ui/core/window/presence_controller.h|public|MotionKind motion{MotionKind::None};
+src/ui/core/window/presence_controller.h|public|POINT anchor{};
+src/ui/core/window/presence_controller.h|public|POINT reveal_anchor() const
+src/ui/core/window/presence_controller.h|public|PresenceController() = default;
+src/ui/core/window/presence_controller.h|public|PresenceEffect effects{PresenceEffect::None};
+src/ui/core/window/presence_controller.h|public|PresenceOutcome Destroy();
+src/ui/core/window/presence_controller.h|public|PresenceOutcome DisplayChanged();
+src/ui/core/window/presence_controller.h|public|PresenceOutcome DpiChanged();
+src/ui/core/window/presence_controller.h|public|PresenceOutcome Hide(const ExitSpec& exit, double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome HideNow(double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome HideSilent(double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome HoldCompleted();
+src/ui/core/window/presence_controller.h|public|PresenceOutcome HoldOffset(float target, double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome MarkShown(double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome QuitBegin(double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome Resume(double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome Show(const ShowRequest& request, double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome ShowNow(double now);
+src/ui/core/window/presence_controller.h|public|PresenceOutcome Suppress(float time_scale, double now);
+src/ui/core/window/presence_controller.h|public|PresenceState state() const
+src/ui/core/window/presence_controller.h|public|PresenceState state{PresenceState::Hidden};
+src/ui/core/window/presence_controller.h|public|PresenceStep Step(double now);
+src/ui/core/window/presence_controller.h|public|std::variant<RevealSpec, SlideSpec> motion;
+src/ui/core/window/presence_controller.h|top|class PresenceController
+src/ui/core/window/presence_controller.h|top|constexpr bool HasEffect(PresenceEffect set, PresenceEffect effect)
+src/ui/core/window/presence_controller.h|top|constexpr PresenceEffect operator|(PresenceEffect first, PresenceEffect second)
+src/ui/core/window/presence_controller.h|top|constexpr PresenceEffect& operator|=(PresenceEffect& first, PresenceEffect second)
+src/ui/core/window/presence_controller.h|top|enum class MotionKind
+src/ui/core/window/presence_controller.h|top|enum class MotionKind { None, Reveal, Slide };
+src/ui/core/window/presence_controller.h|top|enum class PresenceEffect
+src/ui/core/window/presence_controller.h|top|enum class PresenceEffect : unsigned
+src/ui/core/window/presence_controller.h|top|enum class PresenceState
+src/ui/core/window/presence_controller.h|top|enum class PresenceState { Hidden, Entering, Shown, Leaving };
+src/ui/core/window/presence_controller.h|top|inline ExitSpec MakeExitRequest(MotionKind motion, float duration_seconds = 0.0f, int hide_offset_px = 0, bool immediate = false)
+src/ui/core/window/presence_controller.h|top|inline ShowRequest MakeRevealRequest(POINT anchor, float start_scale, bool scale_content, float duration_seconds)
+src/ui/core/window/presence_controller.h|top|inline ShowRequest MakeSlideRequest(int hide_offset_px, float duration_seconds)
+src/ui/core/window/presence_controller.h|top|struct ExitSpec
+src/ui/core/window/presence_controller.h|top|struct PresenceAxes
+src/ui/core/window/presence_controller.h|top|struct PresenceOutcome
+src/ui/core/window/presence_controller.h|top|struct PresenceStep
+src/ui/core/window/presence_controller.h|top|struct RevealSpec
+src/ui/core/window/presence_controller.h|top|struct ShowRequest
+src/ui/core/window/presence_controller.h|top|struct SlideSpec
+src/ui/core/window/window_timers.h|top|inline constexpr UINT kDeviceRetry = 0x7FA1;
+src/ui/core/window/window_timers.h|top|inline constexpr UINT kFrame = 0x7FA0;
 src/ui/island/island_click_away_monitor.h|public|bool ClickAwayGestureBusy() const;
 src/ui/island/island_click_away_monitor.h|public|bool OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result);
 src/ui/island/island_click_away_monitor.h|public|bool ScreenPointInside(POINT screen) const;
-src/ui/island/island_click_away_monitor.h|public|explicit IslandClickAwayMonitor(IslandWindow& owner) : owner_(owner)
+src/ui/island/island_click_away_monitor.h|public|IslandClickAwayMonitor(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_click_away_monitor.h|public|void ArmClickAway();
 src/ui/island/island_click_away_monitor.h|public|void DisarmClickAway();
 src/ui/island/island_click_away_monitor.h|public|void NotifyDragSeen();
@@ -1314,17 +1767,25 @@ src/ui/island/island_click_away_monitor.h|public|void OnClickAwayEvent(unsigned 
 src/ui/island/island_click_away_monitor.h|public|void OnClickAwayTimer();
 src/ui/island/island_click_away_monitor.h|public|void PollClickAway();
 src/ui/island/island_click_away_monitor.h|top|class IslandClickAwayMonitor
-src/ui/island/island_click_away_monitor.h|top|class IslandWindow;
 src/ui/island/island_click_away.h|top|bool IsDismissSurface(IslandHit::Kind kind);
 src/ui/island/island_click_away.h|top|bool IsOutsidePressEligible(bool expanded, bool gesture_busy, bool inside_window);
 src/ui/island/island_click_away.h|top|bool ShouldDismissOnOutsideRelease(bool expanded, bool gesture_busy, bool drag_entered, bool pointer_dragged);
+src/ui/island/island_collaborator.h|protected|IslandDomains& domains_;
+src/ui/island/island_collaborator.h|protected|IslandHost& host_;
+src/ui/island/island_collaborator.h|protected|IslandPeers& peers_;
+src/ui/island/island_collaborator.h|protected|IslandServices& services_;
+src/ui/island/island_collaborator.h|public|IslandCollaborator(const IslandCollaborator&) = delete;
+src/ui/island/island_collaborator.h|public|IslandCollaborator(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : domains_(domains), host_(host), services_(services), peers_(peers)
+src/ui/island/island_collaborator.h|public|IslandCollaborator& operator=(const IslandCollaborator&) = delete;
+src/ui/island/island_collaborator.h|public|virtual ~IslandCollaborator() = default;
+src/ui/island/island_collaborator.h|top|class IslandCollaborator
 src/ui/island/island_content_controller.h|public|bool DisplayPlaying() const;
 src/ui/island/island_content_controller.h|public|bool MediaPresent() const;
 src/ui/island/island_content_controller.h|public|const MediaSnapshot* MediaNow() const;
 src/ui/island/island_content_controller.h|public|double DisplayDuration() const;
 src/ui/island/island_content_controller.h|public|double DisplayPosition() const;
-src/ui/island/island_content_controller.h|public|explicit IslandContentController(IslandWindow& owner) : owner_(owner)
 src/ui/island/island_content_controller.h|public|int ItemCountFor(IslandTab tab) const;
+src/ui/island/island_content_controller.h|public|IslandContentController(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_content_controller.h|public|void ActivateHit(const IslandHit& hit);
 src/ui/island/island_content_controller.h|public|void ApplyRoleTokens(bool animate);
 src/ui/island/island_content_controller.h|public|void ClearList(IslandTab tab);
@@ -1348,8 +1809,7 @@ src/ui/island/island_content_controller.h|public|void SetAppearance(ThemeKind ki
 src/ui/island/island_content_controller.h|public|void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene, bool animate);
 src/ui/island/island_content_controller.h|public|void SyncArtworkSpan(bool animate);
 src/ui/island/island_content_controller.h|top|class IslandContentController
-src/ui/island/island_content_controller.h|top|class IslandWindow;
-src/ui/island/island_content_renderer.h|public|explicit IslandContentRenderer(IslandWindow& owner) : owner_(owner)
+src/ui/island/island_content_renderer.h|public|IslandContentRenderer(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_content_renderer.h|public|void DrawArtworkNote(Painter& painter, const RectF& rect, float alpha);
 src/ui/island/island_content_renderer.h|public|void DrawClipboard(Painter& painter, const IslandLayout& layout);
 src/ui/island/island_content_renderer.h|public|void DrawFileIcon(Painter& painter, const std::wstring& path, const RectF& rect, float opacity);
@@ -1357,7 +1817,6 @@ src/ui/island/island_content_renderer.h|public|void DrawFiles(Painter& painter, 
 src/ui/island/island_content_renderer.h|public|void DrawMedia(Painter& painter, const IslandLayout& layout);
 src/ui/island/island_content_renderer.h|public|void DrawScreenshots(Painter& painter, const IslandLayout& layout);
 src/ui/island/island_content_renderer.h|top|class IslandContentRenderer
-src/ui/island/island_content_renderer.h|top|class IslandWindow;
 src/ui/island/island_content_renderer.h|top|class Painter;
 src/ui/island/island_draw_util.h|top|inline D2D1_COLOR_F MixColor(const D2D1_COLOR_F& from, const D2D1_COLOR_F& to, float amount)
 src/ui/island/island_draw_util.h|top|inline D2D1_COLOR_F ScaleAlpha(const D2D1_COLOR_F& color, float factor)
@@ -1367,7 +1826,7 @@ src/ui/island/island_draw_util.h|top|inline RectF Inset(const RectF& rect, float
 src/ui/island/island_draw_util.h|top|inline std::wstring FileDisplayName(const std::wstring& path)
 src/ui/island/island_drop_controller.h|public|bool DropActive() const;
 src/ui/island/island_drop_controller.h|public|bool TryBeginDragOut();
-src/ui/island/island_drop_controller.h|public|explicit IslandDropController(IslandWindow& owner) : owner_(owner)
+src/ui/island/island_drop_controller.h|public|IslandDropController(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_drop_controller.h|public|void EnsureDropTarget();
 src/ui/island/island_drop_controller.h|public|void ExternalDragEnter(std::vector<std::wstring> paths);
 src/ui/island/island_drop_controller.h|public|void ExternalDragLeave();
@@ -1377,9 +1836,8 @@ src/ui/island/island_drop_controller.h|public|void NotifyMoveFinalized(bool move
 src/ui/island/island_drop_controller.h|public|void ReleaseDropTarget();
 src/ui/island/island_drop_controller.h|public|void RestoreTabAfterDrag();
 src/ui/island/island_drop_controller.h|top|class IslandDropController
-src/ui/island/island_drop_controller.h|top|class IslandWindow;
-src/ui/island/island_feedback.h|public|explicit IslandFeedback(IslandWindow& owner) : owner_(owner)
 src/ui/island/island_feedback.h|public|float ToastAlpha() const;
+src/ui/island/island_feedback.h|public|IslandFeedback(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_feedback.h|public|void ArmFeedbackTimer();
 src/ui/island/island_feedback.h|public|void ClearToast();
 src/ui/island/island_feedback.h|public|void OnCopyCompleted();
@@ -1387,13 +1845,12 @@ src/ui/island/island_feedback.h|public|void OnFeedbackTimer();
 src/ui/island/island_feedback.h|public|void ShowToast(std::wstring text, bool success);
 src/ui/island/island_feedback.h|public|void StartFeedbackTimer(UINT milliseconds);
 src/ui/island/island_feedback.h|top|class IslandFeedback
-src/ui/island/island_feedback.h|top|class IslandWindow;
-src/ui/island/island_geometry.h|public|explicit IslandGeometry(IslandWindow& owner) : owner_(owner)
 src/ui/island/island_geometry.h|public|float GridScrollStep(IslandTab tab) const;
 src/ui/island/island_geometry.h|public|float MaxScrollFor(IslandTab tab) const;
 src/ui/island/island_geometry.h|public|float* ScrollTarget(IslandTab tab);
 src/ui/island/island_geometry.h|public|float* ScrollValue(IslandTab tab);
 src/ui/island/island_geometry.h|public|int FileIconPixelSize() const;
+src/ui/island/island_geometry.h|public|IslandGeometry(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_geometry.h|public|IslandLayout CurrentLayout() const;
 src/ui/island/island_geometry.h|public|void ApplyEnvironmentGeometry();
 src/ui/island/island_geometry.h|public|void ApplyGeometry();
@@ -1403,7 +1860,40 @@ src/ui/island/island_geometry.h|public|void OnDisplayChange();
 src/ui/island/island_geometry.h|public|void OnDpiChanged(unsigned dpi);
 src/ui/island/island_geometry.h|public|void OnSettingChange();
 src/ui/island/island_geometry.h|top|class IslandGeometry
-src/ui/island/island_geometry.h|top|class IslandWindow;
+src/ui/island/island_host.h|public|virtual ~IslandHost() = default;
+src/ui/island/island_host.h|public|virtual bool interactive() const = 0;
+src/ui/island/island_host.h|public|virtual CompositorSurface* compositor_surface() = 0;
+src/ui/island/island_host.h|public|virtual Graphics& graphics() = 0;
+src/ui/island/island_host.h|public|virtual HWND window_handle() const = 0;
+src/ui/island/island_host.h|public|virtual PresenceState presence_state() const = 0;
+src/ui/island/island_host.h|public|virtual RECT window_rect() const = 0;
+src/ui/island/island_host.h|public|virtual std::uint64_t graphics_generation() const = 0;
+src/ui/island/island_host.h|public|virtual unsigned effective_dpi() const = 0;
+src/ui/island/island_host.h|public|virtual unsigned monitor_dpi() const = 0;
+src/ui/island/island_host.h|public|virtual void ApplyGeometry() = 0;
+src/ui/island/island_host.h|public|virtual void ApplyGlassFrame(float inset_dip, float radius_dip, int x, int y, int width, int height) = 0;
+src/ui/island/island_host.h|public|virtual void ApplyThemeTokens(const ThemeTokens& tokens, bool animate) = 0;
+src/ui/island/island_host.h|public|virtual void CancelDeviceRetry() = 0;
+src/ui/island/island_host.h|public|virtual void CopyEntry(std::uint64_t id) = 0;
+src/ui/island/island_host.h|public|virtual void HideFromHost(const ExitSpec& exit) = 0;
+src/ui/island/island_host.h|public|virtual void HideNow() = 0;
+src/ui/island/island_host.h|public|virtual void Invalidate() = 0;
+src/ui/island/island_host.h|public|virtual void NotifyHidden() = 0;
+src/ui/island/island_host.h|public|virtual void OpenPathAsync(const std::wstring& path) = 0;
+src/ui/island/island_host.h|public|virtual void RequestFrames() = 0;
+src/ui/island/island_host.h|public|virtual void RequestThumbnail(std::uint64_t id) = 0;
+src/ui/island/island_host.h|public|virtual void ResetMouseTracking() = 0;
+src/ui/island/island_host.h|public|virtual void ResetTransient(ResetKind kind) = 0;
+src/ui/island/island_host.h|public|virtual void SetDpiScale(float scale) = 0;
+src/ui/island/island_host.h|public|virtual void SetMonitorDpi(unsigned dpi) = 0;
+src/ui/island/island_host.h|public|virtual void ShowFromHost(const ShowRequest& request) = 0;
+src/ui/island/island_host.h|public|virtual void ShowNow() = 0;
+src/ui/island/island_host.h|public|virtual void SlideInFromHost(int hide_offset_px, float duration_seconds) = 0;
+src/ui/island/island_host.h|public|virtual void StopFrames() = 0;
+src/ui/island/island_host.h|top|class CompositorSurface;
+src/ui/island/island_host.h|top|class Graphics;
+src/ui/island/island_host.h|top|class IslandHost
+src/ui/island/island_host.h|top|enum class ResetKind;
 src/ui/island/island_input.h|public|bool BeginScrollDrag(float y);
 src/ui/island/island_input.h|public|bool DefersRender() const;
 src/ui/island/island_input.h|public|bool ExpandedSurfaceContains(float x, float y) const;
@@ -1414,8 +1904,8 @@ src/ui/island/island_input.h|public|bool IsInteractive(POINT client) const;
 src/ui/island/island_input.h|public|bool IsPressed(const IslandHit& hit) const;
 src/ui/island/island_input.h|public|bool OnLeftButtonUp(POINT point);
 src/ui/island/island_input.h|public|bool OverrideCursor(POINT client, LPCWSTR& cursor) const;
-src/ui/island/island_input.h|public|explicit IslandInput(IslandWindow& owner) : owner_(owner)
 src/ui/island/island_input.h|public|IslandHit ResolveHit(float x, float y) const;
+src/ui/island/island_input.h|public|IslandInput(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_input.h|public|void ArmPeekLeaveIfPointerOutside();
 src/ui/island/island_input.h|public|void BeginPress(const IslandHit& hit, float x, float y);
 src/ui/island/island_input.h|public|void CancelPress();
@@ -1436,7 +1926,6 @@ src/ui/island/island_input.h|public|void StopHoverAudit();
 src/ui/island/island_input.h|public|void UpdateCursorHover(float x, float y);
 src/ui/island/island_input.h|public|void UpdateScrollDrag(float y);
 src/ui/island/island_input.h|top|class IslandInput
-src/ui/island/island_input.h|top|class IslandWindow;
 src/ui/island/island_layout.h|public|bool actionable() const;
 src/ui/island/island_layout.h|public|bool enabled{false};
 src/ui/island/island_layout.h|public|bool hide{false};
@@ -1445,6 +1934,7 @@ src/ui/island/island_layout.h|public|bool media_can_next{false};
 src/ui/island/island_layout.h|public|bool media_can_previous{false};
 src/ui/island/island_layout.h|public|bool media_can_seek{false};
 src/ui/island/island_layout.h|public|bool media_can_toggle{false};
+src/ui/island/island_layout.h|public|bool metrics_valid{false};
 src/ui/island/island_layout.h|public|bool operator==(const IslandHit& other) const = default;
 src/ui/island/island_layout.h|public|bool reset_idle{false};
 src/ui/island/island_layout.h|public|bool scrollable() const;
@@ -1464,6 +1954,7 @@ src/ui/island/island_layout.h|public|int file_count{0};
 src/ui/island/island_layout.h|public|int index{-1};
 src/ui/island/island_layout.h|public|int screenshot_count{0};
 src/ui/island/island_layout.h|public|int visible_rows{0};
+src/ui/island/island_layout.h|public|IslandMetrics metrics{};
 src/ui/island/island_layout.h|public|IslandState state{IslandState::Compact};
 src/ui/island/island_layout.h|public|IslandTab tab{IslandTab::Media};
 src/ui/island/island_layout.h|public|Kind kind{Kind::None};
@@ -1487,33 +1978,8 @@ src/ui/island/island_layout.h|public|RectF segmented{};
 src/ui/island/island_layout.h|public|RectF subtitle{};
 src/ui/island/island_layout.h|public|RectF tab[kIslandTabCount]{};
 src/ui/island/island_layout.h|public|RectF title{};
-src/ui/island/island_layout.h|top|bool MarqueeScrollAllowed(bool overflow, bool media_playing, double elapsed_seconds, float cycle_dip, int budget_cycles);
 src/ui/island/island_layout.h|top|bool MarqueeStripOwnsTitle(bool overflow, bool animations_enabled, bool stable_presentation, bool strip_ready);
 src/ui/island/island_layout.h|top|bool ShellBlankContains(const IslandLayout& layout, float radius, float x, float y);
-src/ui/island/island_layout.h|top|constexpr double kMarqueeFrameSeconds = 1.0 / 60.0;
-src/ui/island/island_layout.h|top|constexpr float kArtworkSpanSeconds = 0.18f;
-src/ui/island/island_layout.h|top|constexpr float kCollapseSeconds = 0.30f;
-src/ui/island/island_layout.h|top|constexpr float kCompactSeconds = 0.26f;
-src/ui/island/island_layout.h|top|constexpr float kCopiedFeedbackSeconds = 1.2f;
-src/ui/island/island_layout.h|top|constexpr float kDockStripDip = 8.0f;
-src/ui/island/island_layout.h|top|constexpr float kDragOutOutsideExtraDip = 24.0f;
-src/ui/island/island_layout.h|top|constexpr float kDragOutTravelDip = 12.0f;
-src/ui/island/island_layout.h|top|constexpr float kDragThresholdDip = 6.0f;
-src/ui/island/island_layout.h|top|constexpr float kExpandSeconds = 0.34f;
-src/ui/island/island_layout.h|top|constexpr float kHoverJitterDip = 3.0f;
-src/ui/island/island_layout.h|top|constexpr float kMarqueeGapDip = 28.0f;
-src/ui/island/island_layout.h|top|constexpr float kMarqueeSpeedDipPerSecond = 26.0f;
-src/ui/island/island_layout.h|top|constexpr float kPeekSeconds = 0.32f;
-src/ui/island/island_layout.h|top|constexpr float kTabTransitionSeconds = 0.14f;
-src/ui/island/island_layout.h|top|constexpr float kToastInSeconds = 0.16f;
-src/ui/island/island_layout.h|top|constexpr float kToastOutSeconds = 0.22f;
-src/ui/island/island_layout.h|top|constexpr float kToastSeconds = 1.8f;
-src/ui/island/island_layout.h|top|constexpr int kAutoHideMs = 5000;
-src/ui/island/island_layout.h|top|constexpr int kHoverAuditMs = 120;
-src/ui/island/island_layout.h|top|constexpr int kHoverMaxDwellMs = 600;
-src/ui/island/island_layout.h|top|constexpr int kMarqueeCycleBudget = 3;
-src/ui/island/island_layout.h|top|constexpr int kPeekIntentMs = 160;
-src/ui/island/island_layout.h|top|constexpr int kPeekLeaveMs = 160;
 src/ui/island/island_layout.h|top|enum class IslandState
 src/ui/island/island_layout.h|top|enum class IslandState { Compact, Peek, Expanded };
 src/ui/island/island_layout.h|top|enum class IslandTab
@@ -1550,52 +2016,30 @@ src/ui/island/island_layout.h|top|struct IslandHitInput
 src/ui/island/island_layout.h|top|struct IslandLayout
 src/ui/island/island_layout.h|top|struct IslandMetrics
 src/ui/island/island_layout.h|top|struct PeekMediaLayout
-src/ui/island/island_marquee.h|public|bool MarqueeStripStable() const;
-src/ui/island/island_marquee.h|public|bool scroll{false};
-src/ui/island/island_marquee.h|public|bool strip_owns{false};
-src/ui/island/island_marquee.h|public|bool strip{false};
-src/ui/island/island_marquee.h|public|bool visible{false};
-src/ui/island/island_marquee.h|public|D2D1_COLOR_F color{};
-src/ui/island/island_marquee.h|public|double elapsed{0.0};
-src/ui/island/island_marquee.h|public|double FreezeStarted() const;
-src/ui/island/island_marquee.h|public|explicit IslandMarquee(IslandWindow& owner) : owner_(owner)
-src/ui/island/island_marquee.h|public|float cycle{0.0f};
-src/ui/island/island_marquee.h|public|float height{0.0f};
-src/ui/island/island_marquee.h|public|float left{0.0f};
-src/ui/island/island_marquee.h|public|float measured_width{0.0f};
-src/ui/island/island_marquee.h|public|float text_width{0.0f};
-src/ui/island/island_marquee.h|public|float top{0.0f};
-src/ui/island/island_marquee.h|public|float width{0.0f};
+src/ui/island/island_marquee.h|public|bool RegisterFrameRequest(Painter& painter, const std::wstring& title, float text_left, float text_span, const RectF& title_band, float content, bool freeze_marquee);
 src/ui/island/island_marquee.h|public|HRESULT ApplyMarqueeStrip(Painter& painter);
 src/ui/island/island_marquee.h|public|HRESULT DrawCompositorLayers(Painter& painter);
-src/ui/island/island_marquee.h|public|MarqueeBackend MarqueeBackendState();
-src/ui/island/island_marquee.h|public|MarqueeDrawState RegisterFrameRequest(Painter& painter, const std::wstring& title, float text_left, float text_span, const RectF& title_band, float content, bool media, bool freeze_marquee, double frozen_clock);
-src/ui/island/island_marquee.h|public|std::wstring title;
+src/ui/island/island_marquee.h|public|IslandMarquee(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_marquee.h|public|void BeginFrame();
 src/ui/island/island_marquee.h|public|void CompensateMarqueeFreeze(double now);
 src/ui/island/island_marquee.h|public|void OnStripPollTimer();
 src/ui/island/island_marquee.h|public|void StopMarqueePoll();
 src/ui/island/island_marquee.h|public|void UpdateMarqueePoll();
 src/ui/island/island_marquee.h|top|class IslandMarquee
-src/ui/island/island_marquee.h|top|class IslandWindow;
 src/ui/island/island_marquee.h|top|class Painter;
-src/ui/island/island_marquee.h|top|enum class MarqueeBackend
-src/ui/island/island_marquee.h|top|enum class MarqueeBackend { Unavailable, Pending, Ready };
-src/ui/island/island_marquee.h|top|struct MarqueeDrawState
-src/ui/island/island_marquee.h|top|struct MarqueeStripRequest
 src/ui/island/island_menu_controller.h|public|bool ContextMenuOpen() const;
 src/ui/island/island_menu_controller.h|public|bool OpenContextMenu(POINT client);
-src/ui/island/island_menu_controller.h|public|explicit IslandMenuController(IslandWindow& owner) : owner_(owner)
+src/ui/island/island_menu_controller.h|public|IslandMenuController(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_menu_controller.h|public|void ApplyMenuCommand(int command, IslandTab tab, std::uint64_t entry_id, const std::wstring& path);
 src/ui/island/island_menu_controller.h|public|void AttachMenu(MenuWindow* menu);
 src/ui/island/island_menu_controller.h|public|void CloseContextMenu();
 src/ui/island/island_menu_controller.h|top|class IslandMenuController
-src/ui/island/island_menu_controller.h|top|class IslandWindow;
 src/ui/island/island_menu_controller.h|top|class MenuWindow;
 src/ui/island/island_presentation.h|public|bool persist_preference{false};
 src/ui/island/island_presentation.h|public|IslandOpenAction action{IslandOpenAction::Ignore};
 src/ui/island/island_presentation.h|top|constexpr bool CanResumeIslandProbe(bool snapshot_settled, bool snapshot_suppressed, bool snapshot_session_occluding)
 src/ui/island/island_presentation.h|top|constexpr bool IslandPresentationAllowed(bool preference_visible, bool exiting, bool drag_out_active, IslandAvailability availability)
+src/ui/island/island_presentation.h|top|constexpr bool ResolveIslandInteractive(bool visible_flag, bool presented, bool os_visible)
 src/ui/island/island_presentation.h|top|constexpr IslandAvailability ResolveIslandAvailability(bool enabled, bool settled, bool suppressed)
 src/ui/island/island_presentation.h|top|constexpr IslandOpenDecision DecideIslandOpenRequest(IslandAvailability availability, bool preference_visible, bool exiting)
 src/ui/island/island_presentation.h|top|enum class IslandAvailability
@@ -1604,13 +2048,13 @@ src/ui/island/island_presentation.h|top|enum class IslandOpenAction
 src/ui/island/island_presentation.h|top|enum class IslandOpenAction { Ignore, BeginProbe, AwaitPending, ShowAndExpand };
 src/ui/island/island_presentation.h|top|struct IslandOpenDecision
 src/ui/island/island_renderer.h|public|bool IsPeekLadder() const;
-src/ui/island/island_renderer.h|public|explicit IslandRenderer(IslandWindow& owner) : owner_(owner)
 src/ui/island/island_renderer.h|public|float PeekFormT() const;
+src/ui/island/island_renderer.h|public|IslandRenderer(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_renderer.h|public|void Draw(Painter& painter, float width_dip, float height_dip);
 src/ui/island/island_renderer.h|public|void DrawEmptyMedia(Painter& painter, const IslandLayout& layout);
 src/ui/island/island_renderer.h|public|void DrawExpanded(Painter& painter, bool allow_tab_transition);
 src/ui/island/island_renderer.h|public|void DrawHeader(Painter& painter, const IslandLayout& layout);
-src/ui/island/island_renderer.h|public|void DrawPeekMorph(Painter& painter, float t, float y_offset, float content_alpha = 1.0f, float brand_alpha = 1.0f, bool draw_brand = true, float layout_width = -1.0f, bool freeze_marquee = false, double frozen_clock = 0.0);
+src/ui/island/island_renderer.h|public|void DrawPeekMorph(Painter& painter, float t, float y_offset, float content_alpha = 1.0f, float brand_alpha = 1.0f, bool draw_brand = true, float layout_width = -1.0f, bool freeze_marquee = false);
 src/ui/island/island_renderer.h|public|void DrawPlayGlyph(Painter& painter, const RectF& rect, bool playing, const D2D1_COLOR_F& color, float scale);
 src/ui/island/island_renderer.h|public|void DrawShell(Painter& painter, float width, float height);
 src/ui/island/island_renderer.h|public|void DrawSignal(Painter& painter);
@@ -1620,12 +2064,11 @@ src/ui/island/island_renderer.h|public|void DrawSkipGlyph(Painter& painter, cons
 src/ui/island/island_renderer.h|public|void DrawState(Painter& painter, IslandState state, float alpha, bool incoming);
 src/ui/island/island_renderer.h|public|void DrawToast(Painter& painter, const IslandLayout& layout);
 src/ui/island/island_renderer.h|top|class IslandRenderer
-src/ui/island/island_renderer.h|top|class IslandWindow;
 src/ui/island/island_renderer.h|top|class Painter;
 src/ui/island/island_signal_presenter.h|public|bool AdvanceSignalFrame(double now);
 src/ui/island/island_signal_presenter.h|public|bool SignalCoversResidentContent() const;
 src/ui/island/island_signal_presenter.h|public|double NextSignalDeadline() const;
-src/ui/island/island_signal_presenter.h|public|explicit IslandSignalPresenter(IslandWindow& owner) : owner_(owner)
+src/ui/island/island_signal_presenter.h|public|IslandSignalPresenter(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_signal_presenter.h|public|SignalActiveInput SignalActiveInputAt(double now) const;
 src/ui/island/island_signal_presenter.h|public|void AdvanceSignalDeadline(double now);
 src/ui/island/island_signal_presenter.h|public|void BeginEntering(const CaptureNotice& notice, double now);
@@ -1640,7 +2083,6 @@ src/ui/island/island_signal_presenter.h|public|void ResumeFromExit(const Capture
 src/ui/island/island_signal_presenter.h|public|void SetQuitting();
 src/ui/island/island_signal_presenter.h|public|void TriggerSignalGesture(double now);
 src/ui/island/island_signal_presenter.h|top|class IslandSignalPresenter
-src/ui/island/island_signal_presenter.h|top|class IslandWindow;
 src/ui/island/island_signal.h|public|bool animate{true};
 src/ui/island/island_signal.h|public|bool drag_out_active{false};
 src/ui/island/island_signal.h|public|bool drop_active{false};
@@ -1720,6 +2162,7 @@ src/ui/island/island_signal.h|top|inline float SignalSmoothStepUnit(float unit)
 src/ui/island/island_signal.h|top|inline SignalArrival DecideSignalArrival(const SignalArrivalInput& input)
 src/ui/island/island_signal.h|top|inline SignalFrame SampleSignalActive(const SignalActiveInput& in)
 src/ui/island/island_signal.h|top|inline SignalFrame SampleSignalExit(float elapsed, const SignalFrame& start, bool animate)
+src/ui/island/island_signal.h|top|inline SignalFrame SignalExitStartFrame(const SignalFrame& current)
 src/ui/island/island_signal.h|top|inline SignalGestureSpec SignalGestureFor(CaptureKind kind)
 src/ui/island/island_signal.h|top|inline SignalText FormatSignal(const CaptureNotice& notice)
 src/ui/island/island_signal.h|top|struct SignalActiveInput
@@ -1732,10 +2175,8 @@ src/ui/island/island_signal.h|top|struct SignalSnapshot
 src/ui/island/island_signal.h|top|struct SignalText
 src/ui/island/island_state_machine.h|public|bool CanAutoHide() const;
 src/ui/island/island_state_machine.h|public|bool IsSurfaceActive() const;
-src/ui/island/island_state_machine.h|public|explicit IslandStateMachine(IslandWindow& owner) : owner_(owner)
+src/ui/island/island_state_machine.h|public|IslandStateMachine(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_state_machine.h|public|static constexpr float kIslandEnterOffsetDip = 60.0f;
-src/ui/island/island_state_machine.h|public|static constexpr float kIslandEnterShellSeconds = 0.45f;
-src/ui/island/island_state_machine.h|public|static constexpr float kIslandExitShellSeconds = 0.32f;
 src/ui/island/island_state_machine.h|public|void ApplyDeferredPresentation();
 src/ui/island/island_state_machine.h|public|void Dismiss();
 src/ui/island/island_state_machine.h|public|void Expand();
@@ -1754,7 +2195,272 @@ src/ui/island/island_state_machine.h|public|void SuspendForImmersive();
 src/ui/island/island_state_machine.h|public|void TickIdleWatch();
 src/ui/island/island_state_machine.h|public|void UpdateTimelineTimer();
 src/ui/island/island_state_machine.h|top|class IslandStateMachine
-src/ui/island/island_state_machine.h|top|class IslandWindow;
+src/ui/island/island_state.h|public|AppearanceState appearance;
+src/ui/island/island_state.h|public|bool click_away_armed_{false};
+src/ui/island/island_state.h|public|bool click_away_button_down_{false};
+src/ui/island/island_state.h|public|bool click_away_drag_seen_{false};
+src/ui/island/island_state.h|public|bool click_away_hook_{false};
+src/ui/island/island_state.h|public|bool click_away_menu_gesture_{false};
+src/ui/island/island_state.h|public|bool click_away_press_outside_{false};
+src/ui/island/island_state.h|public|bool cursor_inside_{false};
+src/ui/island/island_state.h|public|bool drag_out_active_{false};
+src/ui/island/island_state.h|public|bool drag_out_blocked_{false};
+src/ui/island/island_state.h|public|bool drag_tab_switched_{false};
+src/ui/island/island_state.h|public|bool dragging_scroll_{false};
+src/ui/island/island_state.h|public|bool drop_acceptable_{false};
+src/ui/island/island_state.h|public|bool drop_active_{false};
+src/ui/island/island_state.h|public|bool drop_registered_{false};
+src/ui/island/island_state.h|public|bool empty() const
+src/ui/island/island_state.h|public|bool exit_slide_pending_{false};
+src/ui/island/island_state.h|public|bool has_pending_state_after_handoff_{false};
+src/ui/island/island_state.h|public|bool hover_audit_armed_{false};
+src/ui/island/island_state.h|public|bool hover_enter_armed_{false};
+src/ui/island/island_state.h|public|bool hover_intent_valid_{false};
+src/ui/island/island_state.h|public|bool hover_leave_armed_{false};
+src/ui/island/island_state.h|public|bool immersive_suppressed_{false};
+src/ui/island/island_state.h|public|bool marquee_content_valid_{false};
+src/ui/island/island_state.h|public|bool marquee_poll_armed_{false};
+src/ui/island/island_state.h|public|bool marquee_static_repaint_{false};
+src/ui/island/island_state.h|public|bool marquee_strip_running_{false};
+src/ui/island/island_state.h|public|bool morph_from_signal_{false};
+src/ui/island/island_state.h|public|bool morphing_{false};
+src/ui/island/island_state.h|public|bool optimistic_active_{false};
+src/ui/island/island_state.h|public|bool optimistic_playing_{false};
+src/ui/island/island_state.h|public|bool outside_seen_{false};
+src/ui/island/island_state.h|public|bool peek_suppressed_{false};
+src/ui/island/island_state.h|public|bool press_inside_{false};
+src/ui/island/island_state.h|public|bool pressed_{false};
+src/ui/island/island_state.h|public|bool quitting_{false};
+src/ui/island/island_state.h|public|bool Resolve(DeferredCommand* command);
+src/ui/island/island_state.h|public|bool resume_hover_guard_{false};
+src/ui/island/island_state.h|public|bool seeking_{false};
+src/ui/island/island_state.h|public|bool signal_has_pending_{false};
+src/ui/island/island_state.h|public|bool signal_interacted_{false};
+src/ui/island/island_state.h|public|bool signal_marquee_frozen_{false};
+src/ui/island/island_state.h|public|bool tab_transition_active_{false};
+src/ui/island/island_state.h|public|bool theme_apply_deferred_{false};
+src/ui/island/island_state.h|public|bool toast_success_{false};
+src/ui/island/island_state.h|public|bool top_hot_zone_{false};
+src/ui/island/island_state.h|public|bool visible_{false};
+src/ui/island/island_state.h|public|bool visible{false};
+src/ui/island/island_state.h|public|bool woke_for_signal_{false};
+src/ui/island/island_state.h|public|CaptureNotice signal_notice_{};
+src/ui/island/island_state.h|public|ClipboardHistory& clipboard;
+src/ui/island/island_state.h|public|CloseSessionState close_session;
+src/ui/island/island_state.h|public|ContentState content;
+src/ui/island/island_state.h|public|D2D1_COLOR_F color{};
+src/ui/island/island_state.h|public|D2D1_COLOR_F marquee_raster_color_{};
+src/ui/island/island_state.h|public|DeferredQueue deferred_{};
+src/ui/island/island_state.h|public|double artwork_span_started_{0.0};
+src/ui/island/island_state.h|public|double copied_shot_until_{0.0};
+src/ui/island/island_state.h|public|double copied_until_{0.0};
+src/ui/island/island_state.h|public|double dock_anim_started_{0.0};
+src/ui/island/island_state.h|public|double drag_last_ms_{0.0};
+src/ui/island/island_state.h|public|double hover_inside_since_{0.0};
+src/ui/island/island_state.h|public|double idle_from_{0.0};
+src/ui/island/island_state.h|public|double marquee_freeze_started_{0.0};
+src/ui/island/island_state.h|public|double marquee_started_{0.0};
+src/ui/island/island_state.h|public|double morph_started_{0.0};
+src/ui/island/island_state.h|public|double optimistic_until_{0.0};
+src/ui/island/island_state.h|public|double pending_seek_seconds_{-1.0};
+src/ui/island/island_state.h|public|double pending_seek_until_{0.0};
+src/ui/island/island_state.h|public|double seek_fraction_{0.0};
+src/ui/island/island_state.h|public|double signal_enter_started_{0.0};
+src/ui/island/island_state.h|public|double signal_exit_started_{0.0};
+src/ui/island/island_state.h|public|double signal_gesture_started_{0.0};
+src/ui/island/island_state.h|public|double signal_handoff_started_{0.0};
+src/ui/island/island_state.h|public|double signal_hold_until_{0.0};
+src/ui/island/island_state.h|public|double signal_text_started_{0.0};
+src/ui/island/island_state.h|public|double tab_transition_started_{0.0};
+src/ui/island/island_state.h|public|double toast_started_{0.0};
+src/ui/island/island_state.h|public|double toast_until_{0.0};
+src/ui/island/island_state.h|public|DropState drop;
+src/ui/island/island_state.h|public|EntranceTimeline entrance_{};
+src/ui/island/island_state.h|public|enum class Kind { HardHide, ExitHide, PlainHide, ImmersionHide, Restore, QuitBegin };
+src/ui/island/island_state.h|public|FeedbackState feedback;
+src/ui/island/island_state.h|public|FileStatusCache& file_status;
+src/ui/island/island_state.h|public|float artwork_span_{0.0f};
+src/ui/island/island_state.h|public|float artwork_span_from_{0.0f};
+src/ui/island/island_state.h|public|float artwork_span_target_{0.0f};
+src/ui/island/island_state.h|public|float cursor_x_{0.0f};
+src/ui/island/island_state.h|public|float cursor_y_{0.0f};
+src/ui/island/island_state.h|public|float dock_anim_duration_{0.44f};
+src/ui/island/island_state.h|public|float dock_anim_from_{0.0f};
+src/ui/island/island_state.h|public|float dock_hidden_{0.0f};
+src/ui/island/island_state.h|public|float dock_hidden_target_{0.0f};
+src/ui/island/island_state.h|public|float drag_last_y_{0.0f};
+src/ui/island/island_state.h|public|float height{0.0f};
+src/ui/island/island_state.h|public|float hover_intent_x_{0.0f};
+src/ui/island/island_state.h|public|float hover_intent_y_{0.0f};
+src/ui/island/island_state.h|public|float left{0.0f};
+src/ui/island/island_state.h|public|float marquee_raster_cycle_{0.0f};
+src/ui/island/island_state.h|public|float marquee_raster_height_{0.0f};
+src/ui/island/island_state.h|public|float marquee_raster_width_{0.0f};
+src/ui/island/island_state.h|public|float marquee_text_width_{0.0f};
+src/ui/island/island_state.h|public|float morph_duration_{0.24f};
+src/ui/island/island_state.h|public|float morph_t_{1.0f};
+src/ui/island/island_state.h|public|float outside_origin_x_{0.0f};
+src/ui/island/island_state.h|public|float outside_origin_y_{0.0f};
+src/ui/island/island_state.h|public|float press_scroll_{0.0f};
+src/ui/island/island_state.h|public|float press_x_{0.0f};
+src/ui/island/island_state.h|public|float press_y_{0.0f};
+src/ui/island/island_state.h|public|float scroll_[kIslandTabCount]{};
+src/ui/island/island_state.h|public|float scroll_target_[kIslandTabCount]{};
+src/ui/island/island_state.h|public|float scroll_velocity_{0.0f};
+src/ui/island/island_state.h|public|float signal_prev_detail_alpha_{0.0f};
+src/ui/island/island_state.h|public|float signal_prev_detail_shift_{0.0f};
+src/ui/island/island_state.h|public|float signal_prev_title_alpha_{0.0f};
+src/ui/island/island_state.h|public|float signal_prev_title_shift_{0.0f};
+src/ui/island/island_state.h|public|float signal_resident_from_alpha_{1.0f};
+src/ui/island/island_state.h|public|float text_width{0.0f};
+src/ui/island/island_state.h|public|float time_scale{1.0f};
+src/ui/island/island_state.h|public|float top{0.0f};
+src/ui/island/island_state.h|public|float width{0.0f};
+src/ui/island/island_state.h|public|GestureState gesture;
+src/ui/island/island_state.h|public|HoverFade hover_{};
+src/ui/island/island_state.h|public|IconCache& icons;
+src/ui/island/island_state.h|public|int hover_id_{-1};
+src/ui/island/island_state.h|public|int hover_row_{-1};
+src/ui/island/island_state.h|public|IslandActions* actions{nullptr};
+src/ui/island/island_state.h|public|IslandClickAwayMonitor* click_away{nullptr};
+src/ui/island/island_state.h|public|IslandContentController* content_controller{nullptr};
+src/ui/island/island_state.h|public|IslandContentRenderer* content_renderer{nullptr};
+src/ui/island/island_state.h|public|IslandDropController* drop_controller{nullptr};
+src/ui/island/island_state.h|public|IslandDropTarget* drop_target_{nullptr};
+src/ui/island/island_state.h|public|IslandFeedback* feedback{nullptr};
+src/ui/island/island_state.h|public|IslandGeometry* geometry{nullptr};
+src/ui/island/island_state.h|public|IslandHit pressed_hit_{};
+src/ui/island/island_state.h|public|IslandInput* input{nullptr};
+src/ui/island/island_state.h|public|IslandMarquee* marquee{nullptr};
+src/ui/island/island_state.h|public|IslandMenuController* menu_controller{nullptr};
+src/ui/island/island_state.h|public|IslandMetrics metrics_{};
+src/ui/island/island_state.h|public|IslandMetrics metrics_from_{};
+src/ui/island/island_state.h|public|IslandPalette island_{};
+src/ui/island/island_state.h|public|IslandRenderer* renderer{nullptr};
+src/ui/island/island_state.h|public|IslandSignalPresenter* signal_presenter{nullptr};
+src/ui/island/island_state.h|public|IslandState from_state_{IslandState::Compact};
+src/ui/island/island_state.h|public|IslandState pending_state_after_handoff_{IslandState::Compact};
+src/ui/island/island_state.h|public|IslandState state_{IslandState::Compact};
+src/ui/island/island_state.h|public|IslandState to_state_{IslandState::Compact};
+src/ui/island/island_state.h|public|IslandStateMachine* state_machine{nullptr};
+src/ui/island/island_state.h|public|IslandTab drag_previous_tab_{IslandTab::Media};
+src/ui/island/island_state.h|public|IslandTab tab_{IslandTab::Media};
+src/ui/island/island_state.h|public|Kind kind{Kind::Restore};
+src/ui/island/island_state.h|public|LogoMotion logo_motion_{};
+src/ui/island/island_state.h|public|MarqueeState marquee;
+src/ui/island/island_state.h|public|MarqueeStripRequest marquee_request_{};
+src/ui/island/island_state.h|public|MediaSession& media;
+src/ui/island/island_state.h|public|MediaSnapshotRef media_snapshot_{};
+src/ui/island/island_state.h|public|MediaState media;
+src/ui/island/island_state.h|public|MenuSessionState menu_session;
+src/ui/island/island_state.h|public|MenuWindow* menu_{nullptr};
+src/ui/island/island_state.h|public|POINT click_away_press_screen_{};
+src/ui/island/island_state.h|public|PointerWatch click_away_watch_{};
+src/ui/island/island_state.h|public|PresentationState presentation;
+src/ui/island/island_state.h|public|SceneSample capsule_scene_{};
+src/ui/island/island_state.h|public|SceneSample panel_scene_{};
+src/ui/island/island_state.h|public|ScreenshotStore& screenshots;
+src/ui/island/island_state.h|public|ShellEnvironmentCache& environment;
+src/ui/island/island_state.h|public|SignalFrame signal_exit_start_{};
+src/ui/island/island_state.h|public|SignalPendingSlot pending_slot_{};
+src/ui/island/island_state.h|public|SignalPendingSlot suppressed_screenshot_slot_{};
+src/ui/island/island_state.h|public|SignalPhase signal_phase_{SignalPhase::Idle};
+src/ui/island/island_state.h|public|SignalSnapshot signal_snapshot_{};
+src/ui/island/island_state.h|public|SignalState signal;
+src/ui/island/island_state.h|public|SignalText signal_prev_text_{};
+src/ui/island/island_state.h|public|SignalText signal_text_{};
+src/ui/island/island_state.h|public|StagingStore& staging;
+src/ui/island/island_state.h|public|std::size_t size() const
+src/ui/island/island_state.h|public|std::uint64_t copied_id_{0};
+src/ui/island/island_state.h|public|std::uint64_t copied_shot_id_{0};
+src/ui/island/island_state.h|public|std::uint64_t shot_structure_revision_{0};
+src/ui/island/island_state.h|public|std::vector<std::wstring> drop_paths_;
+src/ui/island/island_state.h|public|std::vector<std::wstring> requested_icons_;
+src/ui/island/island_state.h|public|std::wstring marquee_raster_title_;
+src/ui/island/island_state.h|public|std::wstring marquee_title_;
+src/ui/island/island_state.h|public|std::wstring pressed_file_;
+src/ui/island/island_state.h|public|std::wstring title;
+src/ui/island/island_state.h|public|std::wstring toast_text_;
+src/ui/island/island_state.h|public|ThemeKind kind_{ThemeKind::Adaptive};
+src/ui/island/island_state.h|public|Tone preferred_tone_{Tone::Dark};
+src/ui/island/island_state.h|public|Tone system_tone_{Tone::Dark};
+src/ui/island/island_state.h|public|unsigned long long click_away_serial_{0};
+src/ui/island/island_state.h|public|unsigned long long click_away_session_{0};
+src/ui/island/island_state.h|public|unsigned marquee_poll_ms_{0};
+src/ui/island/island_state.h|public|unsigned marquee_raster_dpi_{0};
+src/ui/island/island_state.h|public|void Clear()
+src/ui/island/island_state.h|public|void Push(DeferredCommand command);
+src/ui/island/island_state.h|public|void Reset(ResetKind kind, bool has_artwork);
+src/ui/island/island_state.h|public|void Reset(ResetKind kind);
+src/ui/island/island_state.h|top|class ClipboardHistory;
+src/ui/island/island_state.h|top|class DeferredQueue
+src/ui/island/island_state.h|top|class FileStatusCache;
+src/ui/island/island_state.h|top|class IconCache;
+src/ui/island/island_state.h|top|class IslandClickAwayMonitor;
+src/ui/island/island_state.h|top|class IslandContentController;
+src/ui/island/island_state.h|top|class IslandContentRenderer;
+src/ui/island/island_state.h|top|class IslandDropController;
+src/ui/island/island_state.h|top|class IslandDropTarget;
+src/ui/island/island_state.h|top|class IslandFeedback;
+src/ui/island/island_state.h|top|class IslandGeometry;
+src/ui/island/island_state.h|top|class IslandInput;
+src/ui/island/island_state.h|top|class IslandMarquee;
+src/ui/island/island_state.h|top|class IslandMenuController;
+src/ui/island/island_state.h|top|class IslandRenderer;
+src/ui/island/island_state.h|top|class IslandSignalPresenter;
+src/ui/island/island_state.h|top|class IslandStateMachine;
+src/ui/island/island_state.h|top|class MediaSession;
+src/ui/island/island_state.h|top|class MenuWindow;
+src/ui/island/island_state.h|top|class ScreenshotStore;
+src/ui/island/island_state.h|top|class ShellEnvironmentCache;
+src/ui/island/island_state.h|top|class StagingStore;
+src/ui/island/island_state.h|top|enum class ResetKind
+src/ui/island/island_state.h|top|enum class ResetKind { Compact, Modal, Hidden };
+src/ui/island/island_state.h|top|struct AppearanceState
+src/ui/island/island_state.h|top|struct CloseSessionState
+src/ui/island/island_state.h|top|struct ContentState
+src/ui/island/island_state.h|top|struct DeferredCommand
+src/ui/island/island_state.h|top|struct DropState
+src/ui/island/island_state.h|top|struct FeedbackState
+src/ui/island/island_state.h|top|struct GestureState
+src/ui/island/island_state.h|top|struct IslandActions;
+src/ui/island/island_state.h|top|struct IslandDomains
+src/ui/island/island_state.h|top|struct IslandPeers
+src/ui/island/island_state.h|top|struct IslandServices
+src/ui/island/island_state.h|top|struct MarqueeState
+src/ui/island/island_state.h|top|struct MarqueeStripRequest
+src/ui/island/island_state.h|top|struct MediaState
+src/ui/island/island_state.h|top|struct MenuSessionState
+src/ui/island/island_state.h|top|struct PresentationState
+src/ui/island/island_state.h|top|struct SignalState
+src/ui/island/island_timers.h|top|constexpr float kArtworkSpanSeconds = 0.18f;
+src/ui/island/island_timers.h|top|constexpr float kCollapseSeconds = 0.30f;
+src/ui/island/island_timers.h|top|constexpr float kCompactSeconds = 0.26f;
+src/ui/island/island_timers.h|top|constexpr float kCopiedFeedbackSeconds = 1.2f;
+src/ui/island/island_timers.h|top|constexpr float kExpandSeconds = 0.34f;
+src/ui/island/island_timers.h|top|constexpr float kPeekSeconds = 0.32f;
+src/ui/island/island_timers.h|top|constexpr float kTabTransitionSeconds = 0.14f;
+src/ui/island/island_timers.h|top|constexpr float kToastInSeconds = 0.16f;
+src/ui/island/island_timers.h|top|constexpr float kToastOutSeconds = 0.22f;
+src/ui/island/island_timers.h|top|constexpr float kToastSeconds = 1.8f;
+src/ui/island/island_timers.h|top|constexpr int kAutoHideMs = 5000;
+src/ui/island/island_timers.h|top|constexpr int kHoverAuditMs = 120;
+src/ui/island/island_timers.h|top|constexpr int kHoverMaxDwellMs = 600;
+src/ui/island/island_timers.h|top|constexpr int kPeekIntentMs = 160;
+src/ui/island/island_timers.h|top|constexpr int kPeekLeaveMs = 160;
+src/ui/island/island_timers.h|top|inline constexpr float kImmersiveExitTimeScale = 0.45f;
+src/ui/island/island_timers.h|top|inline constexpr float kIslandEnterShellSeconds = 0.45f;
+src/ui/island/island_timers.h|top|inline constexpr float kIslandExitShellSeconds = 0.32f;
+src/ui/island/island_timers.h|top|inline constexpr UINT kClickAway = 0x4953;
+src/ui/island/island_timers.h|top|inline constexpr UINT kFeedback = 0x4955;
+src/ui/island/island_timers.h|top|inline constexpr UINT kFilePoll = 0x4956;
+src/ui/island/island_timers.h|top|inline constexpr UINT kHoverAudit = 0x4957;
+src/ui/island/island_timers.h|top|inline constexpr UINT kHoverEnter = 0x4951;
+src/ui/island/island_timers.h|top|inline constexpr UINT kHoverLeave = 0x4952;
+src/ui/island/island_timers.h|top|inline constexpr UINT kStripPoll = 0x4958;
+src/ui/island/island_timers.h|top|inline constexpr UINT kTimeline = 0x4954;
+src/ui/island/island_timers.h|top|inline constexpr unsigned kClickAwayPollFallbackMs = 60;
+src/ui/island/island_timers.h|top|inline constexpr unsigned kStripFactoryPollMs = 20;
 src/ui/island/island_window.h|protected|bool DefersRender() const override;
 src/ui/island/island_window.h|protected|bool HitTest(POINT client) const override;
 src/ui/island/island_window.h|protected|bool IsBlocked(POINT client) const override;
@@ -1764,6 +2470,7 @@ src/ui/island/island_window.h|protected|bool OnLeftButtonUp(POINT point) overrid
 src/ui/island/island_window.h|protected|bool OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) override;
 src/ui/island/island_window.h|protected|bool OverrideCursor(POINT client, LPCWSTR& cursor) const override;
 src/ui/island/island_window.h|protected|bool UsesCompositorSurface() const override
+src/ui/island/island_window.h|protected|FrameSceneKind frame_scene_kind() const override
 src/ui/island/island_window.h|protected|HRESULT DrawCompositorLayers(Painter& painter) override;
 src/ui/island/island_window.h|protected|void DesiredSurfaceCapacity(int required_width, int required_height, int* capacity_width, int* capacity_height) const override;
 src/ui/island/island_window.h|protected|void Draw(Painter& painter, float width_dip, float height_dip) override;
@@ -1838,6 +2545,7 @@ src/ui/overlay/menu_window.h|protected|bool HitTest(POINT client) const override
 src/ui/overlay/menu_window.h|protected|bool IsInteractive(POINT client) const override;
 src/ui/overlay/menu_window.h|protected|bool OnLeftButtonUp(POINT point) override;
 src/ui/overlay/menu_window.h|protected|bool OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) override;
+src/ui/overlay/menu_window.h|protected|FrameSceneKind frame_scene_kind() const override
 src/ui/overlay/menu_window.h|protected|void Draw(Painter& painter, float width_dip, float height_dip) override;
 src/ui/overlay/menu_window.h|protected|void OnCaptureChanged() override;
 src/ui/overlay/menu_window.h|protected|void OnLeftButtonDown(POINT point) override;
@@ -1862,6 +2570,7 @@ src/ui/overlay/menu_window.h|top|enum class MenuPlacement
 src/ui/overlay/menu_window.h|top|enum class MenuPlacement { AboveAnchor, AtAnchor };
 src/ui/overlay/menu_window.h|top|struct MenuItem
 src/ui/overlay/tooltip_window.h|protected|bool HitTest(POINT) const override
+src/ui/overlay/tooltip_window.h|protected|FrameSceneKind frame_scene_kind() const override
 src/ui/overlay/tooltip_window.h|protected|void Draw(Painter& painter, float width_dip, float height_dip) override;
 src/ui/overlay/tooltip_window.h|protected|void OnThemeApplied(const ThemeTokens& tokens) override;
 src/ui/overlay/tooltip_window.h|public|bool CreateInstance();
@@ -1872,16 +2581,23 @@ src/ui/overlay/tooltip_window.h|top|class TooltipWindow
 src/ui/taskbar/dock/dock_animator.h|public|bool UpdateIndicators(float delta_seconds);
 src/ui/taskbar/dock/dock_animator.h|public|bool UpdateMagnify(float delta_seconds);
 src/ui/taskbar/dock/dock_animator.h|public|bool UpdateReorderShifts(float delta_seconds);
-src/ui/taskbar/dock/dock_animator.h|public|explicit DockAnimator(DockWindow& owner) : owner_(owner)
+src/ui/taskbar/dock/dock_animator.h|public|DockAnimator(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers) : DockCollaborator(domains, view, services, peers)
 src/ui/taskbar/dock/dock_animator.h|top|class DockAnimator
-src/ui/taskbar/dock/dock_animator.h|top|class DockWindow;
-src/ui/taskbar/dock/dock_drop_controller.h|public|explicit DockDropController(DockWindow& owner) : owner_(owner)
+src/ui/taskbar/dock/dock_collaborator.h|protected|DockDomains& domains_;
+src/ui/taskbar/dock/dock_collaborator.h|protected|DockPeers& peers_;
+src/ui/taskbar/dock/dock_collaborator.h|protected|DockServices& services_;
+src/ui/taskbar/dock/dock_collaborator.h|protected|DockViewPort& view_;
+src/ui/taskbar/dock/dock_collaborator.h|public|DockCollaborator(const DockCollaborator&) = delete;
+src/ui/taskbar/dock/dock_collaborator.h|public|DockCollaborator(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers) : domains_(domains), view_(view), services_(services), peers_(peers)
+src/ui/taskbar/dock/dock_collaborator.h|public|DockCollaborator& operator=(const DockCollaborator&) = delete;
+src/ui/taskbar/dock/dock_collaborator.h|public|virtual ~DockCollaborator() = default;
+src/ui/taskbar/dock/dock_collaborator.h|top|class DockCollaborator
+src/ui/taskbar/dock/dock_drop_controller.h|public|DockDropController(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers) : DockCollaborator(domains, view, services, peers)
 src/ui/taskbar/dock/dock_drop_controller.h|public|void ExternalDragEnter(std::vector<std::wstring> paths);
 src/ui/taskbar/dock/dock_drop_controller.h|public|void ExternalDragLeave();
 src/ui/taskbar/dock/dock_drop_controller.h|public|void ExternalDragOver(POINT screen_point, bool acceptable);
 src/ui/taskbar/dock/dock_drop_controller.h|public|void ExternalDrop(POINT screen_point, bool acceptable);
 src/ui/taskbar/dock/dock_drop_controller.h|top|class DockDropController
-src/ui/taskbar/dock/dock_drop_controller.h|top|class DockWindow;
 src/ui/taskbar/dock/dock_indicator.h|public|bool Step(const std::vector<Target>& targets, float delta_seconds, bool animate);
 src/ui/taskbar/dock/dock_indicator.h|public|Level At(size_t index) const;
 src/ui/taskbar/dock/dock_indicator.h|public|struct Level
@@ -1892,7 +2608,7 @@ src/ui/taskbar/dock/dock_input_controller.h|public|bool HitTest(POINT client) co
 src/ui/taskbar/dock/dock_input_controller.h|public|bool IsInteractive(POINT client) const;
 src/ui/taskbar/dock/dock_input_controller.h|public|bool OnLeftButtonUp(POINT point);
 src/ui/taskbar/dock/dock_input_controller.h|public|bool ReleasedOutside(POINT client) const;
-src/ui/taskbar/dock/dock_input_controller.h|public|explicit DockInputController(DockWindow& owner) : owner_(owner)
+src/ui/taskbar/dock/dock_input_controller.h|public|DockInputController(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers) : DockCollaborator(domains, view, services, peers)
 src/ui/taskbar/dock/dock_input_controller.h|public|void ApplySettleOffsets();
 src/ui/taskbar/dock/dock_input_controller.h|public|void CancelInteraction();
 src/ui/taskbar/dock/dock_input_controller.h|public|void FinishReorder(bool leave_dock);
@@ -1907,7 +2623,6 @@ src/ui/taskbar/dock/dock_input_controller.h|public|void StartReorder();
 src/ui/taskbar/dock/dock_input_controller.h|public|void UpdateHoverFromPoint(float x, float y);
 src/ui/taskbar/dock/dock_input_controller.h|public|void UpdateReorder(float x);
 src/ui/taskbar/dock/dock_input_controller.h|top|class DockInputController
-src/ui/taskbar/dock/dock_input_controller.h|top|class DockWindow;
 src/ui/taskbar/dock/dock_layout.h|public|bool pinned{false};
 src/ui/taskbar/dock/dock_layout.h|public|float height_dip{0.0f};
 src/ui/taskbar/dock/dock_layout.h|public|float scroll_max{0.0f};
@@ -1928,15 +2643,14 @@ src/ui/taskbar/dock/dock_layout.h|top|int HitDockCell(const DockLayout& layout, 
 src/ui/taskbar/dock/dock_layout.h|top|int PinnedInsertionIndex(const DockLayout& layout, float x);
 src/ui/taskbar/dock/dock_layout.h|top|struct DockCell
 src/ui/taskbar/dock/dock_layout.h|top|struct DockLayout
-src/ui/taskbar/dock/dock_menu_controller.h|public|explicit DockMenuController(DockWindow& owner) : owner_(owner)
+src/ui/taskbar/dock/dock_menu_controller.h|public|DockMenuController(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers) : DockCollaborator(domains, view, services, peers)
 src/ui/taskbar/dock/dock_menu_controller.h|public|void Attach(MenuWindow* menu);
 src/ui/taskbar/dock/dock_menu_controller.h|public|void OpenMenuForApp(const DockApp& app, POINT screen_point);
 src/ui/taskbar/dock/dock_menu_controller.h|top|class DockMenuController
-src/ui/taskbar/dock/dock_menu_controller.h|top|class DockWindow;
 src/ui/taskbar/dock/dock_menu_controller.h|top|class MenuWindow;
 src/ui/taskbar/dock/dock_menu_controller.h|top|struct DockApp;
 src/ui/taskbar/dock/dock_preview_coordinator.h|public|const DockCell* CellForModel(int model_index) const;
-src/ui/taskbar/dock/dock_preview_coordinator.h|public|explicit DockPreviewCoordinator(DockWindow& owner) : owner_(owner)
+src/ui/taskbar/dock/dock_preview_coordinator.h|public|DockPreviewCoordinator(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers) : DockCollaborator(domains, view, services, peers)
 src/ui/taskbar/dock/dock_preview_coordinator.h|public|POINT PreviewAnchor(int model_index) const;
 src/ui/taskbar/dock/dock_preview_coordinator.h|public|void DismissPreview(bool immediate);
 src/ui/taskbar/dock/dock_preview_coordinator.h|public|void NotifyPreviewHover(const DockApp* app);
@@ -1948,7 +2662,6 @@ src/ui/taskbar/dock/dock_preview_coordinator.h|public|void OnPreviewHidden();
 src/ui/taskbar/dock/dock_preview_coordinator.h|public|void ReanchorPreview();
 src/ui/taskbar/dock/dock_preview_coordinator.h|public|void ShowHoverContent();
 src/ui/taskbar/dock/dock_preview_coordinator.h|top|class DockPreviewCoordinator
-src/ui/taskbar/dock/dock_preview_coordinator.h|top|class DockWindow;
 src/ui/taskbar/dock/dock_preview_coordinator.h|top|struct DockApp;
 src/ui/taskbar/dock/dock_preview_coordinator.h|top|struct DockCell;
 src/ui/taskbar/dock/dock_preview.h|public|~DockPreview();
@@ -1975,7 +2688,7 @@ src/ui/taskbar/dock/dock_preview.h|top|class DockPreview
 src/ui/taskbar/dock/dock_preview.h|top|class ShellEnvironmentCache;
 src/ui/taskbar/dock/dock_preview.h|top|struct DockApp;
 src/ui/taskbar/dock/dock_preview.h|top|struct DockModel;
-src/ui/taskbar/dock/dock_renderer.h|public|explicit DockRenderer(DockWindow& owner) : owner_(owner)
+src/ui/taskbar/dock/dock_renderer.h|public|DockRenderer(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers) : DockCollaborator(domains, view, services, peers)
 src/ui/taskbar/dock/dock_renderer.h|public|void Draw(Painter& painter, float width_dip, float height_dip);
 src/ui/taskbar/dock/dock_renderer.h|public|void DrawAppIcon(Painter& painter, const DockApp& app, const RectF& icon_rect, float opacity);
 src/ui/taskbar/dock/dock_renderer.h|public|void DrawBrand(Painter& painter, const EntrancePhases& entrance);
@@ -1985,12 +2698,129 @@ src/ui/taskbar/dock/dock_renderer.h|public|void DrawEmptyHint(Painter& painter, 
 src/ui/taskbar/dock/dock_renderer.h|public|void DrawFloatingIcon(Painter& painter);
 src/ui/taskbar/dock/dock_renderer.h|public|void DrawGlass(Painter& painter, float width_dip, float height_dip);
 src/ui/taskbar/dock/dock_renderer.h|top|class DockRenderer
-src/ui/taskbar/dock/dock_renderer.h|top|class DockWindow;
 src/ui/taskbar/dock/dock_renderer.h|top|class Painter;
 src/ui/taskbar/dock/dock_renderer.h|top|struct DockApp;
 src/ui/taskbar/dock/dock_renderer.h|top|struct EntrancePhases;
 src/ui/taskbar/dock/dock_renderer.h|top|struct RectF;
-src/ui/taskbar/dock/dock_tooltip_controller.h|public|explicit DockTooltipController(DockWindow& owner) : owner_(owner)
+src/ui/taskbar/dock/dock_state.h|public|bool cursor_inside_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool dragging_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool drop_registered_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool empty() const
+src/ui/taskbar/dock/dock_state.h|public|bool entrance_pulse_done_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool exit_slide_pending_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool external_acceptable_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool external_drag_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool hover_brand_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool launch_animating_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool pressed_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool pressed_brand_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool releasing_capture_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool shown_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool tooltip_armed_{false};
+src/ui/taskbar/dock/dock_state.h|public|bool width_animating_{false};
+src/ui/taskbar/dock/dock_state.h|public|DockAnimator* animator{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|DockAppearanceState appearance;
+src/ui/taskbar/dock/dock_state.h|public|DockCommandQueue commands_{};
+src/ui/taskbar/dock/dock_state.h|public|DockDropController* drop_controller{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|DockDropTarget* drop_target_{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|DockHost& host;
+src/ui/taskbar/dock/dock_state.h|public|DockIndicator indicators_{};
+src/ui/taskbar/dock/dock_state.h|public|DockInputController* input{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|DockInteractionState interaction;
+src/ui/taskbar/dock/dock_state.h|public|DockLayout layout_{};
+src/ui/taskbar/dock/dock_state.h|public|DockLayoutState layout;
+src/ui/taskbar/dock/dock_state.h|public|DockMenuController* menu{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|DockModel model_{};
+src/ui/taskbar/dock/dock_state.h|public|DockModelState model;
+src/ui/taskbar/dock/dock_state.h|public|DockPreviewCoordinator* preview{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|DockRenderer* renderer{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|DockSessionState session;
+src/ui/taskbar/dock/dock_state.h|public|DockTooltipController* tooltip{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|double exit_last_frame_{0.0};
+src/ui/taskbar/dock/dock_state.h|public|double launch_started_{0.0};
+src/ui/taskbar/dock/dock_state.h|public|double width_started_{0.0};
+src/ui/taskbar/dock/dock_state.h|public|EntranceTimeline entrance_{DockEntranceSpec()};
+src/ui/taskbar/dock/dock_state.h|public|float brand_scale_{1.0f};
+src/ui/taskbar/dock/dock_state.h|public|float cursor_x_{0.0f};
+src/ui/taskbar/dock/dock_state.h|public|float cursor_y_{0.0f};
+src/ui/taskbar/dock/dock_state.h|public|float drag_x_{0.0f};
+src/ui/taskbar/dock/dock_state.h|public|float exit_max_delta_ms_{0.0f};
+src/ui/taskbar/dock/dock_state.h|public|float exit_slide_scale_{1.0f};
+src/ui/taskbar/dock/dock_state.h|public|float scroll_offset_{0.0f};
+src/ui/taskbar/dock/dock_state.h|public|float width_current_{0.0f};
+src/ui/taskbar/dock/dock_state.h|public|float width_from_{0.0f};
+src/ui/taskbar/dock/dock_state.h|public|float width_target_{0.0f};
+src/ui/taskbar/dock/dock_state.h|public|HoverFade hover_{};
+src/ui/taskbar/dock/dock_state.h|public|IconCache& icons;
+src/ui/taskbar/dock/dock_state.h|public|int drag_from_pinned_{-1};
+src/ui/taskbar/dock/dock_state.h|public|int drag_insert_{-1};
+src/ui/taskbar/dock/dock_state.h|public|int drag_model_{-1};
+src/ui/taskbar/dock/dock_state.h|public|int exit_frame_count_{0};
+src/ui/taskbar/dock/dock_state.h|public|int external_insert_{-1};
+src/ui/taskbar/dock/dock_state.h|public|int hover_model_{-1};
+src/ui/taskbar/dock/dock_state.h|public|int launch_model_{-1};
+src/ui/taskbar/dock/dock_state.h|public|int pressed_model_{-1};
+src/ui/taskbar/dock/dock_state.h|public|int tooltip_model_{-1};
+src/ui/taskbar/dock/dock_state.h|public|LogoMotion logo_motion_{};
+src/ui/taskbar/dock/dock_state.h|public|MenuWindow* menu_{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|Palette palette_{};
+src/ui/taskbar/dock/dock_state.h|public|POINT press_screen_{};
+src/ui/taskbar/dock/dock_state.h|public|SceneSample scene_{};
+src/ui/taskbar/dock/dock_state.h|public|ShellEnvironmentCache& environment;
+src/ui/taskbar/dock/dock_state.h|public|std::unique_ptr<DockPreview> preview_{};
+src/ui/taskbar/dock/dock_state.h|public|std::vector<DockIndicator::Target> indicator_targets_{};
+src/ui/taskbar/dock/dock_state.h|public|std::vector<float> magnify_{};
+src/ui/taskbar/dock/dock_state.h|public|std::vector<float> magnify_velocity_{};
+src/ui/taskbar/dock/dock_state.h|public|std::vector<float> shifts_{};
+src/ui/taskbar/dock/dock_state.h|public|std::vector<std::pair<std::wstring, float>> settle_from_{};
+src/ui/taskbar/dock/dock_state.h|public|std::vector<std::wstring> external_paths_{};
+src/ui/taskbar/dock/dock_state.h|public|std::wstring drag_key_{};
+src/ui/taskbar/dock/dock_state.h|public|std::wstring hover_key_{};
+src/ui/taskbar/dock/dock_state.h|public|std::wstring launch_key_{};
+src/ui/taskbar/dock/dock_state.h|public|std::wstring pressed_key_{};
+src/ui/taskbar/dock/dock_state.h|public|ThemeKind kind_{ThemeKind::Adaptive};
+src/ui/taskbar/dock/dock_state.h|public|Tone preferred_tone_{Tone::Dark};
+src/ui/taskbar/dock/dock_state.h|public|Tone system_tone_{Tone::Dark};
+src/ui/taskbar/dock/dock_state.h|public|TooltipWindow* tooltip_{nullptr};
+src/ui/taskbar/dock/dock_state.h|public|void Drain();
+src/ui/taskbar/dock/dock_state.h|public|void Post(std::function<void()> command)
+src/ui/taskbar/dock/dock_state.h|top|class DockAnimator;
+src/ui/taskbar/dock/dock_state.h|top|class DockCommandQueue
+src/ui/taskbar/dock/dock_state.h|top|class DockDropController;
+src/ui/taskbar/dock/dock_state.h|top|class DockDropTarget;
+src/ui/taskbar/dock/dock_state.h|top|class DockHost;
+src/ui/taskbar/dock/dock_state.h|top|class DockInputController;
+src/ui/taskbar/dock/dock_state.h|top|class DockMenuController;
+src/ui/taskbar/dock/dock_state.h|top|class DockPreview;
+src/ui/taskbar/dock/dock_state.h|top|class DockPreviewCoordinator;
+src/ui/taskbar/dock/dock_state.h|top|class DockRenderer;
+src/ui/taskbar/dock/dock_state.h|top|class DockTooltipController;
+src/ui/taskbar/dock/dock_state.h|top|class MenuWindow;
+src/ui/taskbar/dock/dock_state.h|top|class ShellEnvironmentCache;
+src/ui/taskbar/dock/dock_state.h|top|class TooltipWindow;
+src/ui/taskbar/dock/dock_state.h|top|constexpr bool DockOverlayAllows(DockOverlay requested, DockOverlay active)
+src/ui/taskbar/dock/dock_state.h|top|constexpr DockOverlay ResolveDockOverlay(bool menu_open, bool preview_occupying, bool tooltip_presented)
+src/ui/taskbar/dock/dock_state.h|top|DockModelChange ClassifyDockModelChange(const DockModel& previous, const DockModel& next);
+src/ui/taskbar/dock/dock_state.h|top|EntranceSpec DockEntranceSpec();
+src/ui/taskbar/dock/dock_state.h|top|enum class DockModelChange
+src/ui/taskbar/dock/dock_state.h|top|enum class DockModelChange { None, ContentOnly, Structural };
+src/ui/taskbar/dock/dock_state.h|top|enum class DockOverlay
+src/ui/taskbar/dock/dock_state.h|top|enum class DockOverlay { None, Menu, Preview, Tooltip };
+src/ui/taskbar/dock/dock_state.h|top|struct DockAppearanceState
+src/ui/taskbar/dock/dock_state.h|top|struct DockDomains
+src/ui/taskbar/dock/dock_state.h|top|struct DockInteractionState
+src/ui/taskbar/dock/dock_state.h|top|struct DockLayoutState
+src/ui/taskbar/dock/dock_state.h|top|struct DockModelState
+src/ui/taskbar/dock/dock_state.h|top|struct DockPeers
+src/ui/taskbar/dock/dock_state.h|top|struct DockServices
+src/ui/taskbar/dock/dock_state.h|top|struct DockSessionState
+src/ui/taskbar/dock/dock_timers.h|top|inline constexpr float kEnterShellSeconds = 0.40f;
+src/ui/taskbar/dock/dock_timers.h|top|inline constexpr float kExitShellSeconds = 0.28f;
+src/ui/taskbar/dock/dock_timers.h|top|inline constexpr float kGrowSeconds = 0.18f;
+src/ui/taskbar/dock/dock_timers.h|top|inline constexpr UINT kHover = 0x4451;
+src/ui/taskbar/dock/dock_timers.h|top|inline constexpr UINT kPreviewWatch = 0x4452;
+src/ui/taskbar/dock/dock_timers.h|top|inline constexpr unsigned kPreviewWatchIntervalMs = 80;
+src/ui/taskbar/dock/dock_tooltip_controller.h|public|DockTooltipController(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers) : DockCollaborator(domains, view, services, peers)
 src/ui/taskbar/dock/dock_tooltip_controller.h|public|void ArmTooltipTimer();
 src/ui/taskbar/dock/dock_tooltip_controller.h|public|void Attach(TooltipWindow* tooltip);
 src/ui/taskbar/dock/dock_tooltip_controller.h|public|void DisarmTooltipTimer();
@@ -1998,12 +2828,42 @@ src/ui/taskbar/dock/dock_tooltip_controller.h|public|void HideTooltip();
 src/ui/taskbar/dock/dock_tooltip_controller.h|public|void OnHoverTimer();
 src/ui/taskbar/dock/dock_tooltip_controller.h|public|void ShowTooltipForHover();
 src/ui/taskbar/dock/dock_tooltip_controller.h|top|class DockTooltipController
-src/ui/taskbar/dock/dock_tooltip_controller.h|top|class DockWindow;
 src/ui/taskbar/dock/dock_tooltip_controller.h|top|class TooltipWindow;
+src/ui/taskbar/dock/dock_view_port.h|public|bool inside{false};
+src/ui/taskbar/dock/dock_view_port.h|public|float x{0.0f};
+src/ui/taskbar/dock/dock_view_port.h|public|float y{0.0f};
+src/ui/taskbar/dock/dock_view_port.h|public|virtual ~DockViewPort() = default;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual bool dragging() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual bool hovered_brand() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual const DockApp* app_at(int model_index) const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual const std::wstring& drag_key() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual const std::wstring& pressed_key() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual DockPointerState pointer_state() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual float dpi_scale() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual float effective_dpi() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual float max_width_dip() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual HWND window_handle() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual int find_model_index_by_key(const std::wstring& key) const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual int pinned_index_of(int model_index) const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual RECT icon_screen_rect(const DockCell& cell) const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual RECT window_rect() const = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void apply_foreground_active() = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void ApplyGeometry() = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void HideFromHost(const ExitSpec& exit) = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void Invalidate() = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void OpenPathAsync(const std::wstring& path) = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void refresh_hover_from_cursor() = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void RequestFrames() = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void send_to_desktop_layer() = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void ShowFromHost(const ShowRequest& request) = 0;
+src/ui/taskbar/dock/dock_view_port.h|public|virtual void StopFrames() = 0;
+src/ui/taskbar/dock/dock_view_port.h|top|class DockViewPort
+src/ui/taskbar/dock/dock_view_port.h|top|struct DockPointerState
 src/ui/taskbar/dock/dock_window.h|protected|bool HitTest(POINT client) const override;
 src/ui/taskbar/dock/dock_window.h|protected|bool IsInteractive(POINT client) const override;
 src/ui/taskbar/dock/dock_window.h|protected|bool OnFrame(float delta_seconds) override;
 src/ui/taskbar/dock/dock_window.h|protected|bool OnLeftButtonUp(POINT point) override;
+src/ui/taskbar/dock/dock_window.h|protected|FrameSceneKind frame_scene_kind() const override
 src/ui/taskbar/dock/dock_window.h|protected|void DesiredSurfaceCapacity(int required_width, int required_height, int* capacity_width, int* capacity_height) const override;
 src/ui/taskbar/dock/dock_window.h|protected|void Draw(Painter& painter, float width_dip, float height_dip) override;
 src/ui/taskbar/dock/dock_window.h|protected|void OnCaptureChanged() override;
@@ -2098,6 +2958,7 @@ src/ui/taskbar/preview/preview_layout.h|top|struct PreviewLayout
 src/ui/taskbar/preview/preview_layout.h|top|struct PreviewWindowEntry
 src/ui/taskbar/preview/preview_layout.h|top|void ReconcilePreviewWindows(std::vector<PreviewWindowEntry>& order, const std::vector<PreviewWindowEntry>& incoming);
 src/ui/taskbar/preview/preview_thumbnail_layer.h|public|~PreviewThumbnailLayer();
+src/ui/taskbar/preview/preview_thumbnail_layer.h|public|bool KnownSize(HWND source, SIZE* out) const;
 src/ui/taskbar/preview/preview_thumbnail_layer.h|public|bool Probe();
 src/ui/taskbar/preview/preview_thumbnail_layer.h|public|int ActiveCount() const;
 src/ui/taskbar/preview/preview_thumbnail_layer.h|public|PreviewThumbnailLayer();
@@ -2116,6 +2977,7 @@ src/ui/taskbar/preview/preview_window.h|protected|bool IsBlocked(POINT client) c
 src/ui/taskbar/preview/preview_window.h|protected|bool IsInteractive(POINT client) const override;
 src/ui/taskbar/preview/preview_window.h|protected|bool OnFrame(float delta_seconds) override;
 src/ui/taskbar/preview/preview_window.h|protected|bool OnLeftButtonUp(POINT point) override;
+src/ui/taskbar/preview/preview_window.h|protected|FrameSceneKind frame_scene_kind() const override
 src/ui/taskbar/preview/preview_window.h|protected|void Draw(Painter& painter, float width_dip, float height_dip) override;
 src/ui/taskbar/preview/preview_window.h|protected|void OnLeftButtonDown(POINT point) override;
 src/ui/taskbar/preview/preview_window.h|protected|void OnMiddleClick(POINT point) override;

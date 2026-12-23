@@ -17,6 +17,7 @@
 #include <winrt/Windows.Graphics.Effects.h>
 #include <winrt/Windows.Graphics.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <string>
@@ -245,6 +246,7 @@ struct CompositorStrip::Impl {
     float applied_radius{-1.0f};
     float applied_mask_width{-1.0f};
     float applied_fade{-1.0f};
+    float applied_opacity{-1.0f};
 };
 
 CompositorStrip::CompositorStrip() = default;
@@ -518,6 +520,11 @@ CompositorStrip::ApplyResult CompositorStrip::Apply(const Frame& frame) {
             impl_->mask.EndPoint({frame.viewport_width, 0.0f});
             impl_->applied_mask_width = frame.viewport_width;
             impl_->applied_fade = frame.fade_dip;
+        }
+        const float opacity = std::clamp(frame.opacity, 0.0f, 1.0f);
+        if (impl_->applied_opacity != opacity) {
+            impl_->viewport.Opacity(opacity);
+            impl_->applied_opacity = opacity;
         }
         const bool restart = !impl_->visible || !impl_->animated ||
                              frame.restart_animation ||
