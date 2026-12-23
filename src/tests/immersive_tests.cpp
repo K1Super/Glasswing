@@ -1,5 +1,5 @@
 #include "platform/immersive/immersive_classifier.h"
-#include "ui/core/entrance_timeline.h"
+#include "ui/core/motion/entrance_timeline.h"
 #include "ui/island/island_presentation.h"
 
 #include <cmath>

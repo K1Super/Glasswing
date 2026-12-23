@@ -2,7 +2,7 @@
 
 // 复制与截图紧凑提示的纯逻辑：文案、时间线采样、手势节拍与到达裁决。
 // 头文件内联实现，不依赖窗口、定时器或平台句柄，便于直接单测。
-#include "platform/capture_notice.h"
+#include "platform/capture/capture_notice.h"
 #include "ui/island/island_layout.h"
 
 #include <algorithm>

@@ -377,7 +377,18 @@ float PeekTitleFadeDip(float title_span) {
     return std::min(kFadeMax, title_span * kFadeRatio);
 }
 
-bool MarqueeScrollAllowed(double elapsed_seconds, float cycle_dip, int budget_cycles) {
+bool MarqueeScrollAllowed(bool overflow,
+                          bool media_playing,
+                          double elapsed_seconds,
+                          float cycle_dip,
+                          int budget_cycles) {
+    if (!overflow) {
+        return false;
+    }
+    // 播放期：常驻滚动是产品要求，不设循环预算
+    if (media_playing) {
+        return true;
+    }
     if (!(cycle_dip > 0.0f) || budget_cycles <= 0) {
         return false;
     }
@@ -385,6 +396,13 @@ bool MarqueeScrollAllowed(double elapsed_seconds, float cycle_dip, int budget_cy
                                   static_cast<double>(budget_cycles) /
                                   static_cast<double>(island_timing::kMarqueeSpeedDipPerSecond);
     return elapsed_seconds < budget_seconds;
+}
+
+bool MarqueeStripOwnsTitle(bool overflow,
+                           bool animations_enabled,
+                           bool stable_presentation,
+                           bool strip_ready) {
+    return overflow && animations_enabled && stable_presentation && strip_ready;
 }
 
 IdleHideDecision EvaluateIdleHide(bool media_playing,

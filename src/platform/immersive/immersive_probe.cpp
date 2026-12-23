@@ -1,8 +1,8 @@
 #include "platform/immersive/immersive_probe.h"
 
 #include "platform/immersive/immersive_classifier.h"
-#include "platform/log.h"
-#include "platform/screenshot_index.h"
+#include "base/log.h"
+#include "platform/capture/screenshot_index.h"
 
 #include <dwmapi.h>
 #include <objbase.h>

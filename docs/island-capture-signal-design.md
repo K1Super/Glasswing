@@ -55,17 +55,17 @@
 | `src/ui/island/island_window_data.cpp:92-115` | `OnClipboardChanged` 只做列表收敛与重绘 | 系统复制无联动 |
 | `src/ui/island/island_window_data.cpp:117-153` | `OnScreenshotsChanged` 只在复制回写失败时 `ShowToast` | 新截图入库无联动 |
 | `src/ui/island/island_window.cpp:552-565`、`island_window_draw.cpp:485-500` | `ShowToast` 只在 `DrawHeader`（Expanded）绘制 | 无法承载非展开提示 |
-| `src/platform/clipboard_history.cpp:520-541` | `Capture` 同步识别；`HasOwnCopyMarker`、`CanIncludeContent` 命中即返回；`CaptureFiles() || CaptureText() || CaptureImage()` 存在队列满回落 | 具备隐私 / 自身闸门；需单点槽位防一次更新双通知 |
-| `src/platform/clipboard_history.cpp:699-702,779-784,1123-1128` | 图片保存 / 解码失败分支直接 return 不通知；`Clear()` 空表早退不递增代际 | 无消息驱动会让回退通知滞留；清空后幽灵通知风险 |
-| `src/platform/screenshot_store.cpp:242-331` | 启动补扫与目录监听共用 `AdoptFolderScreenshot`，无来源区分 | 历史截图会被误报 |
-| `src/platform/screenshot_store.cpp:487-580` | 固定失败直接返回；文件夹尺寸失败回退缩略图尺寸 | 双通道重复 / 静默漏报 / 虚假分辨率 |
-| `src/platform/screenshot_store.cpp:119-132`、`screenshot_index.cpp:161-183` | 判定分散，`MatchesAnyMonitor` 在调用线程枚举显示器 | 无法单源、存在并发枚举 |
-| `src/ui/core/logo_motion.cpp:47-181`、`painter.cpp:46-50,684-708` | 仅 `Pulse` 脉冲；`upper_spread = 0.81·E`，`< 0.3dip` 不展翅 → 需 E > 0.37；二拍速度叠加在 0.12s 间隔下退化 | 缺绝对能量包络与相位绑定 |
+| `src/platform/clipboard/clipboard_history.cpp:520-541` | `Capture` 同步识别；`HasOwnCopyMarker`、`CanIncludeContent` 命中即返回；`CaptureFiles() || CaptureText() || CaptureImage()` 存在队列满回落 | 具备隐私 / 自身闸门；需单点槽位防一次更新双通知 |
+| `src/platform/clipboard/clipboard_history.cpp:699-702,779-784,1123-1128` | 图片保存 / 解码失败分支直接 return 不通知；`Clear()` 空表早退不递增代际 | 无消息驱动会让回退通知滞留；清空后幽灵通知风险 |
+| `src/platform/capture/screenshot_store.cpp:242-331` | 启动补扫与目录监听共用 `AdoptFolderScreenshot`，无来源区分 | 历史截图会被误报 |
+| `src/platform/capture/screenshot_store.cpp:487-580` | 固定失败直接返回；文件夹尺寸失败回退缩略图尺寸 | 双通道重复 / 静默漏报 / 虚假分辨率 |
+| `src/platform/capture/screenshot_store.cpp:119-132`、`screenshot_index.cpp:161-183` | 判定分散，`MatchesAnyMonitor` 在调用线程枚举显示器 | 无法单源、存在并发枚举 |
+| `src/ui/core/motion/logo_motion.cpp:47-181`、`painter.cpp:46-50,684-708` | 仅 `Pulse` 脉冲；`upper_spread = 0.81·E`，`< 0.3dip` 不展翅 → 需 E > 0.37；二拍速度叠加在 0.12s 间隔下退化 | 缺绝对能量包络与相位绑定 |
 | `src/ui/island/island_window.cpp:387-436`、`island_window_input.cpp:459-662,735-827` | 隐藏纯时间驱动；悬停巡检 / 意图计时布防后会自动进 Peek；`SetDockHidden` 目标相同即早退（`:415-417`） | 需独立唤醒通道并隔离悬停触发，且强制重启时长 |
 | `src/ui/island/island_layout.cpp:335-352` | Compact 命中按 156dip 判定 | 176dip 两侧 10dip 死区 |
 | `src/ui/island/island_window_drag_out.cpp:58-94` | 拖出期间停帧禁重入，收尾恢复 | 新提示须遵守同一纪律 |
-| `src/ui/core/composited_window_animation.cpp:192-201` | `OnFrame` 返回 false 即 `StopFrames()` | 停留停帧后必须由定时器正确切入退场并重启帧循环 |
-| `src/ui/core/painter.cpp:844-867` | `PushOpacity` 不可嵌套且失败静默 | 交叉淡化不得依赖嵌套不透明度层 |
+| `src/ui/core/window/composited_window_animation.cpp:192-201` | `OnFrame` 返回 false 即 `StopFrames()` | 停留停帧后必须由定时器正确切入退场并重启帧循环 |
+| `src/ui/core/render/painter.cpp:844-867` | `PushOpacity` 不可嵌套且失败静默 | 交叉淡化不得依赖嵌套不透明度层 |
 | `src/ui/island/island_window.cpp:239-268` | `SetState` 立即把 `state_` 置为 next | 接管快照分派不能以 `state_ == Compact` 为前提 |
 | `src/ui/island/island_window_draw.cpp:180-212` | `DrawPeekMorph` 硬编码 `compact.width=156` 计算 `x_offset` 与品牌锚点 | 从 176 宽接管时无媒体锚点会漂移 10dip |
 | `src/app/app.cpp:896-913,1025-1038` | 变更先 `ApplyPendingResults` 再通知；退出错峰 60ms 内窗口仍 `Shown` | 可零新增消息号复用；退出需显式闸门 |
@@ -88,7 +88,7 @@
 
 ## 4. 事件模型与事实源
 
-### 4.1 纯数据契约（`src/platform/capture_notice.h`，新增，头文件即契约）
+### 4.1 纯数据契约（`src/platform/capture/capture_notice.h`，新增，头文件即契约）
 
 ```cpp
 namespace gw {
@@ -707,12 +707,12 @@ inline bool ShouldQuickRetract(bool woke_for_signal, bool interacted, bool curso
 | `src/ui/island/island_window_actions.cpp` | 205 | 动作语义 | 成功复制分支手势约 +4 行 | 正常 |
 | `src/ui/island/island_window_drag_out.cpp` | 131 | 拖出会话 | 收尾 `PumpSignal` 约 +1 行 | 正常 |
 | `src/ui/island/island_layout.h/.cpp` | 208 / 495 | 布局命中 | `IslandHitInput` 覆盖字段与逐字段回退约 +14 行 | 正常；既有命中测试零改动 |
-| `src/ui/core/logo_motion.h/.cpp` | 47 / 183 | 徽记动效 | 包络 bell 槽与手势扩展约 +80 行 | 同一职责；`Pulse` / Dock 零改动 |
-| `src/ui/core/theme.h` | 208 | 令牌 | `kIslandSignalW` 约 +2 行 | 正常 |
-| `src/platform/capture_notice.h`（新增） | 0 | 纯数据与纯格式选择 | 约 60 行（显式 `inline`） | 声明头，无状态 |
-| `src/platform/screenshot_index.h/.cpp` | 48 / 195 | 截图纯规则 | 显示器快照比对、去重历史、新鲜度、未来写入规则约 +100 行 | 已同时编入主程序与测试目标 |
-| `src/platform/clipboard_history.h/.cpp` | 122 / 1144 | 剪贴板捕获 | 通知队列、fallback（失败必 Post）、候选透传、`Start` 初始化显示器快照、`Clear` 无条件代际、PNG 解析调用；实施时因增量将超 1200，按结构预算拆出图片捕获与共享工具至 `clipboard_image.cpp` / `clipboard_internal.h`，`clipboard_history.cpp` 收敛至约 899 行 | 达标：主文件 <1200，图片捕获与通知单元独立成文件 |
-| `src/platform/screenshot_store.h/.cpp` | 115 / 881 | 截图入库 | `PendingSignal`、观察者 bool 与先登记通知、`live/event_ms` 新鲜度、`Clear` 无条件代际、去重排水；迁出 `MatchesAnyMonitor`；净增约 +70 行 → 约 951 | 预警区（<1200）：同一职责（入库即通知）增量 |
+| `src/ui/core/motion/logo_motion.h/.cpp` | 47 / 183 | 徽记动效 | 包络 bell 槽与手势扩展约 +80 行 | 同一职责；`Pulse` / Dock 零改动 |
+| `src/ui/core/theme/theme.h` | 208 | 令牌 | `kIslandSignalW` 约 +2 行 | 正常 |
+| `src/platform/capture/capture_notice.h`（新增） | 0 | 纯数据与纯格式选择 | 约 60 行（显式 `inline`） | 声明头，无状态 |
+| `src/platform/capture/screenshot_index.h/.cpp` | 48 / 195 | 截图纯规则 | 显示器快照比对、去重历史、新鲜度、未来写入规则约 +100 行 | 已同时编入主程序与测试目标 |
+| `src/platform/clipboard/clipboard_history.h/.cpp` | 122 / 1144 | 剪贴板捕获 | 通知队列、fallback（失败必 Post）、候选透传、`Start` 初始化显示器快照、`Clear` 无条件代际、PNG 解析调用；实施时因增量将超 1200，按结构预算拆出图片捕获与共享工具至 `clipboard_image.cpp` / `clipboard_internal.h`，`clipboard_history.cpp` 收敛至约 899 行 | 达标：主文件 <1200，图片捕获与通知单元独立成文件 |
+| `src/platform/capture/screenshot_store.h/.cpp` | 115 / 881 | 截图入库 | `PendingSignal`、观察者 bool 与先登记通知、`live/event_ms` 新鲜度、`Clear` 无条件代际、去重排水；迁出 `MatchesAnyMonitor`；净增约 +70 行 → 约 951 | 预警区（<1200）：同一职责（入库即通知）增量 |
 | `src/app/app.cpp` | 1715 | 宿主编排 | `SetQuitting`、`RefreshMonitorSizes`、观察者返回 bool，约 +6 行 | 单点接线 |
 | `src/tests/tests.cpp` | 1970 | 单测入口 | 声明并调用 `RunSignalTests() {checks, failures}` 并合并总数，约 +6 行 | 新用例另起文件防膨胀 |
 | `src/tests/signal_tests.cpp`（新增） | 0 | 信号纯逻辑单测 | 约 400 行，自含断言与计数 | 独立测试文件 |

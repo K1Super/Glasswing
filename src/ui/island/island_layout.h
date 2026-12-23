@@ -2,8 +2,8 @@
 
 // 灵动岛布局与命中职责：三态尺寸、页内几何、滚动边界与统一命中模型。
 // 该层为纯函数，不持有窗口状态，供绘制与输入共同使用。
-#include "ui/core/geometry.h"
-#include "ui/core/theme.h"
+#include "ui/core/geometry/geometry.h"
+#include "ui/core/theme/theme.h"
 
 #include <cstdint>
 #include <string>
@@ -86,9 +86,19 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
                                        float artwork_span);
 // 滚动字幕两端的淡出长度：不超过带宽的固定比例，保证任意带宽都有实心可读区
 float PeekTitleFadeDip(float title_span);
-// 轮播预算：同一标题连续滚动到上限后停止，改用静态省略号。
-// 预算按整循环计，收尾相位正好落在文字回到起点的位置，停轮不产生跳字。
-bool MarqueeScrollAllowed(double elapsed_seconds, float cycle_dip, int budget_cycles);
+// 轮播裁决：播放期常驻滚动不设预算；非播放态按整循环预算收敛，
+// 避免暂停后指针停留等场景长期逐帧重绘。预算收尾落在文字回到起点，停轮不跳字。
+bool MarqueeScrollAllowed(bool overflow,
+                          bool media_playing,
+                          double elapsed_seconds,
+                          float cycle_dip,
+                          int budget_cycles);
+// 合成器条带是否接管标题：仅在标题溢出、动效开启、形态稳定且条带就绪时
+// 由条带视觉滚动；其余时刻由整片绘制路径呈现静态省略号。
+bool MarqueeStripOwnsTitle(bool overflow,
+                           bool animations_enabled,
+                           bool stable_presentation,
+                           bool strip_ready);
 
 // 暂存网格：行的数量、格子几何与坐标反查。
 // 索引约定为行主序（index = 行 × 列数 + 列），绘制、命中与拖出快照共用。
@@ -233,9 +243,13 @@ constexpr float kCopiedFeedbackSeconds = 1.2f;
 // 封面槽出现或消失的过渡时长：标题让位/回收必须连续，不能跳字
 constexpr float kArtworkSpanSeconds = 0.18f;
 
-// 长标题轮播：横向速度与循环预算。预算按整循环计，
-// 播放期常驻时不会因为没有收起而在整个播放时长里维持逐帧重绘。
+// 长标题轮播：横向速度、两份内容间隔与整窗回退路径的循环预算。
+// 播放期常驻滚动不设预算（产品要求）；暂停等非播放态仍按预算收敛。
 constexpr float kMarqueeSpeedDipPerSecond = 26.0f;
+// 单份文字与下一份之间的间隔：周期 = 实测文字宽 + 间隔
+constexpr float kMarqueeGapDip = 28.0f;
+// 重绘节拍锁 60fps：26dip/s 下每帧 0.43dip，肉眼仍连续，同时避开 90 帧的额外唤醒
+constexpr double kMarqueeFrameSeconds = 1.0 / 60.0;
 constexpr int kMarqueeCycleBudget = 3;
 
 }  // namespace island_timing

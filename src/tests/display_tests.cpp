@@ -1,6 +1,6 @@
-#include "ui/core/painter_cache_policy.h"
-#include "ui/core/surface_policy.h"
-#include "ui/core/theme.h"
+#include "ui/core/render/painter_cache_policy.h"
+#include "ui/core/composition/surface_policy.h"
+#include "ui/core/theme/theme.h"
 #include "ui/island/island_layout.h"
 
 #include <algorithm>

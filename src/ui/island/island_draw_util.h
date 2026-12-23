@@ -1,7 +1,7 @@
 #pragma once
 
 // 灵动岛绘制工具：颜色合成与矩形内缩，全部为无状态内联函数。
-#include "ui/core/geometry.h"
+#include "ui/core/geometry/geometry.h"
 
 #include <d2d1helper.h>
 

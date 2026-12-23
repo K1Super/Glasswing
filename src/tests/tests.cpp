@@ -1,35 +1,36 @@
-#include "platform/icon_cache.h"
-#include "platform/app_identity.h"
-#include "platform/backdrop_stats.h"
-#include "platform/catalog_events.h"
-#include "platform/clipboard_index.h"
-#include "platform/drag_source.h"
-#include "platform/drop_files.h"
-#include "platform/drop_paths.h"
-#include "platform/media_source.h"
-#include "platform/media_timeline.h"
-#include "platform/persistence.h"
-#include "platform/pinned_store.h"
-#include "platform/preferences.h"
-#include "platform/screenshot_index.h"
-#include "platform/staging_store.h"
-#include "platform/store_format.h"
-#include "platform/window_catalog.h"
-#include "ui/core/geometry.h"
-#include "ui/core/contrast.h"
-#include "ui/core/drag_image.h"
-#include "ui/core/entrance_timeline.h"
-#include "ui/core/logo_motion.h"
-#include "ui/core/motion.h"
-#include "ui/core/theme.h"
-#include "ui/core/theme_transition.h"
+#include "platform/shell/icon_cache.h"
+#include "platform/shell/app_identity.h"
+#include "platform/backdrop/backdrop_stats.h"
+#include "platform/desktop/catalog_events.h"
+#include "platform/clipboard/clipboard_index.h"
+#include "platform/dragdrop/drag_source.h"
+#include "platform/dragdrop/drop_files.h"
+#include "platform/dragdrop/drop_paths.h"
+#include "platform/media/media_source.h"
+#include "platform/media/media_timeline.h"
+#include "platform/storage/persistence.h"
+#include "platform/storage/pinned_store.h"
+#include "platform/storage/preferences.h"
+#include "platform/capture/screenshot_index.h"
+#include "platform/storage/staging_store.h"
+#include "platform/storage/store_format.h"
+#include "platform/desktop/window_catalog.h"
+#include "ui/core/geometry/geometry.h"
+#include "ui/core/composition/composition_strip_math.h"
+#include "ui/core/theme/contrast.h"
+#include "ui/core/render/drag_image.h"
+#include "ui/core/motion/entrance_timeline.h"
+#include "ui/core/motion/logo_motion.h"
+#include "ui/core/motion/motion.h"
+#include "ui/core/theme/theme.h"
+#include "ui/core/theme/theme_transition.h"
 #include "ui/island/island_click_away.h"
 #include "ui/island/island_draw_util.h"
 #include "ui/island/island_layout.h"
-#include "ui/taskbar/dock_indicator.h"
-#include "ui/taskbar/dock_layout.h"
-#include "ui/taskbar/dock_model.h"
-#include "ui/taskbar/preview_layout.h"
+#include "ui/taskbar/dock/dock_indicator.h"
+#include "ui/taskbar/dock/dock_layout.h"
+#include "ui/taskbar/model/dock_model.h"
+#include "ui/taskbar/preview/preview_layout.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -66,6 +67,12 @@ struct SceneTestSummary {
     int failures{0};
 };
 SceneTestSummary RunSceneTests();
+
+struct GovernanceTestSummary {
+    int checks{0};
+    int failures{0};
+};
+GovernanceTestSummary RunGovernanceTests();
 
 namespace {
 
@@ -549,16 +556,69 @@ void TestIdleHideDecision() {
 }
 
 void TestMarqueeBudget() {
-    // 循环 208dip、26dip/s、3 个循环 → 24s 预算
-    Check(gw::MarqueeScrollAllowed(0.0, 208.0f, 3), "起点允许滚动");
-    Check(gw::MarqueeScrollAllowed(23.9, 208.0f, 3), "预算内允许滚动");
-    Check(!gw::MarqueeScrollAllowed(24.0, 208.0f, 3), "预算耗尽停止滚动");
-    Check(!gw::MarqueeScrollAllowed(3600.0, 208.0f, 3), "长时间常驻不再滚动");
+    // 播放期：只要标题溢出就常驻滚动，与预算无关
+    Check(gw::MarqueeScrollAllowed(true, true, 0.0, 208.0f, 3), "播放期从起点开始滚动");
+    Check(gw::MarqueeScrollAllowed(true, true, 3600.0, 208.0f, 3), "播放期长时间仍持续滚动");
+    Check(gw::MarqueeScrollAllowed(true, true, 3600.0, 52.0f, 0), "播放期不受预算与循环长度限制");
+    // 未溢出：任何状态都不滚动，改用静态省略号
+    Check(!gw::MarqueeScrollAllowed(false, true, 0.0, 208.0f, 3), "未溢出时不滚动");
+    Check(!gw::MarqueeScrollAllowed(false, false, 0.0, 208.0f, 3), "未溢出且非播放同样不滚动");
+    // 非播放态：按整循环预算收敛（208dip、26dip/s、3 个循环 → 24s）
+    Check(gw::MarqueeScrollAllowed(true, false, 23.9, 208.0f, 3), "非播放态预算内允许滚动");
+    Check(!gw::MarqueeScrollAllowed(true, false, 24.0, 208.0f, 3), "非播放态预算耗尽停止滚动");
     // 短循环按整循环折算预算
-    Check(gw::MarqueeScrollAllowed(5.9, 52.0f, 3), "短循环预算内允许滚动");
-    Check(!gw::MarqueeScrollAllowed(6.0, 52.0f, 3), "短循环预算耗尽停止滚动");
-    Check(!gw::MarqueeScrollAllowed(1.0, 0.0f, 3), "零循环长度不允许滚动");
-    Check(!gw::MarqueeScrollAllowed(1.0, 208.0f, 0), "零预算不允许滚动");
+    Check(gw::MarqueeScrollAllowed(true, false, 5.9, 52.0f, 3), "短循环预算内允许滚动");
+    Check(!gw::MarqueeScrollAllowed(true, false, 6.0, 52.0f, 3), "短循环预算耗尽停止滚动");
+    Check(!gw::MarqueeScrollAllowed(true, false, 1.0, 0.0f, 3), "零循环长度不允许滚动");
+    Check(!gw::MarqueeScrollAllowed(true, false, 1.0, 208.0f, 0), "零预算不允许滚动");
+}
+
+void TestMarqueeStrip() {
+    // 周期推导：周期 = 实测文字宽 + 间隔，条带容纳两份周期，时长由速度推导
+    const gw::MarqueeStripGeometry geometry =
+        gw::ComputeMarqueeStripGeometry(200.0f, 26.0f, 28.0f);
+    CheckNear(geometry.cycle_dip, 228.0f, 0.001f, "轮播周期等于文字宽加间隔");
+    CheckNear(geometry.strip_width_dip, 456.0f, 0.001f, "条带表面宽度为两份周期");
+    CheckNear(geometry.duration_seconds, 228.0f / 26.0f, 0.001f, "周期时长由速度推导");
+    const gw::MarqueeStripGeometry slower =
+        gw::ComputeMarqueeStripGeometry(200.0f, 13.0f, 28.0f);
+    CheckNear(slower.duration_seconds, geometry.duration_seconds * 2.0f, 0.001f,
+              "时长与速度成反比");
+    Check(gw::ComputeMarqueeStripGeometry(200.0f, 0.0f, 28.0f).duration_seconds == 0.0f,
+          "零速度不产生时长");
+    CheckNear(gw::ComputeMarqueeStripGeometry(-5.0f, 26.0f, 28.0f).cycle_dip, 28.0f, 0.001f,
+              "负文字宽按零处理");
+    CheckNear(gw::ComputeMarqueeStripGeometry(200.0f, 26.0f, -3.0f).cycle_dip, 200.0f, 0.001f,
+              "负间隔按零处理");
+
+    // 遮罩停靠点：两端固定 0 → 1 → 1 → 0，淡出宽度按视口宽折算
+    const gw::MarqueeFadeStops stops = gw::ComputeMarqueeFadeStops(100.0f, 10.0f);
+    CheckNear(stops.offset[0], 0.0f, 0.0001f, "遮罩起点停靠 0");
+    CheckNear(stops.offset[1], 0.1f, 0.0001f, "左淡出结束停靠 fade/width");
+    CheckNear(stops.offset[2], 0.9f, 0.0001f, "右淡出开始停靠 1-fade/width");
+    CheckNear(stops.offset[3], 1.0f, 0.0001f, "遮罩终点停靠 1");
+    Check(stops.alpha[0] == 0.0f && stops.alpha[1] == 1.0f && stops.alpha[2] == 1.0f &&
+              stops.alpha[3] == 0.0f,
+          "遮罩透明度两端为 0、中段为 1");
+    const gw::MarqueeFadeStops narrow = gw::ComputeMarqueeFadeStops(20.0f, 30.0f);
+    Check(narrow.offset[1] <= 0.5f + 0.0001f && narrow.offset[2] >= 0.5f - 0.0001f,
+          "窄视口淡出封顶在一半宽度");
+    const gw::MarqueeFadeStops no_fade = gw::ComputeMarqueeFadeStops(100.0f, 0.0f);
+    Check(no_fade.alpha[0] == 1.0f && no_fade.alpha[3] == 1.0f, "零淡出保持完全不透明");
+    const gw::MarqueeFadeStops zero_width = gw::ComputeMarqueeFadeStops(0.0f, 10.0f);
+    Check(zero_width.offset[3] >= zero_width.offset[0], "零宽视口停靠点保持单调");
+
+    // 条带接管裁决：仅标题溢出、动效开启、形态稳定且条带就绪四项全满足才接管
+    Check(gw::MarqueeStripOwnsTitle(true, true, true, true), "条件齐备时条带接管标题");
+    Check(!gw::MarqueeStripOwnsTitle(false, true, true, true), "未溢出不接管");
+    Check(!gw::MarqueeStripOwnsTitle(true, false, true, true), "减少动效不接管");
+    Check(!gw::MarqueeStripOwnsTitle(true, true, false, true), "过渡期不稳定态不接管");
+    Check(!gw::MarqueeStripOwnsTitle(true, true, true, false), "条带未就绪不接管");
+    for (int mask = 0; mask < 16; ++mask) {
+        const bool owns = gw::MarqueeStripOwnsTitle((mask & 1) != 0, (mask & 2) != 0,
+                                                    (mask & 4) != 0, (mask & 8) != 0);
+        Check(owns == (mask == 15), "任意条件缺失都不得由条带接管标题");
+    }
 }
 
 void TestIslandInteractions() {
@@ -2106,6 +2166,7 @@ int main() {
     TestMediaSource();
     TestIdleHideDecision();
     TestMarqueeBudget();
+    TestMarqueeStrip();
     TestPersistence(root);
     TestIslandLayout();
     TestIslandInteractions();
@@ -2146,6 +2207,9 @@ int main() {
     const SceneTestSummary scene_summary = RunSceneTests();
     g_checks += scene_summary.checks;
     g_failures += scene_summary.failures;
+    const GovernanceTestSummary governance_summary = RunGovernanceTests();
+    g_checks += governance_summary.checks;
+    g_failures += governance_summary.failures;
     std::error_code error;
     std::filesystem::remove_all(root, error);
     if (SUCCEEDED(ole)) {

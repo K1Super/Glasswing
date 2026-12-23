@@ -1,7 +1,7 @@
-#include "platform/capture_notice.h"
-#include "platform/screenshot_index.h"
-#include "ui/core/logo_motion.h"
-#include "ui/core/theme.h"
+#include "platform/capture/capture_notice.h"
+#include "platform/capture/screenshot_index.h"
+#include "ui/core/motion/logo_motion.h"
+#include "ui/core/theme/theme.h"
 #include "ui/island/island_layout.h"
 #include "ui/island/island_signal.h"
 

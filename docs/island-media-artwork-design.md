@@ -68,8 +68,8 @@ sessions=2
 | `src/ui/island/island_window_draw.cpp:352-369` | 滚动字幕用 `PushAxisClip` 硬裁，无边缘淡出 | 任意相位都会把字形切一半，且裁剪边距右侧指示仅 6dip |
 | `src/ui/island/island_window_draw.cpp:377-384` | 副标题回退写死「系统媒体」 | 展开页回退写「未知艺术家」，两处语义不一致且零信息量 |
 | `src/ui/island/island_window_media.cpp:20-27` | 展开页缺封面画 34dip 品牌徽记 | 媒体语义内二次出现品牌资产 |
-| `src/platform/media_session.cpp:222-239` | 封面缓存键为 `title + artist` | 跨会话同名同歌手会沿用上一会话封面；快照未携带来源应用 |
-| `src/ui/core/painter.cpp:507-515` | 仅有轴对齐裁剪 | 缺少渐变不透明度层能力，无法做边缘淡出 |
+| `src/platform/media/media_session.cpp:222-239` | 封面缓存键为 `title + artist` | 跨会话同名同歌手会沿用上一会话封面；快照未携带来源应用 |
+| `src/ui/core/render/painter.cpp:507-515` | 仅有轴对齐裁剪 | 缺少渐变不透明度层能力，无法做边缘淡出 |
 
 ### 2.3 根因分层
 
@@ -136,10 +136,10 @@ sessions=2
 
 | 文件 | 变更 |
 | --- | --- |
-| `src/platform/media_source.h/.cpp`（新增） | `MediaSourceDisplayName(aumid)`、`MediaSecondaryLabel(artist, source_app)` 纯函数 |
-| `src/platform/media_session.h` | `MediaSnapshot` 增加 `source_app`（AUMID 原文） |
-| `src/platform/media_session.cpp` | 快照写入来源应用；封面缓存增加会话身份，跨会话强制重取；`SameContent` 纳入来源比较 |
-| `src/ui/core/painter.h/.cpp` | `PushEdgeFade` / `PopEdgeFade`，图层与停靠点缓存，设备代际重置 |
+| `src/platform/media/media_source.h/.cpp`（新增） | `MediaSourceDisplayName(aumid)`、`MediaSecondaryLabel(artist, source_app)` 纯函数 |
+| `src/platform/media/media_session.h` | `MediaSnapshot` 增加 `source_app`（AUMID 原文） |
+| `src/platform/media/media_session.cpp` | 快照写入来源应用；封面缓存增加会话身份，跨会话强制重取；`SameContent` 纳入来源比较 |
+| `src/ui/core/render/painter.h/.cpp` | `PushEdgeFade` / `PopEdgeFade`，图层与停靠点缓存，设备代际重置 |
 | `src/ui/island/island_layout.h/.cpp` | `PeekMediaLayout` 与 `ComputePeekMediaLayout(t, layout_width, content_height, artwork_span)`，`PeekTitleFadeDip(span)` |
 | `src/ui/island/island_window.h/.cpp` | `artwork_span_` 四元组（当前/目标/起点/起始时刻）、`SyncArtworkSpan`、`OnFrame` 推进 |
 | `src/ui/island/island_window_draw.cpp` | 媒体条改用纯布局函数；缺封面不占位；字幕渐变淡出；副标题走统一回退 |

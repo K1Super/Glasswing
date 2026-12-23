@@ -10,178 +10,167 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 configure_file(resources/glasswing-version.rc.in
     "${CMAKE_CURRENT_BINARY_DIR}/glasswing-version.rc" @ONLY)
 
-# C++/WinRT 头文件随 Windows SDK 安装；从 SDK 根目录解析 cppwinrt 目录。
-set(GW_CPPWINRT_INCLUDE "")
+# C++/WinRT 头文件随 Windows SDK 安装；解析 Include/<version>/cppwinrt 并显式注入包含路径。
+set(GW_KITS_ROOT "")
 execute_process(
     COMMAND reg query "HKLM\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots" /v KitsRoot10
     OUTPUT_VARIABLE GW_KITS_QUERY
     ERROR_QUIET
     OUTPUT_STRIP_TRAILING_WHITESPACE)
 string(REGEX MATCH "KitsRoot10[ \t]+REG_SZ[ \t]+([^\r\n]+)" GW_KITS_MATCH "${GW_KITS_QUERY}")
-if(CMAKE_MATCH_1 AND CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
+if(CMAKE_MATCH_1)
     file(TO_CMAKE_PATH "${CMAKE_MATCH_1}" GW_KITS_ROOT)
-    set(GW_CPPWINRT_INCLUDE
-        "${GW_KITS_ROOT}Include/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/cppwinrt")
-    if(NOT EXISTS "${GW_CPPWINRT_INCLUDE}/winrt/base.h")
-        set(GW_CPPWINRT_INCLUDE "")
-    endif()
 endif()
 
-set(GW_SOURCES
-    src/main.cpp
-    src/app/app.cpp
-    src/app/immersive_guard.cpp
-    src/platform/app_identity.cpp
-    src/platform/async_job.cpp
-    src/platform/autostart.cpp
-    src/platform/backdrop_probe.cpp
-    src/platform/backdrop_stats.cpp
-    src/platform/clipboard_index.cpp
-    src/platform/clipboard_history.cpp
-    src/platform/clipboard_image.cpp
-    src/platform/clipboard_marker.cpp
-    src/platform/drop_files.cpp
-    src/platform/drop_paths.cpp
-    src/platform/drag_source.cpp
-    src/platform/file_status.cpp
-    src/platform/folder_watch.cpp
-    src/platform/icon_cache.cpp
-    src/platform/immersive/immersive_classifier.cpp
-    src/platform/immersive/immersive_probe.cpp
-    src/platform/image_decode.cpp
-    src/platform/log.cpp
-    src/platform/media_session.cpp
-    src/platform/media_source.cpp
-    src/platform/persistence.cpp
-    src/platform/pinned_store.cpp
-    src/platform/pointer_watch.cpp
-    src/platform/preferences.cpp
-    src/platform/screenshot_index.cpp
-    src/platform/screenshot_store.cpp
-    src/platform/shell_environment.cpp
-    src/platform/shell_icon.cpp
-    src/platform/shortcut.cpp
-    src/platform/staging_store.cpp
-    src/platform/store_format.cpp
-    src/platform/win_util.cpp
-    src/platform/window_catalog.cpp
-    src/shell/single_instance.cpp
-    src/ui/core/composited_window.cpp
-    src/ui/core/composited_window_animation.cpp
-    src/ui/core/composited_window_device.cpp
-    src/ui/core/contrast.cpp
-    src/ui/core/drag_image.cpp
-    src/ui/core/entrance_timeline.cpp
-    src/ui/core/frame_clock.cpp
-    src/ui/core/geometry.cpp
-    src/ui/core/graphics.cpp
-    src/ui/core/hover_fade.cpp
-    src/ui/core/image.cpp
-    src/ui/core/logo_motion.cpp
-    src/ui/core/motion.cpp
-    src/ui/core/painter.cpp
-    src/ui/core/scene_governor.cpp
-    src/ui/core/theme.cpp
-    src/ui/core/theme_transition.cpp
-    src/ui/island/island_click_away.cpp
-    src/ui/island/island_layout.cpp
-    src/ui/island/island_window.cpp
-    src/ui/island/island_window_actions.cpp
-    src/ui/island/island_window_click_away.cpp
-    src/ui/island/island_window_data.cpp
-    src/ui/island/island_window_drag_out.cpp
-    src/ui/island/island_window_draw.cpp
-    src/ui/island/island_window_drop.cpp
-    src/ui/island/island_window_immersive.cpp
-    src/ui/island/island_window_input.cpp
-    src/ui/island/island_window_lists.cpp
-    src/ui/island/island_window_media.cpp
-    src/ui/island/island_window_menu.cpp
-    src/ui/island/island_window_signal.cpp
-    src/ui/taskbar/dock_indicator.cpp
-    src/ui/taskbar/dock_layout.cpp
-    src/ui/taskbar/dock_model.cpp
-    src/ui/taskbar/dock_preview.cpp
-    src/ui/taskbar/dock_window.cpp
-    src/ui/taskbar/dock_window_draw.cpp
-    src/ui/taskbar/dock_window_input.cpp
-    src/ui/taskbar/dock_window_preview.cpp
-    src/ui/taskbar/menu_window.cpp
-    src/ui/taskbar/preview_layout.cpp
-    src/ui/taskbar/preview_thumbnail_layer.cpp
-    src/ui/taskbar/preview_window.cpp
-    src/ui/taskbar/preview_window_draw.cpp
-    src/ui/taskbar/tooltip_window.cpp
-)
+set(GW_KITS_CANDIDATES "")
+if(GW_KITS_ROOT)
+    list(APPEND GW_KITS_CANDIDATES "${GW_KITS_ROOT}")
+endif()
+list(APPEND GW_KITS_CANDIDATES
+    "C:/Program Files (x86)/Windows Kits/10"
+    "C:/Program Files/Windows Kits/10")
+
+set(GW_CPPWINRT_CANDIDATES "")
+foreach(_kits IN LISTS GW_KITS_CANDIDATES)
+    if(NOT EXISTS "${_kits}/Include")
+        continue()
+    endif()
+    file(GLOB _cppwinrt_headers "${_kits}/Include/*/cppwinrt/winrt/base.h")
+    foreach(_header IN LISTS _cppwinrt_headers)
+        if(_header MATCHES "Include/([^/]+)/cppwinrt/winrt/base\\.h$")
+            list(APPEND GW_CPPWINRT_CANDIDATES "${CMAKE_MATCH_1}|${_kits}")
+        endif()
+    endforeach()
+endforeach()
+
+set(GW_CPPWINRT_INCLUDE "")
+set(_gw_best_version "")
+set(_gw_best_kits "")
+foreach(_candidate IN LISTS GW_CPPWINRT_CANDIDATES)
+    string(REPLACE "|" ";" _pair "${_candidate}")
+    list(GET _pair 0 _version)
+    list(GET _pair 1 _kits)
+    if(_gw_best_version STREQUAL "" OR _version VERSION_GREATER _gw_best_version)
+        set(_gw_best_version "${_version}")
+        set(_gw_best_kits "${_kits}")
+    endif()
+endforeach()
+if(NOT _gw_best_version STREQUAL "")
+    set(GW_CPPWINRT_INCLUDE "${_gw_best_kits}/Include/${_gw_best_version}/cppwinrt")
+endif()
+if(NOT GW_CPPWINRT_INCLUDE OR NOT EXISTS "${GW_CPPWINRT_INCLUDE}/winrt/base.h")
+    message(FATAL_ERROR
+        "cppwinrt headers (winrt/base.h) not found under Windows Kits Include/*/cppwinrt")
+endif()
+message(STATUS "cppwinrt include: ${GW_CPPWINRT_INCLUDE}")
 
 function(gw_common target)
-    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    if(GW_CPPWINRT_INCLUDE)
-        target_include_directories(${target} PRIVATE "${GW_CPPWINRT_INCLUDE}")
-    endif()
     target_compile_definitions(${target} PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
         WINVER=0x0A00 _WIN32_WINNT=0x0A00)
     target_compile_options(${target} PRIVATE /utf-8 /W4 /permissive- /Zc:__cplusplus)
 endfunction()
 
-add_executable(Glasswing WIN32 ${GW_SOURCES} resources/glasswing.rc)
-set_source_files_properties(resources/glasswing.rc PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing.manifest;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing-logo-64.png;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing-logo-128.png;${CMAKE_CURRENT_BINARY_DIR}/glasswing-version.rc")
-gw_common(Glasswing)
+include(cmake/layer_gate.cmake)
+
+set(SYS_COMMON shell32 ole32 advapi32 user32 gdi32 shlwapi shcore uuid)
+set(SYS_ALL
+    d2d1 d3d11 dxgi dwrite windowscodecs dcomp dwmapi shlwapi shell32 ole32 oleaut32 propsys
+    user32 gdi32 shcore WindowsApp gdiplus version uuid advapi32 wtsapi32 coremessaging)
+
+gw_add_target(gw_base RANK 0 DIR base PUBLIC_SYSTEM_LIBS ${SYS_COMMON})
+target_include_directories(gw_base PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${GW_CPPWINRT_INCLUDE}")
+
+# 平台层：11 个领域目标，按共享契约归属保持单向依赖
+gw_add_target(gw_platform_runtime RANK 1 DIR platform/runtime DEPS gw_base)
+gw_add_target(gw_platform_imaging RANK 1 DIR platform/imaging DEPS gw_base
+    SYSTEM_LIBS windowscodecs)
+gw_add_target(gw_platform_dragdrop RANK 1 DIR platform/dragdrop DEPS gw_base)
+gw_add_target(gw_platform_backdrop RANK 1 DIR platform/backdrop DEPS gw_base
+    SYSTEM_LIBS dxgi d3d11)
+gw_add_target(gw_platform_media RANK 2 DIR platform/media
+    DEPS gw_base gw_platform_runtime gw_platform_imaging
+    SYSTEM_LIBS WindowsApp)
+gw_add_target(gw_platform_shell RANK 2 DIR platform/shell
+    DEPS gw_base gw_platform_imaging
+    SYSTEM_LIBS version)
+gw_add_target(gw_platform_storage RANK 3 DIR platform/storage
+    DEPS gw_base gw_platform_runtime gw_platform_shell)
+gw_add_target(gw_platform_desktop RANK 3 DIR platform/desktop
+    DEPS gw_base gw_platform_runtime gw_platform_shell
+    SYSTEM_LIBS dwmapi propsys)
+gw_add_target(gw_platform_capture RANK 4 DIR platform/capture
+    DEPS gw_base gw_platform_runtime gw_platform_imaging gw_platform_storage)
+gw_add_target(gw_platform_clipboard RANK 5 DIR platform/clipboard
+    DEPS gw_base gw_platform_runtime gw_platform_imaging gw_platform_dragdrop gw_platform_storage gw_platform_capture)
+gw_add_target(gw_platform_immersive RANK 5 DIR platform/immersive
+    DEPS gw_base gw_platform_capture
+    SYSTEM_LIBS dwmapi)
+
+# 界面核心层：6 个领域目标
+gw_add_target(gw_ui_core_geometry RANK 6 DIR ui/core/geometry DEPS gw_base)
+gw_add_target(gw_ui_core_motion RANK 6 DIR ui/core/motion DEPS gw_base
+    SYSTEM_LIBS dwmapi)
+gw_add_target(gw_ui_core_theme RANK 6 DIR ui/core/theme DEPS gw_base)
+gw_add_target(gw_ui_core_render RANK 7 DIR ui/core/render
+    DEPS gw_base gw_ui_core_geometry gw_ui_core_theme
+    SYSTEM_LIBS d2d1 d3d11 dxgi dwrite dcomp windowscodecs)
+gw_add_target(gw_ui_core_composition RANK 8 DIR ui/core/composition
+    DEPS gw_base gw_ui_core_render
+    SYSTEM_LIBS d2d1 dxgi dcomp WindowsApp coremessaging)
+gw_add_target(gw_ui_core_window RANK 9 DIR ui/core/window
+    DEPS gw_base gw_ui_core_geometry gw_ui_core_motion gw_ui_core_theme gw_ui_core_render gw_ui_core_composition
+    SYSTEM_LIBS d2d1 d3d11 dxgi dwrite dcomp dwmapi windowscodecs coremessaging)
+
+# 界面共享浮层与任务栏、灵动岛
+gw_add_target(gw_ui_overlay RANK 10 DIR ui/overlay
+    DEPS gw_base gw_ui_core_window gw_ui_core_render gw_ui_core_theme
+    SYSTEM_LIBS d2d1 dwrite)
+gw_add_target(gw_ui_taskbar_model RANK 11 DIR ui/taskbar/model
+    DEPS gw_base gw_platform_shell gw_platform_storage gw_platform_desktop)
+gw_add_target(gw_ui_taskbar_preview RANK 12 DIR ui/taskbar/preview
+    DEPS gw_base gw_platform_desktop gw_ui_core_geometry gw_ui_core_motion gw_ui_core_theme gw_ui_core_render gw_ui_core_window gw_ui_taskbar_model
+    SYSTEM_LIBS d2d1 dwrite dwmapi)
+gw_add_target(gw_ui_taskbar_dock RANK 13 DIR ui/taskbar/dock
+    DEPS gw_base gw_platform_shell gw_platform_desktop gw_platform_dragdrop gw_ui_core_geometry gw_ui_core_motion gw_ui_core_theme gw_ui_core_render gw_ui_core_window gw_ui_overlay gw_ui_taskbar_model gw_ui_taskbar_preview
+    SYSTEM_LIBS d2d1 dwrite dwmapi)
+gw_add_target(gw_ui_island RANK 13 DIR ui/island
+    DEPS gw_base gw_platform_clipboard gw_platform_capture gw_platform_media gw_platform_desktop gw_platform_shell gw_platform_storage gw_platform_dragdrop gw_ui_core_geometry gw_ui_core_motion gw_ui_core_theme gw_ui_core_render gw_ui_core_composition gw_ui_core_window gw_ui_overlay
+    SYSTEM_LIBS d2d1 dwrite dcomp dwmapi coremessaging)
+
+gw_add_target(gw_shell RANK 14 DIR shell DEPS gw_base)
+
+gw_add_target(gw_app RANK 15 DIR app
+    DEPS gw_base
+         gw_platform_runtime gw_platform_imaging gw_platform_dragdrop gw_platform_backdrop
+         gw_platform_media gw_platform_shell gw_platform_storage gw_platform_desktop
+         gw_platform_capture gw_platform_clipboard gw_platform_immersive
+         gw_ui_core_geometry gw_ui_core_motion gw_ui_core_theme gw_ui_core_render
+         gw_ui_core_composition gw_ui_core_window gw_ui_overlay
+         gw_ui_taskbar_model gw_ui_taskbar_preview gw_ui_taskbar_dock gw_ui_island gw_shell
+    SYSTEM_LIBS gdiplus dwmapi oleaut32 propsys wtsapi32 version uuid coremessaging)
+
+gw_add_target(Glasswing EXECUTABLE WIN32 RANK 16 DEPS gw_app SYSTEM_LIBS ${SYS_ALL}
+    ALLOW_FILES src/main.cpp SOURCES resources/glasswing.rc)
+set_target_properties(Glasswing PROPERTIES VS_DPI_AWARE "PerMonitor")
 target_include_directories(Glasswing PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/resources"
     "${CMAKE_CURRENT_BINARY_DIR}")
-set_target_properties(Glasswing PROPERTIES VS_DPI_AWARE "PerMonitor")
-target_link_libraries(Glasswing PRIVATE
-    d2d1 d3d11 dxgi dwrite windowscodecs dcomp dwmapi shlwapi shell32 ole32 oleaut32 propsys
-    user32 gdi32 shcore WindowsApp gdiplus version uuid advapi32 wtsapi32)
+set_source_files_properties(resources/glasswing.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing.manifest;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing-logo-64.png;${CMAKE_CURRENT_SOURCE_DIR}/resources/glasswing-logo-128.png;${CMAKE_CURRENT_BINARY_DIR}/glasswing-version.rc")
 
-add_executable(GlasswingTests
-    src/tests/tests.cpp
-    src/tests/signal_tests.cpp
-    src/tests/immersive_tests.cpp
-    src/tests/display_tests.cpp
-    src/tests/scene_tests.cpp
-    src/platform/app_identity.cpp
-    src/platform/immersive/immersive_classifier.cpp
-    src/platform/async_job.cpp
-    src/platform/backdrop_stats.cpp
-    src/platform/clipboard_index.cpp
-    src/platform/drag_source.cpp
-    src/platform/drop_files.cpp
-    src/platform/drop_paths.cpp
-    src/platform/icon_cache.cpp
-    src/platform/image_decode.cpp
-    src/platform/log.cpp
-    src/platform/media_source.cpp
-    src/platform/persistence.cpp
-    src/platform/preferences.cpp
-    src/platform/pinned_store.cpp
-    src/platform/screenshot_index.cpp
-    src/platform/shell_icon.cpp
-    src/platform/staging_store.cpp
-    src/platform/store_format.cpp
-    src/platform/win_util.cpp
-    src/ui/core/geometry.cpp
-    src/ui/core/entrance_timeline.cpp
-    src/ui/core/image.cpp
-    src/ui/core/logo_motion.cpp
-    src/ui/core/motion.cpp
-    src/ui/core/contrast.cpp
-    src/ui/core/scene_governor.cpp
-    src/ui/core/theme.cpp
-    src/ui/core/theme_transition.cpp
-    src/ui/island/island_click_away.cpp
-    src/ui/island/island_layout.cpp
-    src/ui/taskbar/dock_indicator.cpp
-    src/ui/taskbar/dock_layout.cpp
-    src/ui/taskbar/dock_model.cpp
-    src/ui/taskbar/preview_layout.cpp
-)
-gw_common(GlasswingTests)
-target_link_libraries(GlasswingTests PRIVATE shell32 ole32 shlwapi shcore windowscodecs gdi32
-    advapi32 version)
+gw_add_target(GlasswingTests EXECUTABLE RANK 17 DIR tests
+    DEPS gw_app
+    SYSTEM_LIBS ${SYS_ALL})
+
+gw_verify_layers()
 
 enable_testing()
 add_test(NAME glasswing_tests COMMAND GlasswingTests)
+add_test(NAME gw_layer_gate_negative
+    COMMAND ${CMAKE_COMMAND} -DGW_GATE_SRC=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gate_negative.cmake)
+set_tests_properties(gw_layer_gate_negative PROPERTIES
+    PASS_REGULAR_EXPRESSION "layer violation")

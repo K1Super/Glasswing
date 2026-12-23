@@ -1,7 +1,5 @@
 #include "shell/single_instance.h"
-
-#include "app/messages.h"
-#include "ui/core/theme.h"
+#include "base/window_classes.h"
 
 #include <sddl.h>
 #include <securitybaseapi.h>

@@ -41,7 +41,7 @@
 ### 1.3 非目标（明确不做）
 
 - 不增加手动「全屏/游戏自动识别」开关、托盘项或名单配置。
-- 不调整任务栏（Dock）的可见性行为：Dock 位于桌面层且非 TOPMOST（`src/ui/taskbar/dock_window.cpp:219-225`），不在本次干扰链路内；其共享环境光探针仅在主屏被全屏窗口实际占用（几何/独占全屏）时随方案暂停，演示模式下保持 Dock 采样。
+- 不调整任务栏（Dock）的可见性行为：Dock 位于桌面层且非 TOPMOST（`src/ui/taskbar/dock/dock_window.cpp:219-225`），不在本次干扰链路内；其共享环境光探针仅在主屏被全屏窗口实际占用（几何/独占全屏）时随方案暂停，演示模式下保持 Dock 采样。
 - 不改变灵动岛视觉语言、三态布局、主题令牌与形变动效节奏。
 - 不处理锁屏、屏保、快速用户切换（`QUNS_NOT_PRESENT`）与勿扰/静默期（`QUNS_QUIET_TIME`），保持与全屏/游戏抑制互不混淆；`QUNS_NOT_PRESENT` 作为否定门阻止几何规则误触发。
 - 不基于进程名、Steam 库、GameConfigStore 游戏列表、DLL 模块扫描做游戏识别（理由见 4.5）。
@@ -66,7 +66,7 @@
 | `src/app/app.cpp:891-921`、`src/ui/island/island_window_data.cpp:55-90` | 媒体、剪贴板、截图变化回调在隐藏/全屏期间仍可能装回定时器、启动帧循环并重绘；长曲目 90fps 轮播 |
 | `src/app/app.cpp:1061-1069`、`:1082-1091`、`:1151-1173` | 每秒媒体轮询、闲置看护、岛体环境光采样持续执行；自适应探针空闲时仍每 200ms 唤醒 |
 | `src/ui/island/island_window_click_away.cpp:47-83` | 面板展开期间安装独立线程低级鼠标钩子；全屏切入时若面板仍展开，钩子不会自动解除 |
-| `src/ui/core/composited_window.cpp:384-393`、`:484-602` | `Refresh()` 与 `Render()` 不检查窗口可见性；隐藏窗口仍可能执行整面绘制 |
+| `src/ui/core/window/composited_window.cpp:384-393`、`:484-602` | `Refresh()` 与 `Render()` 不检查窗口可见性；隐藏窗口仍可能执行整面绘制 |
 | 全仓库检索 | 不存在 `SHQueryUserNotificationState`、全屏前台几何检测或任何全屏/游戏抑制代码 |
 
 ### 2.2 干扰链路归因
@@ -577,11 +577,11 @@ private:
 | `src/ui/island/island_window_drop.cpp` | 抑制守卫拒绝拖入；DropTarget 四回调抑制期返回 `DROPEFFECT_NONE` 并清空缓存；拖入页签恢复无副作用版本 |
 | `src/ui/island/island_window_drag_out.cpp` | 模态收尾统一结算延迟展示/主题/帧/指针/悬停/Toast；`finalize_move` 始终提交 |
 | `src/ui/island/island_window_input.cpp` | 输入入口与 `OnTimer` 抑制守卫；`UpdateCursorHover` 活跃守卫 |
-| `src/ui/core/composited_window.h/.cpp`、`composited_window_device.cpp` | `Render()` 不可见且非 `Appearing` 早退并清 `render_pending_`；新增 `CancelDeviceRetry()` 清除 `kDeviceRetryTimerId`；`ScheduleDeviceRetry` / 设备恢复广播跳过不可见或抑制窗口，避免隐藏后重装重试定时器 |
-| `src/ui/core/entrance_timeline.h/.cpp` | `EntranceSpec` 增加 `exit_shell_ms`（默认回退 `shell_ms`）；保留既有 `shell_ms`、`content_ms`、`content_exit_ms`、`shell_delay_ms`、`content_delay_ms` 字段；`Start(Exit)` 含 `shell_delay_ms × time_scale`，`Start(Exit)` 与 `Reverse(→Exit)` 壳体与内容基时长（`exit_shell_ms` / `content_exit_ms`）均乘剩余行程与 `time_scale`，`Reverse(→Enter)` 用 `shell_ms` / `content_ms`；`Reverse` 增加 `time_scale` 参数（默认 1.0） |
-| `src/platform/backdrop_probe.h/.cpp` | 新增 `SetPaused(bool)`：锁内更新 `paused_` 并 `notify_all` 唤醒工作线程，非阻塞返回；暂停时在同一锁内清空 `pending_` 与 `results_`（均为有界小容器，快速完成），不触碰 DDA/设备与工作线程独占字段；`ResetDuplication()`、`last_sample_ms_`/`retry_after_ms_` 重置、实际采样全部由工作线程独占执行（DDA/设备释放仅在暂停分支；恢复后由工作线程重置采样间隔与失败冷却）；暂停置位后在途采样返回时锁内检查 `paused_`/防重入，丢弃结果、不写 `results_`、不投递，待工作线程进入暂停分支再 `ResetDuplication`；等待谓词含 `!running_`、`!paused_`、待处理请求；`Request` 在暂停时锁内忽略；`Stop` 置 `running_=false` 并唤醒；空闲等待取消 200ms 轮询唤醒 |
+| `src/ui/core/window/composited_window.h/.cpp`、`composited_window_device.cpp` | `Render()` 不可见且非 `Appearing` 早退并清 `render_pending_`；新增 `CancelDeviceRetry()` 清除 `kDeviceRetryTimerId`；`ScheduleDeviceRetry` / 设备恢复广播跳过不可见或抑制窗口，避免隐藏后重装重试定时器 |
+| `src/ui/core/motion/entrance_timeline.h/.cpp` | `EntranceSpec` 增加 `exit_shell_ms`（默认回退 `shell_ms`）；保留既有 `shell_ms`、`content_ms`、`content_exit_ms`、`shell_delay_ms`、`content_delay_ms` 字段；`Start(Exit)` 含 `shell_delay_ms × time_scale`，`Start(Exit)` 与 `Reverse(→Exit)` 壳体与内容基时长（`exit_shell_ms` / `content_exit_ms`）均乘剩余行程与 `time_scale`，`Reverse(→Enter)` 用 `shell_ms` / `content_ms`；`Reverse` 增加 `time_scale` 参数（默认 1.0） |
+| `src/platform/backdrop/backdrop_probe.h/.cpp` | 新增 `SetPaused(bool)`：锁内更新 `paused_` 并 `notify_all` 唤醒工作线程，非阻塞返回；暂停时在同一锁内清空 `pending_` 与 `results_`（均为有界小容器，快速完成），不触碰 DDA/设备与工作线程独占字段；`ResetDuplication()`、`last_sample_ms_`/`retry_after_ms_` 重置、实际采样全部由工作线程独占执行（DDA/设备释放仅在暂停分支；恢复后由工作线程重置采样间隔与失败冷却）；暂停置位后在途采样返回时锁内检查 `paused_`/防重入，丢弃结果、不写 `results_`、不投递，待工作线程进入暂停分支再 `ResetDuplication`；等待谓词含 `!running_`、`!paused_`、待处理请求；`Request` 在暂停时锁内忽略；`Stop` 置 `running_=false` 并唤醒；空闲等待取消 200ms 轮询唤醒 |
 | `src/app/app.h/.cpp` | 新增 `exiting_`、`startup_phase_`、`pending_open_`、`session_occluding_`、`backdrop_paused_`、`QueryEndSession`/取消恢复、`BeginExit()`、`IslandMonitorNeeded()`、`SyncImmersiveGuardEnabled()`（偏好/主题/Dock 变化联动；仅 Dock 自适应监测时 Clear 不展示岛）、Guard 成员与 `ChangeCallback`/`OcclusionCallback`、可用态矩阵、`SyncBackdropProbe()`（暂停按实时 `session_occluding` 立即执行；恢复须满足 `CanResumeIslandProbe` 或 `Disabled` 无占用）、`OnOcclusionChanged`、抑制进入清零自身 `island_scene_` 并下发无效样本、非 `Clear` 时 `ApplyAppearance`/`ApplySceneSamples` 对岛体使用无效样本/丢弃结果、启动结束统一结算待打开请求、面板/轮询/探针/样本/主题联动；`UpdateProbeState` 尊重 `session_occluding`/`backdrop_paused_` 不启动新探针；`WM_ENDSESSION(0)` 非模态/模态恢复；`ShowIsland`/偏好入口受 `exiting_` 守卫；`SetAppearance`/`SetDockVisible` 后调用 `SyncImmersiveGuardEnabled()` 与 `SyncBackdropProbe()` |
-| `src/app/messages.h` | 新增 `kImmersiveChanged` |
+| `src/base/messages.h` | 新增 `kImmersiveChanged` |
 | `CMakeLists.txt` | 主程序加入新源文件；测试目标加入 `immersive_classifier.cpp` 与 `immersive_tests.cpp` |
 | `src/tests/immersive_tests.cpp` | 新增独立测试文件与 `RunImmersiveTests()`；主 `tests.cpp` 仅追加一行调用 |
 

@@ -1,18 +1,30 @@
 #pragma once
 
 // 灵动岛窗口契约：对外生命周期与数据回调，对内三态呈现与交互状态。
-#include "platform/clipboard_history.h"
-#include "platform/icon_cache.h"
-#include "platform/media_session.h"
-#include "platform/pointer_watch.h"
-#include "platform/screenshot_store.h"
-#include "platform/staging_store.h"
-#include "ui/core/composited_window.h"
-#include "ui/core/entrance_timeline.h"
-#include "ui/core/hover_fade.h"
-#include "ui/core/logo_motion.h"
+#include "platform/clipboard/clipboard_history.h"
+#include "platform/shell/icon_cache.h"
+#include "platform/media/media_session.h"
+#include "platform/desktop/pointer_watch.h"
+#include "platform/capture/screenshot_store.h"
+#include "platform/storage/staging_store.h"
+#include "ui/core/window/composited_window.h"
+#include "ui/core/motion/entrance_timeline.h"
+#include "ui/core/motion/hover_fade.h"
+#include "ui/core/motion/logo_motion.h"
 #include "ui/island/island_layout.h"
 #include "ui/island/island_signal.h"
+#include "ui/island/island_state_machine.h"
+#include "ui/island/island_geometry.h"
+#include "ui/island/island_input.h"
+#include "ui/island/island_renderer.h"
+#include "ui/island/island_content_renderer.h"
+#include "ui/island/island_marquee.h"
+#include "ui/island/island_signal_presenter.h"
+#include "ui/island/island_feedback.h"
+#include "ui/island/island_content_controller.h"
+#include "ui/island/island_drop_controller.h"
+#include "ui/island/island_click_away_monitor.h"
+#include "ui/island/island_menu_controller.h"
 
 #include <cstdint>
 #include <functional>
@@ -22,7 +34,19 @@
 namespace gw {
 
 class FileStatusCache;
+class IslandClickAwayMonitor;
+class IslandContentController;
+class IslandContentRenderer;
+class IslandDropController;
 class IslandDropTarget;
+class IslandFeedback;
+class IslandGeometry;
+class IslandInput;
+class IslandMarquee;
+class IslandMenuController;
+class IslandRenderer;
+class IslandSignalPresenter;
+class IslandStateMachine;
 class MenuWindow;
 class ShellEnvironmentCache;
 
@@ -104,6 +128,7 @@ public:
     void ExternalDragLeave();
     void ExternalDrop(POINT screen_point, bool acceptable);
 protected:
+    bool UsesCompositorSurface() const override { return true; }
     bool HitTest(POINT client) const override;
     bool IsInteractive(POINT client) const override;
     bool IsBlocked(POINT client) const override;
@@ -114,6 +139,7 @@ protected:
                                 int* capacity_width,
                                 int* capacity_height) const override;
     void Draw(Painter& painter, float width_dip, float height_dip) override;
+    HRESULT DrawCompositorLayers(Painter& painter) override;
     void OnLeftButtonDown(POINT point) override;
     bool OnLeftButtonUp(POINT point) override;
     void OnRightClick(POINT point) override;
@@ -130,160 +156,18 @@ protected:
     bool OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) override;
 
 private:
-    friend class IslandDropTarget;
-
-    // 状态与几何
-    void SetState(IslandState next);
-    void Dismiss();
-    void ResetToCompact();
-    void ApplyGeometry();
-    bool IsSurfaceActive() const;
-    void SuspendForImmersive();
-    // 拖出模态结束后的唯一收口：按优先级结算全部延迟展示边沿
-    void ApplyDeferredPresentation();
-    void UpdateTimelineTimer();
-    // 关闭监听：展开期间把窗口外的完整点击翻译成一次关闭
-    void ArmClickAway();
-    void DisarmClickAway();
-    void OnClickAwayEvent(unsigned long long serial);
-    void PollClickAway();
-    bool ScreenPointInside(POINT screen) const;
-    bool ClickAwayGestureBusy() const;
-    IslandLayout CurrentLayout() const;
-    // 按当前形态解析胶囊/面板令牌；形态切换时由基类做颜色过渡。
-    void ApplyRoleTokens(bool animate);
-    const MediaSnapshot* MediaNow() const;
-    // 媒体常驻胶囊：快照可用即默认展示封面与曲目，无需悬浮或展开
-    bool MediaPresent() const;
-    // 按当前快照把封面槽目标对齐到有/无封面，缺口存在时按固定时长缓动
-    void SyncArtworkSpan(bool animate);
-    // 播放态展示值：点击后立即翻转，快照回读或超时后交还真实状态
-    bool DisplayPlaying() const;
-    // 自动隐藏：闲置后上移只留边缘条；任何悬停、按下、展开都会立即唤出
-    bool CanAutoHide() const;
-    void RevealFromTop();
-    // 收起与恢复共用同一条显式缓动：位移由固定时长驱动，不会瞬移或抢跳
-    // force_restart 即使目标相同也从当前进度重新计时（信号唤醒专用）
-    void SetDockHidden(float target, float duration = 0.0f, bool force_restart = false);
-    // 顶层窗口之间也存在前后次序：展示与展开时重新置顶，保证整个面板在其它窗口之上
-    void RaiseAboveAll();
-    double DisplayPosition() const;
-    double DisplayDuration() const;
-
-    // 命中与交互
-    IslandHit ResolveHit(float x, float y) const;
-    // 展开面板表面：整个窗口矩形，含圆角之外的透明衬边
-    bool ExpandedSurfaceContains(float x, float y) const;
-    bool HasPeekContent() const;
-    bool IsPressed(const IslandHit& hit) const;
-    void UpdateCursorHover(float x, float y);
-    void ArmPeekLeaveIfPointerOutside();
-    // 悬停巡检：胶囊期兜住漏发的进入/离开，速览期负责自愈收起。
-    // 巡检在悬停期间常驻，避免每次鼠标移动都重置系统计时器
-    void StartHoverAudit();
-    void StopHoverAudit();
-    void BeginPress(const IslandHit& hit, float x, float y);
-    void ActivateHit(const IslandHit& hit);
-    void CancelPress();
-    // 暂存格拖出：返回 true 表示手势已被消费（已进入拖拽或已给出失效提示），
-    // 返回 false 时调用方回落到滚动判定（触摸端不支持 OLE 拖出）
-    bool TryBeginDragOut();
-    void ClearInteraction();
-    void HandleTab(IslandTab tab);
-    void HandleClipboardClick(std::uint64_t id);
-    void HandleScreenshotCopy(std::uint64_t id);
-    void RemoveClipboardEntry(std::uint64_t id);
-    void RemoveScreenshotEntry(std::uint64_t id);
-    // 列表页条目数：滚动边界与命中都以该入口为准
-    int ItemCountFor(IslandTab tab) const;
-    // 卡片与格子右键面板：复制、定位与删除等操作都收敛到同一处
-    bool OpenContextMenu(POINT client);
-    // 暂存格没有数字 id，菜单回调按路径分发
-    void ApplyMenuCommand(int command, IslandTab tab, std::uint64_t entry_id,
-                          const std::wstring& path);
-    bool ContextMenuOpen() const;
-    void CloseContextMenu();
-    void ClearList(IslandTab tab);
-    bool BeginScrollDrag(float y);
-    void UpdateScrollDrag(float y);
-    void EndScrollDrag();
-    float MaxScrollFor(IslandTab tab) const;
-    // 网格页的滚动行步长：大于 0 表示按整行步进并在停手时吸附；
-    // 列表页返回 0，保持原有的固定像素步长
-    float GridScrollStep(IslandTab tab) const;
-    // 图标请求像素：48dip 在缩放显示器上需要更高的源分辨率才不会发虚
-    int FileIconPixelSize() const;
-    float* ScrollValue(IslandTab tab);
-    float* ScrollTarget(IslandTab tab);
-    void ClampScrolls();
-    void CancelSeek();
-    void ShowToast(std::wstring text, bool success);
-    // 拖出模态闸门的统一收口：OLE 拖拽循环重入期间禁止重入渲染，
-    // 数据变更照常落地，绘制统一由拖拽收尾的 Refresh 一次性补齐
-    void RefreshUnlessDragOut();
-    // 反馈只有一个定时器：统一按最近到期的截止时间布防
-    void ArmFeedbackTimer();
-    void ClearToast();
-    float ToastAlpha() const;
-    void StartFeedbackTimer(UINT milliseconds);
-    void RequestFileIcons();
-    // 暂存页可见期间的周期状态探测：外部删除在缓存 TTL 内反映到列表
-    void PollFileStatus();
-    void EnsureDropTarget();
-    void ReleaseDropTarget();
-    // 拖入时临时切到暂存页，离开或落下后把用户原来的页签还回去
-    void RestoreTabAfterDrag();
-
-    // 信号编排与状态机（island_window_signal.cpp）
-    void OnCaptureNotices(std::vector<CaptureNotice> notices);
-    void EnqueueSignal(const CaptureNotice& notice, double now);
-    void PumpSignal(double now);
-    void BeginEntering(const CaptureNotice& notice, double now);
-    void ResumeFromExit(const CaptureNotice& notice, double now);
-    void BeginExit(double now);
-    void FinishSignal(double now);
-    void AdvanceSignalDeadline(double now);
-    bool AdvanceSignalFrame(double now);
-    void CancelActiveSignal(bool clear_pending);
-    void ClearSignal();
-    double NextSignalDeadline() const;
-    bool SignalCoversResidentContent() const;
-    SignalActiveInput SignalActiveInputAt(double now) const;
-    void TriggerSignalGesture(double now);
-    void CompensateMarqueeFreeze(double now);
-
-    // 绘制
-    void DrawShell(Painter& painter, float width, float height);
-    void DrawState(Painter& painter, IslandState state, float alpha, bool incoming);
-    // 胶囊与速览共用一套连续布局：t=0 为胶囊，t=1 为速览，
-    // 品牌、封面、文字、播放键与进度线在同一个坐标系中连续过渡。
-    void DrawPeekMorph(Painter& painter, float t, float y_offset,
-                       float content_alpha = 1.0f, float brand_alpha = 1.0f,
-                       bool draw_brand = true,
-                       float layout_width = -1.0f,
-                       bool freeze_marquee = false, double frozen_clock = 0.0);
-    void DrawSignal(Painter& painter);
-    void DrawSignalTextOverlay(Painter& painter, const SignalSnapshot& snapshot, float alpha);
-    void DrawSignalSnapshot(Painter& painter, const SignalSnapshot& snapshot, float alpha,
-                            bool include_brand);
-    bool IsPeekLadder() const;
-    float PeekFormT() const;
-    void DrawExpanded(Painter& painter, bool allow_tab_transition);
-    void DrawHeader(Painter& painter, const IslandLayout& layout);
-    void DrawToast(Painter& painter, const IslandLayout& layout);
-    void DrawMedia(Painter& painter, const IslandLayout& layout);
-    void DrawClipboard(Painter& painter, const IslandLayout& layout);
-    void DrawScreenshots(Painter& painter, const IslandLayout& layout);
-    void DrawFiles(Painter& painter, const IslandLayout& layout);
-    void DrawPlayGlyph(Painter& painter, const RectF& rect, bool playing,
-                       const D2D1_COLOR_F& color, float scale);
-    void DrawSkipGlyph(Painter& painter, const RectF& rect, bool forward,
-                       const D2D1_COLOR_F& color);
-    void DrawFileIcon(Painter& painter, const std::wstring& path, const RectF& rect,
-                      float opacity);
-    void DrawEmptyMedia(Painter& painter, const IslandLayout& layout);
-    // 缺封面的中性占位：双联音符笔画，不复用品牌几何
-    void DrawArtworkNote(Painter& painter, const RectF& rect, float alpha);
+    friend class IslandStateMachine;
+    friend class IslandGeometry;
+    friend class IslandInput;
+    friend class IslandRenderer;
+    friend class IslandContentRenderer;
+    friend class IslandMarquee;
+    friend class IslandSignalPresenter;
+    friend class IslandFeedback;
+    friend class IslandContentController;
+    friend class IslandDropController;
+    friend class IslandClickAwayMonitor;
+    friend class IslandMenuController;
 
     static constexpr UINT kHoverEnterTimer = 0x4951;
     static constexpr UINT kHoverLeaveTimer = 0x4952;
@@ -293,6 +177,8 @@ private:
     static constexpr UINT kFeedbackTimer = 0x4955;
     // 暂存页可见期间的周期状态探测：外部删除文件后列表会在 TTL 内自行刷新
     static constexpr UINT kFilePollTimer = 0x4956;
+    // 条带淡出遮罩效果工厂编译期间的短轮询：就绪或失败后立即停表
+    static constexpr UINT kStripPollTimer = 0x4958;
 
     MediaSession& media_;
     ClipboardHistory& clipboard_;
@@ -456,10 +342,25 @@ private:
     std::wstring marquee_title_;
     float marquee_text_width_{0.0f};
     double marquee_started_{0.0};
-    double marquee_last_{0.0};
+    // 轮播重绘的下一个节拍截止时刻：按固定步长推进，避免合成器节拍量化把 60fps 掉到 48fps
+    double marquee_next_{0.0};
     bool marquee_overflow_{false};
     // 上一帧的滚动判定：由关变开时重新锚定相位，避免标题带变窄后从字符串中段起滚
     bool marquee_scrolling_{false};
+    // 合成器条带请求与表面内容缓存键：标题/颜色/DPI/几何任一变化才重栅格化
+    MarqueeStripRequest marquee_request_{};
+    bool marquee_content_valid_{false};
+    std::wstring marquee_raster_title_;
+    float marquee_raster_width_{0.0f};
+    float marquee_raster_cycle_{0.0f};
+    float marquee_raster_height_{0.0f};
+    unsigned marquee_raster_dpi_{0};
+    D2D1_COLOR_F marquee_raster_color_{};
+    bool marquee_poll_armed_{false};
+    // 条带动画是否处于运行态：与合成器条带层显隐同步，用于判定起播与相位重置
+    bool marquee_strip_running_{false};
+    // 复制/截图提示结束后从冻结相位接续一次；其余场景收敛后回到相位 0
+    bool marquee_signal_resume_{false};
     // 封面槽可见进度：目标只由快照是否有封面决定，切换按固定时长缓动，
     // 让标题回收/让位的位移连续，避免播放中切歌时跳字
     float artwork_span_{0.0f};
@@ -496,6 +397,19 @@ private:
     IslandTab drag_previous_tab_{IslandTab::Media};
     bool drag_tab_switched_{false};
     bool visible_{false};
+
+    IslandStateMachine state_machine_;
+    IslandGeometry geometry_;
+    IslandInput input_;
+    IslandRenderer renderer_;
+    IslandContentRenderer content_renderer_;
+    IslandMarquee marquee_;
+    IslandSignalPresenter signal_presenter_;
+    IslandFeedback feedback_;
+    IslandContentController content_controller_;
+    IslandDropController drop_controller_;
+    IslandClickAwayMonitor click_away_;
+    IslandMenuController menu_controller_;
 };
 
 }  // namespace gw

@@ -1,6 +1,6 @@
 #include "app/immersive_guard.h"
 
-#include "platform/log.h"
+#include "base/log.h"
 #include "ui/island/island_window.h"
 
 #include <string>

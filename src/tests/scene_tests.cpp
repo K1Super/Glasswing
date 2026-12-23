@@ -1,6 +1,6 @@
-#include "ui/core/contrast.h"
-#include "ui/core/scene_governor.h"
-#include "ui/core/theme.h"
+#include "ui/core/theme/contrast.h"
+#include "ui/core/theme/scene_governor.h"
+#include "ui/core/theme/theme.h"
 
 #include <cmath>
 #include <cstdint>

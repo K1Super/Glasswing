@@ -284,7 +284,7 @@ t=20ms   灵动岛压缩退场（130ms 完成）
 
 ### 12.1 新增：入场时间线组件（纯逻辑，可单测）
 
-`src/ui/core/entrance_timeline.h/.cpp`
+`src/ui/core/motion/entrance_timeline.h/.cpp`
 
 职责：把「方向 + 已用时间 + 参数字段」换算为壳体进度、内容透明度、逐格错峰进度。不依赖窗口、不依赖时钟，由调用方传入时间，保证可单测。
 
