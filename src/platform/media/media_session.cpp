@@ -191,35 +191,47 @@ void NoteSubscriptionFailure(Worker& worker, uint64_t now) {
     Log::Warn("媒体会话事件订阅失败，按冷却重试");
 }
 
-// 管理器与当前会话的事件订阅：会话身份变化时先退订旧会话再挂新会话。
-// 只订阅会话出现、当前会话、播放态与媒体属性四类事件；进度由本地外推，
-// 时间轴事件不进入订阅面，避免高频进度通知放大查询。
-void EnsureSubscriptions(Worker& worker,
-                         const GlobalSystemMediaTransportControlsSession& session,
-                         const std::shared_ptr<NotifyTarget>& target) {
+// 管理器级事件订阅：会话出现与当前会话变化。
+// 与“此刻是否已有会话”无关：管理器一旦可用就必须挂载，
+// 否则冷启动时首个会话只能等轮询发现，事件驱动对最常见场景失效。
+void EnsureManagerSubscriptions(Worker& worker,
+                                const std::shared_ptr<NotifyTarget>& target) {
+    if (!worker.manager ||
+        (worker.manager_sessions_bound && worker.manager_current_bound)) {
+        return;
+    }
     const uint64_t now = GetTickCount64();
     // 冷却期内不尝试注册：故障服务上反复挂载会堆叠处理器；
     // 冷却到期后只补挂缺失项，已挂载的事件不受影响。
     if (!SubscriptionRetryDue(now, worker.subscription_retry_at)) {
         return;
     }
-    if (worker.manager && (!worker.manager_sessions_bound || !worker.manager_current_bound)) {
-        try {
-            if (!worker.manager_sessions_bound) {
-                worker.manager_sessions_token = worker.manager.SessionsChanged(
-                    [target](auto const&, auto const&) { PostMediaEvent(target); });
-                worker.manager_sessions_bound = true;
-            }
-            if (!worker.manager_current_bound) {
-                worker.manager_current_token = worker.manager.CurrentSessionChanged(
-                    [target](auto const&, auto const&) { PostMediaEvent(target); });
-                worker.manager_current_bound = true;
-            }
-        } catch (...) {
-            NoteSubscriptionFailure(worker, now);
+    try {
+        if (!worker.manager_sessions_bound) {
+            worker.manager_sessions_token = worker.manager.SessionsChanged(
+                [target](auto const&, auto const&) { PostMediaEvent(target); });
+            worker.manager_sessions_bound = true;
         }
+        if (!worker.manager_current_bound) {
+            worker.manager_current_token = worker.manager.CurrentSessionChanged(
+                [target](auto const&, auto const&) { PostMediaEvent(target); });
+            worker.manager_current_bound = true;
+        }
+    } catch (...) {
+        NoteSubscriptionFailure(worker, now);
     }
+}
+
+// 会话级事件订阅：播放态与媒体属性。会话身份变化时先退订旧会话再挂新会话。
+// 进度由本地外推，时间轴事件不进入订阅面，避免高频进度通知放大查询。
+void EnsureSessionSubscriptions(Worker& worker,
+                                const GlobalSystemMediaTransportControlsSession& session,
+                                const std::shared_ptr<NotifyTarget>& target) {
     if (!session || worker.subscribed_session == session) {
+        return;
+    }
+    const uint64_t now = GetTickCount64();
+    if (!SubscriptionRetryDue(now, worker.subscription_retry_at)) {
         return;
     }
     ReleaseSessionSubscription(worker);
@@ -368,11 +380,14 @@ ImageRef LoadArtwork(
 }
 
 // 采集核心：会话、传输态与元数据（独立预算），封面留给后续段。
-// 会话或曲目签名变化时先清空封面缓存，首帧不得出现新标题配旧封面。
+// 会话或曲目签名变化时旧封面不再进入缓存；元数据首帧仍沿用旧封面，
+// 封面槽宽度保持不变，等封面段原地替换，避免换曲时先收起再展开。
 struct Collection {
     MediaSnapshot snapshot;
     bool has_session{false};
     bool artwork_dirty{false};
+    // 身份变化时被收回的旧封面：只服务元数据首帧，不回到缓存
+    ImageRef held_artwork;
     GlobalSystemMediaTransportControlsSession session{nullptr};
     winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties
         properties{nullptr};
@@ -382,10 +397,13 @@ Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) 
     Collection result;
     try {
         const auto session = PickSession(worker);
+        // 管理器级订阅先于会话判定：会话列表为空时也要挂上“会话出现”事件，
+        // 首个播放器启动才能走事件驱动而不是等轮询
+        EnsureManagerSubscriptions(worker, target);
         if (!session) {
             return result;
         }
-        EnsureSubscriptions(worker, session, target);
+        EnsureSessionSubscriptions(worker, session, target);
         result.has_session = true;
         result.session = session;
         result.snapshot.available = true;
@@ -411,14 +429,17 @@ Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) 
                 const MediaArtworkDecision artwork = PlanArtworkRefresh(
                     signature_changed, session_changed, worker.artwork != nullptr, retry_due);
                 if (artwork.clear_cached) {
-                    // 旧封面不属于当前曲目：身份与缓存同步失效，首帧先收回封面槽
+                    // 旧封面不属于当前曲目：立即退出缓存，但留在 held_artwork 里
+                    // 承接本次元数据首帧，封面槽不因换曲先收起再展开
+                    result.held_artwork = worker.artwork;
                     worker.artwork = nullptr;
                     worker.artwork_signature = signature;
                     worker.artwork_session = result.snapshot.source_app;
                     worker.artwork_retry_at = 0;
                 }
                 result.artwork_dirty = artwork.reload;
-                result.snapshot.artwork = worker.artwork;
+                result.snapshot.artwork =
+                    artwork.clear_cached ? result.held_artwork : worker.artwork;
             }
         } catch (...) {
             // 元数据读取失败不丢弃已取得的会话状态
@@ -498,8 +519,10 @@ void PublishCollection(const std::shared_ptr<Shared>& shared,
     worker.artwork = artwork;
     worker.artwork_retry_at = artwork ? 0 : GetTickCount64() + 5000;
     collection.snapshot.artwork = artwork;
-    // 封面可能耗时数百毫秒：发布前回读传输态，播放/暂停不因旧快照回退
+    // 封面可能耗时数百毫秒：发布前回读传输态，播放/暂停不因旧快照回退；
+    // 位置已按回读瞬间重算，采样时刻必须同步前移，否则绘制层会再外推一次
     ReadTransportState(collection.session, collection.snapshot);
+    collection.snapshot.captured_ms = GetTickCount64();
     Publish(shared, collection.snapshot, false);
 }
 
