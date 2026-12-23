@@ -11,7 +11,7 @@
 
 namespace gw {
 
-DockActions::DockActions(App& owner) : owner_(owner) {}
+DockActions::DockActions(AppHostServices& services) : services_(services) {}
 
 DockActions::~DockActions() = default;
 

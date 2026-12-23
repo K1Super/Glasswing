@@ -31,7 +31,7 @@
 | A6 | 来源回退 | 次级信息按 歌手 → 来源应用展示名 → 系统媒体 回退；来源名由 AUMID 纯函数解析，不发起外壳调用。单测覆盖映射表、包族名与未知来源 |
 | A7 | 会话隔离 | 切换媒体会话时封面缓存必须失效，不得沿用上一会话封面；同标题同歌手的跨应用切歌仍需重新取封面。单测 + 静态审查 |
 | A8 | 展开页占位 | 展开媒体页缺封面时绘制中性音符占位，不使用品牌徽记；占位按语义令牌取色，跟随主题与形变透明度。静态审查 |
-| A9 | 不回归 | 现有全部单测通过；Release 构建零警告；不改三态尺寸、命中模型、90fps 轮播节拍与自动隐藏阈值 |
+| A9 | 不回归 | 现有全部单测通过；Release 构建零警告；不改三态尺寸、命中模型、轮播呈现与自动隐藏阈值 |
 
 ### 1.3 非目标
 
@@ -128,7 +128,7 @@ sessions=2
 
 ### 3.5 滚动字幕淡出
 
-新增 `Painter::PushEdgeFade(bounds, fade_left, fade_right)`：以线性渐变画刷作为不透明度遮罩推入图层，图层内容同时被 bounds 裁剪，因此不需要再叠轴对齐裁剪。图层的渐变停靠点按带宽归一化；同带宽复用停靠点集合，避免逐帧分配。图层创建或渐变创建失败时返回 false，调用方回退到 `PushAxisClip`。
+淡出长度由 `PeekTitleFadeDip(span)` 给出，两端固定淡出由合成器条带的视口遮罩承担：`ComputeMarqueeFadeStops` 按视口宽生成 alpha 停靠点，渐变固定在视口两端、不随文字平移。应用侧不再维护逐帧渐变图层，稳定滚动期不产生应用帧。
 
 ---
 
@@ -139,10 +139,9 @@ sessions=2
 | `src/platform/media/media_source.h/.cpp`（新增） | `MediaSourceDisplayName(aumid)`、`MediaSecondaryLabel(artist, source_app)` 纯函数 |
 | `src/platform/media/media_session.h` | `MediaSnapshot` 增加 `source_app`（AUMID 原文） |
 | `src/platform/media/media_session.cpp` | 快照写入来源应用；封面缓存增加会话身份，跨会话强制重取；`SameContent` 纳入来源比较 |
-| `src/ui/core/render/painter.h/.cpp` | `PushEdgeFade` / `PopEdgeFade`，图层与停靠点缓存，设备代际重置 |
-| `src/ui/island/island_layout.h/.cpp` | `PeekMediaLayout` 与 `ComputePeekMediaLayout(t, layout_width, content_height, artwork_span)`，`PeekTitleFadeDip(span)` |
+| `src/ui/island/island_layout.h/.cpp` | `PeekMediaLayout` 与 `ComputePeekMediaLayout(t, layout_width, content_height, artwork_span)`，`PeekTitleFadeDip(span)`；淡出由合成器条带视口遮罩承担 |
 | `src/ui/island/island_window.h/.cpp` | `artwork_span_` 四元组（当前/目标/起点/起始时刻）、`SyncArtworkSpan`、`OnFrame` 推进 |
-| `src/ui/island/island_window_draw.cpp` | 媒体条改用纯布局函数；缺封面不占位；字幕渐变淡出；副标题走统一回退 |
+| `src/ui/island/island_window_draw.cpp` | 媒体条改用纯布局函数；缺封面不占位；字幕淡出交给条带视口遮罩；副标题走统一回退 |
 | `src/ui/island/island_window_media.cpp` | 展开页中性占位；歌手行走统一回退 |
 | `CMakeLists.txt` | 新旧目标均加入 `media_source.cpp` |
 | `src/tests/tests.cpp` | 新增布局、淡出长度、来源映射与会话隔离用例 |
@@ -158,7 +157,7 @@ sessions=2
 | 减少动效 | 直接吸附目标值，不启动帧循环 |
 | 启动/重置 | 直接吸附，不做入场动画 |
 | 拖出模态 | 沿用既有闸门：数据照常更新，绘制由收口统一补齐 |
-| 提示接管 | 沿用 `freeze_marquee` 冻结相位；淡出层与常驻层同帧绘制 |
+| 提示接管 | 沿用 `freeze_marquee` 冻结条带相位；提示与常驻层同帧绘制 |
 
 ---
 
@@ -193,7 +192,7 @@ sessions=2
 | 视觉 / 布局 | 通过 | 改为「封面槽存在性 = 有封面」，常驻与速览共用坐标轴；给出 64→84、182→228 的预算表 |
 | 动效 | 通过 | 引入 `artwork_span` 0.18s SmoothStep，标题左边界随 span 位移；减少动效直接吸附 |
 | 数据 | 通过 | 快照增加 `source_app`；封面缓存增加会话身份；`SameContent` 纳入比较 |
-| 渲染能力 | 通过 | 新增 `PushEdgeFade` 渐变不透明度层，失败回退轴对齐裁剪；停靠点按带宽缓存 |
+| 渲染能力 | 通过 | 字幕淡出由合成器条带固定视口遮罩承担，停靠点按带宽推导；应用侧不存在逐帧渐变图层 |
 | 展开页 | 通过 | 保留 108dip 封面位，改为中性音符占位，禁用品牌几何 |
 | 文案 | 通过 | 统一 `MediaSecondaryLabel` 回退链，展开与速览同源 |
 | 验收 | 待补 | 需要把淡出长度上限、标题带下限、跨会话失效写成可断言判据 |
@@ -203,9 +202,9 @@ sessions=2
 | 维度 | 结论 | 说明 |
 | --- | --- | --- |
 | 几何 | 通过 | 有封面路径与现状逐像素等价，`artwork_span=1` 时 18/34、5/9、间距 4/14/10 全部保持 |
-| 淡出 | 通过 | 淡出长度 `min(10, 带宽×0.3)`；图层 bounds 即裁剪边界，无越界风险 |
+| 淡出 | 通过 | 淡出长度 `min(10, 带宽×0.3)`；条带视口即裁剪边界，无越界风险 |
 | 数据 | 通过 | 会话身份变化与签名变化同等触发重取；`MediaSourceDisplayName` 为纯函数，单测可覆盖 |
-| 回归面 | 通过 | 三态尺寸、命中、90fps 节拍、自动隐藏阈值均未触碰 |
+| 回归面 | 通过 | 三态尺寸、命中、轮播呈现、自动隐藏阈值均未触碰 |
 | 质量门禁 | 通过 | 判据 A1–A9 均可由单测或静态审查裁决 |
 
 结论：**复审通过，进入编码阶段**。

@@ -39,6 +39,7 @@ inline constexpr int kTrayCommandThemeGlass = 5;
 inline constexpr int kTrayCommandThemeFrost = 6;
 inline constexpr int kTrayCommandThemeReflection = 7;
 inline constexpr int kTrayCommandThemeAdaptive = 8;
+inline constexpr int kTrayCommandThemePrism = 9;
 // 环境光采样：事件统一置脏后合并一次请求，兜底周期按输入活跃度自适应
 inline constexpr UINT kSceneTimer = 6;
 inline constexpr UINT kSceneCoalesceMs = 100;

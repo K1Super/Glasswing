@@ -1,0 +1,204 @@
+# Public surface whitelist.
+# Format: MODE|PHASE|SYMBOL
+#   MODE   = MISSING (declaration removed or signature replaced) | EXTRA (declaration added)
+#   PHASE  = 1..4 (introduced/removed in that phase), 0 = already effective
+#   SYMBOL = substring matched against the diff record,
+#            or "file:<path>" to allow every new record inside that new header.
+# A diff entry is accepted only when the whitelist PHASE is <= the -Phase argument.
+
+# Existing headers: removals / signature replacements (phase 3).
+MISSING|3|kDockClass
+MISSING|3|CompositedWindow::Presence
+MISSING|3|presence()
+MISSING|3|MarkShown
+MISSING|3|RevealIn
+MISSING|3|RevealFadeIn
+MISSING|3|RevealOut
+MISSING|3|RevealOutNow
+MISSING|3|SlideIn
+MISSING|3|SlideOut
+MISSING|3|ComputePreviewLayout
+
+# Existing headers: added members (phase 2/3).
+EXTRA|2|EndFrame
+EXTRA|2|BeginSubsurfaceFrame
+EXTRA|2|EndSubsurfaceFrame
+# 阶段 2（T2.2/T2.6）：基类帧循环按窗口类别参数化停止条件。
+EXTRA|2|frame_scene_kind
+EXTRA|2|presence()
+
+# 阶段 2（T2.7）：布局常量迁至 ui/core/metrics，theme.h 只保留语义令牌。
+MISSING|2|src/ui/core/theme/theme.h|top|constexpr
+# 阶段 2（T2.7）：ThemeTokens 全字段遍历源。
+EXTRA|2|VisitThemeTokens
+
+# 阶段 2 新增头文件（符号集合逐文件登记）。
+EXTRA|2|file:src/ui/core/geometry/hover_id.h
+EXTRA|2|file:src/ui/core/metrics/layout_metrics.h
+EXTRA|2|file:src/ui/core/render/painter_layers.h
+
+EXTRA|3|Show(ShowRequest)
+EXTRA|3|Exit(ExitSpec)
+
+# Phase 1 (T1.2): AsyncJob/FrameClock/PointerWatch/BackdropProbe 线程契约迁移。
+# 帧时钟订阅改为 RAII（Attach/Detach -> Subscribe），其余为生命周期方法补全。
+MISSING|1|BackdropProbe() = default;
+EXTRA|1|BackdropProbe();
+MISSING|1|PointerWatch() = default;
+EXTRA|1|PointerWatch();
+MISSING|1|unsigned long long serial() const
+EXTRA|1|unsigned long long serial() const;
+MISSING|1|unsigned long long session() const
+EXTRA|1|unsigned long long session() const;
+MISSING|1|bool Attach(HWND window);
+MISSING|1|void Detach(HWND window);
+EXTRA|1|class Subscription
+EXTRA|1|Subscription Subscribe(HWND window);
+EXTRA|1|bool readonly() const;
+EXTRA|1|std::shared_ptr<WorkerToken> token() const;
+EXTRA|1|void Abort();
+EXTRA|1|void Drop()
+
+# Phase 1 (T1.4): 存储六态闸门与持久化失败回投。
+MISSING|1|enum class ReadStatus { Ok, Missing, Unreadable, Malformed };
+EXTRA|1|enum class ReadStatus { Missing, Empty, Oversize, Corrupt, Unreadable, Ok };
+EXTRA|1|bool writable() const
+EXTRA|1|std::uint64_t failure_count() const;
+EXTRA|1|bool dirty() const;
+
+# Phase 1 (T1.5/T1.6): 截图库单一写入/两阶段回收，剪贴板负载分层与相对路径。
+MISSING|1|ScreenshotStore();
+EXTRA|1|explicit ScreenshotStore(std::wstring watch_folder = {});
+EXTRA|1|std::uint64_t reclaimed_files() const;
+MISSING|1|bool index_queued{false};
+MISSING|1|std::vector<std::wstring> pending_index;
+MISSING|1|std::wstring index_path;
+EXTRA|1|bool accept{false};
+EXTRA|1|std::size_t cache_chars{0};
+EXTRA|1|std::unique_ptr<IndexWriter> writer;
+EXTRA|1|std::wstring root;
+EXTRA|1|ClipTextAdmission EvaluateClipTextAdmission(std::size_t byte_count);
+EXTRA|1|inline constexpr std::size_t kTextCacheChars
+EXTRA|1|struct ClipTextAdmission
+EXTRA|1|bool IsSafeFileName(std::wstring_view name);
+
+# New headers: phase 1.
+EXTRA|1|file:src/platform/runtime/worker_thread.h
+EXTRA|1|file:src/platform/runtime/notify_target.h
+EXTRA|1|file:src/platform/storage/index_writer.h
+EXTRA|1|file:src/platform/storage/store_state.h
+EXTRA|1|file:src/platform/clipboard/clipboard_source.h
+
+# New headers: phase 2.
+EXTRA|2|file:src/ui/core/window/presence_controller.h
+EXTRA|2|file:src/ui/core/window/frame_driver.h
+EXTRA|2|file:src/ui/core/render/render_backend.h
+EXTRA|2|file:src/ui/core/render/resource_cache.h
+
+# New headers: phase 3.
+EXTRA|3|file:src/ui/island/island_host.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_view_port.h
+EXTRA|3|file:src/ui/island/island_timers.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_timers.h
+EXTRA|3|file:src/ui/core/window/window_timers.h
+EXTRA|3|file:src/app/host_services.h
+
+# 阶段 3（T3.0）：协作者读取三轴呈现状态，旧 presence() 枚举仅服务旧调用点。
+EXTRA|3|presence_axes_state()
+
+# 阶段 3（T3.9）：公开面基线解析修正后的一次性对账。
+# 原基线把 class X; 前置声明当作类定义，导致多数头文件记录缺失；修正后按文件登记阶段 1-3 的既有变更。
+EXTRA|3|file:src/app/app_constants.h
+EXTRA|3|file:src/app/catalog_monitor.h
+EXTRA|3|file:src/app/dock_actions.h
+EXTRA|3|file:src/app/icon_service.h
+EXTRA|3|file:src/app/island_coordinator.h
+EXTRA|3|file:src/app/library_service.h
+EXTRA|3|file:src/app/lifecycle_coordinator.h
+EXTRA|3|file:src/app/scene_controller.h
+EXTRA|3|file:src/app/tray_controller.h
+EXTRA|3|file:src/platform/desktop/window_state.h
+EXTRA|3|file:src/platform/immersive/immersive_classifier.h
+EXTRA|3|file:src/platform/immersive/immersive_facts.h
+EXTRA|3|file:src/platform/immersive/immersive_probe.h
+EXTRA|3|file:src/ui/core/composition/composition_strip_math.h
+EXTRA|3|file:src/ui/core/composition/composition_strip.h
+EXTRA|3|file:src/ui/core/composition/composition_surface.h
+EXTRA|3|file:src/ui/core/render/painter.h
+EXTRA|3|file:src/ui/core/theme/theme.h
+EXTRA|3|file:src/ui/core/window/composited_window.h
+EXTRA|3|file:src/ui/island/island_click_away_monitor.h
+EXTRA|3|file:src/ui/island/island_collaborator.h
+EXTRA|3|file:src/ui/island/island_content_controller.h
+EXTRA|3|file:src/ui/island/island_content_renderer.h
+EXTRA|3|file:src/ui/island/island_drop_controller.h
+EXTRA|3|file:src/ui/island/island_feedback.h
+EXTRA|3|file:src/ui/island/island_geometry.h
+EXTRA|3|file:src/ui/island/island_input.h
+EXTRA|3|file:src/ui/island/island_layout.h
+EXTRA|3|file:src/ui/island/island_marquee.h
+EXTRA|3|file:src/ui/island/island_menu_controller.h
+EXTRA|3|file:src/ui/island/island_presentation.h
+EXTRA|3|file:src/ui/island/island_renderer.h
+EXTRA|3|file:src/ui/island/island_signal_presenter.h
+EXTRA|3|file:src/ui/island/island_signal.h
+EXTRA|3|file:src/ui/island/island_state_machine.h
+EXTRA|3|file:src/ui/island/island_state.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_animator.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_collaborator.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_drop_controller.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_input_controller.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_menu_controller.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_preview_coordinator.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_renderer.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_state.h
+EXTRA|3|file:src/ui/taskbar/dock/dock_tooltip_controller.h
+EXTRA|3|file:src/ui/taskbar/preview/preview_thumbnail_layer.h
+MISSING|3|file:src/app/catalog_monitor.h
+MISSING|3|file:src/app/dock_actions.h
+MISSING|3|file:src/app/icon_service.h
+MISSING|3|file:src/app/island_coordinator.h
+MISSING|3|file:src/app/library_service.h
+MISSING|3|file:src/app/lifecycle_coordinator.h
+MISSING|3|file:src/app/scene_controller.h
+MISSING|3|file:src/app/tray_controller.h
+MISSING|3|file:src/platform/immersive/immersive_classifier.h
+MISSING|3|file:src/platform/immersive/immersive_probe.h
+MISSING|3|file:src/ui/core/composition/composition_strip.h
+MISSING|3|file:src/ui/core/composition/composition_surface.h
+MISSING|3|file:src/ui/core/render/painter.h
+MISSING|3|file:src/ui/core/theme/theme.h
+MISSING|3|file:src/ui/core/window/composited_window.h
+MISSING|3|file:src/ui/island/island_click_away_monitor.h
+MISSING|3|file:src/ui/island/island_content_controller.h
+MISSING|3|file:src/ui/island/island_content_renderer.h
+MISSING|3|file:src/ui/island/island_drop_controller.h
+MISSING|3|file:src/ui/island/island_feedback.h
+MISSING|3|file:src/ui/island/island_geometry.h
+MISSING|3|file:src/ui/island/island_input.h
+MISSING|3|file:src/ui/island/island_layout.h
+MISSING|3|file:src/ui/island/island_marquee.h
+MISSING|3|file:src/ui/island/island_menu_controller.h
+MISSING|3|file:src/ui/island/island_renderer.h
+MISSING|3|file:src/ui/island/island_signal_presenter.h
+MISSING|3|file:src/ui/island/island_state_machine.h
+MISSING|3|file:src/ui/taskbar/dock/dock_animator.h
+MISSING|3|file:src/ui/taskbar/dock/dock_drop_controller.h
+MISSING|3|file:src/ui/taskbar/dock/dock_input_controller.h
+MISSING|3|file:src/ui/taskbar/dock/dock_menu_controller.h
+MISSING|3|file:src/ui/taskbar/dock/dock_preview_coordinator.h
+MISSING|3|file:src/ui/taskbar/dock/dock_renderer.h
+MISSING|3|file:src/ui/taskbar/dock/dock_tooltip_controller.h
+
+# 阶段 4 新增头文件（T4.3/T4.6/T4.7/T4.8/T4.9/T4.10）：按文件整体登记。
+EXTRA|4|file:src/app/theme_menu.h
+EXTRA|4|file:src/base/bounded_map.h
+EXTRA|4|file:src/base/lifetime_token.h
+EXTRA|4|file:src/base/log_internal.h
+EXTRA|4|file:src/platform/immersive/immersive_schedule.h
+EXTRA|4|file:src/platform/media/async_wait.h
+# 阶段 4（T4.6）：共享 WIC 工厂创建次数诊断接口。
+EXTRA|4|WicFactoryCreationCount
+
+# 阶段 4（实机修复）：CF_DIB 位域布局解析（BI_BITFIELDS 标准 BGRA 掩码）。
+EXTRA|4|DibPixelLayout

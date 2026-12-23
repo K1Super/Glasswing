@@ -12,6 +12,8 @@ class StagingStore {
 public:
     store::ReadStatus Load(const std::wstring& path);
     bool Save() const;
+    // 加载阶段探测的写权限：只读或被占用时本次会话拒绝保存。
+    bool writable() const { return writable_; }
     std::vector<std::wstring> Serialize() const;
 
     const std::vector<std::wstring>& items() const { return items_; }
@@ -25,6 +27,8 @@ public:
 private:
     std::vector<std::wstring> items_;
     std::wstring path_;
+    mutable bool writable_{true};
+    mutable bool index_ok_{false};
 };
 
 }  // namespace gw

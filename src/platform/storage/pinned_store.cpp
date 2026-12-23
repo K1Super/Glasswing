@@ -1,9 +1,12 @@
 #include "platform/storage/pinned_store.h"
 
+#include "base/log.h"
 #include "platform/shell/app_identity.h"
 #include "platform/storage/store_format.h"
+#include "platform/storage/store_state.h"
 
 #include <algorithm>
+#include <filesystem>
 
 namespace gw {
 namespace {
@@ -38,15 +41,18 @@ bool SameKey(const std::wstring& left, const std::wstring& right) {
 store::ReadStatus PinnedStore::Load(const std::wstring& path) {
     path_ = path;
     items_.clear();
-    const auto read = store::ReadLines(path);
-    if (read.status != store::ReadStatus::Ok) {
-        return read.status;
+    const std::wstring root = std::filesystem::path(path).parent_path().wstring();
+    const store::StoreLoad load =
+        store::LoadStore(root, path, [](const std::vector<std::wstring>& lines) {
+            return !lines.empty() && lines.front() == kHeader;
+        });
+    writable_ = load.writable;
+    index_ok_ = load.index_ok;
+    if (load.status != store::ReadStatus::Ok) {
+        return load.status;
     }
-    if (read.lines.front() != kHeader) {
-        return store::ReadStatus::Malformed;
-    }
-    for (size_t i = 1; i < read.lines.size(); ++i) {
-        const auto fields = Split(read.lines[i]);
+    for (size_t i = 1; i < load.lines.size(); ++i) {
+        const auto fields = Split(load.lines[i]);
         if (fields.size() != kFieldCount || fields[0] != L"item") {
             continue;
         }
@@ -71,7 +77,15 @@ bool PinnedStore::Save() const {
     if (path_.empty()) {
         return false;
     }
-    return store::WriteLines(path_, Serialize());
+    if (!writable_) {
+        Log::Error("固定项存储不可写，拒绝保存");
+        return false;
+    }
+    const bool ok = store::WriteLines(path_, Serialize());
+    if (ok) {
+        index_ok_ = true;
+    }
+    return ok;
 }
 
 std::vector<std::wstring> PinnedStore::Serialize() const {

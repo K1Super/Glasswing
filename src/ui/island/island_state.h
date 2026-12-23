@@ -1,0 +1,346 @@
+#pragma once
+
+// 灵动岛十域状态：按域聚合的普通结构体，无窗口依赖、无系统调用。
+// 写入者见 docs/top-tier-production-plan.md D3.2；协作者通过构造注入引用访问。
+#include "platform/desktop/pointer_watch.h"
+#include "platform/media/media_session.h"
+#include "ui/core/motion/entrance_timeline.h"
+#include "ui/core/motion/hover_fade.h"
+#include "ui/core/motion/logo_motion.h"
+#include "ui/core/theme/theme.h"
+#include "ui/island/island_layout.h"
+#include "ui/island/island_signal.h"
+
+#include <d2d1.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace gw {
+
+class ClipboardHistory;
+class FileStatusCache;
+class IslandClickAwayMonitor;
+class IslandContentController;
+class IslandContentRenderer;
+class IslandDropController;
+class IslandDropTarget;
+class IslandFeedback;
+class IslandGeometry;
+class IslandInput;
+class IslandMarquee;
+class IslandMenuController;
+class IslandRenderer;
+class IslandSignalPresenter;
+class IslandStateMachine;
+class IconCache;
+class MediaSession;
+class MenuWindow;
+class ScreenshotStore;
+class ShellEnvironmentCache;
+class StagingStore;
+struct IslandActions;
+
+// 复位变体：Compact 保留窗口可见性；Modal 用于沉浸抑制；Hidden 为硬隐藏。
+enum class ResetKind { Compact, Modal, Hidden };
+
+// 延迟命令：拖出模态循环内到达的呈现边沿只入队，收口后统一结算。
+struct DeferredCommand {
+    enum class Kind { HardHide, ExitHide, PlainHide, ImmersionHide, Restore, QuitBegin };
+    Kind kind{Kind::Restore};
+    float time_scale{1.0f};
+};
+
+// 入队规则：硬隐藏/退出清空队列并拒绝之后的恢复；恢复只取消此前的隐藏；
+// 隐藏放弃待定恢复。结算优先级：硬隐藏 > 退出/普通隐藏 > 抑制隐藏 > 恢复。
+class DeferredQueue {
+public:
+    void Clear() { commands_.clear(); }
+    bool empty() const { return commands_.empty(); }
+    std::size_t size() const { return commands_.size(); }
+    void Push(DeferredCommand command);
+    // 取出一条按优先级选出的命令并清空队列；空队列返回 false
+    bool Resolve(DeferredCommand* command);
+
+private:
+    std::vector<DeferredCommand> commands_;
+};
+
+// 呈现域：三态形变、入场时间线、自动隐藏位移、闲置与延迟命令。
+struct PresentationState {
+    void Reset(ResetKind kind);
+
+    IslandState state_{IslandState::Compact};
+    IslandState from_state_{IslandState::Compact};
+    IslandState to_state_{IslandState::Compact};
+    IslandMetrics metrics_{};
+    IslandMetrics metrics_from_{};
+    float morph_t_{1.0f};
+    double morph_started_{0.0};
+    float morph_duration_{0.24f};
+    bool morphing_{false};
+    EntranceTimeline entrance_{};
+    bool exit_slide_pending_{false};
+    // 自动隐藏位移：0 为完整呈现，1 为只留顶端边缘条
+    float dock_hidden_{0.0f};
+    float dock_hidden_target_{0.0f};
+    float dock_anim_from_{0.0f};
+    float dock_anim_duration_{0.44f};
+    double dock_anim_started_{0.0};
+    double idle_from_{0.0};
+    bool visible_{false};
+    bool quitting_{false};
+    bool immersive_suppressed_{false};
+    LogoMotion logo_motion_{};
+    // 拖出模态循环内到达的边沿：只入队，收口后由协调者统一结算
+    DeferredQueue deferred_{};
+    bool theme_apply_deferred_{false};
+};
+
+// 手势域：按下、悬停意图、滚动拖动、seek 与按压快照。
+struct GestureState {
+    void Reset(ResetKind kind);
+
+    IslandHit pressed_hit_{};
+    bool pressed_{false};
+    bool press_inside_{false};
+    float press_x_{0.0f};
+    float press_y_{0.0f};
+    float press_scroll_{0.0f};
+    // 暂存格按下时的路径快照：拖出只依赖快照，不依赖可能变化的格子索引
+    std::wstring pressed_file_;
+    bool dragging_scroll_{false};
+    float drag_last_y_{0.0f};
+    double drag_last_ms_{0.0};
+    // 出界起点：每次指针从窗口内移到窗口外都重新记录
+    bool outside_seen_{false};
+    float outside_origin_x_{0.0f};
+    float outside_origin_y_{0.0f};
+    bool seeking_{false};
+    double seek_fraction_{0.0};
+    HoverFade hover_{};
+    int hover_id_{-1};
+    // 悬停条目索引：列表页为行号，暂存网格页为格子索引
+    int hover_row_{-1};
+    bool cursor_inside_{false};
+    float cursor_x_{0.0f};
+    float cursor_y_{0.0f};
+    bool hover_enter_armed_{false};
+    bool hover_leave_armed_{false};
+    bool hover_audit_armed_{false};
+    // 悬停意图锚点：只有明显位移才重新计时，小幅抖动不打断展开
+    float hover_intent_x_{0.0f};
+    float hover_intent_y_{0.0f};
+    bool hover_intent_valid_{false};
+    double hover_inside_since_{0.0};
+    bool peek_suppressed_{false};
+    // 顶端热区：壳体收进屏幕顶端后，光标落在边缘条上即视为与岛交互
+    bool top_hot_zone_{false};
+    // 恢复展示时若光标已停在岛体上，必须离开再进入才允许悬停速览
+    bool resume_hover_guard_{false};
+};
+
+// 信号域：复制/截图紧凑提示的相位、文案、退场基准与待定槽。
+struct SignalState {
+    void Reset(ResetKind kind);
+
+    SignalPhase signal_phase_{SignalPhase::Idle};
+    CaptureNotice signal_notice_{};
+    SignalText signal_text_{};
+    SignalText signal_prev_text_{};
+    double signal_enter_started_{0.0};
+    double signal_text_started_{0.0};
+    float signal_resident_from_alpha_{1.0f};
+    float signal_prev_title_alpha_{0.0f};
+    float signal_prev_detail_alpha_{0.0f};
+    float signal_prev_title_shift_{0.0f};
+    float signal_prev_detail_shift_{0.0f};
+    double signal_hold_until_{0.0};
+    double signal_exit_started_{0.0};
+    SignalFrame signal_exit_start_{};
+    double signal_gesture_started_{0.0};
+    SignalPendingSlot pending_slot_{};
+    // 沉浸抑制期间到达的截图通知：抑制快速退出时恢复补提示
+    SignalPendingSlot suppressed_screenshot_slot_{};
+    bool signal_has_pending_{false};
+    bool woke_for_signal_{false};
+    bool signal_interacted_{false};
+    bool morph_from_signal_{false};
+    double signal_handoff_started_{0.0};
+    SignalSnapshot signal_snapshot_{};
+    bool has_pending_state_after_handoff_{false};
+    IslandState pending_state_after_handoff_{IslandState::Compact};
+    bool signal_marquee_frozen_{false};
+    double marquee_freeze_started_{0.0};
+};
+
+// 反馈域：复制反馈与 toast。
+struct FeedbackState {
+    void Reset(ResetKind kind);
+
+    std::uint64_t copied_id_{0};
+    double copied_until_{0.0};
+    // 截图与剪贴板是两套独立 id 空间：复制反馈必须分开保存
+    std::uint64_t copied_shot_id_{0};
+    double copied_shot_until_{0.0};
+    std::wstring toast_text_;
+    bool toast_success_{false};
+    double toast_started_{0.0};
+    double toast_until_{0.0};
+};
+
+// 内容域：页签、列表滚动、滚动动画与图标请求。
+struct ContentState {
+    void Reset(ResetKind kind);
+
+    IslandTab tab_{IslandTab::Media};
+    float scroll_[kIslandTabCount]{};
+    float scroll_target_[kIslandTabCount]{};
+    float scroll_velocity_{0.0f};
+    double tab_transition_started_{0.0};
+    bool tab_transition_active_{false};
+    // 最近一次已消费的截图条目结构版本：仅在行索引变化时撤销按下目标
+    std::uint64_t shot_structure_revision_{0};
+    // 已发起请求的图标键（含尺寸）：DPI 变化后旧键不影响新尺寸的提取
+    std::vector<std::wstring> requested_icons_;
+};
+
+// 拖放域：外部拖入、拖出模态与临时切页。
+struct DropState {
+    void Reset(ResetKind kind);
+
+    // 拖出会话状态：active 只在 DoDragDrop 执行期间为真
+    bool drag_out_active_{false};
+    bool drag_out_blocked_{false};
+    bool drop_active_{false};
+    bool drop_acceptable_{false};
+    std::vector<std::wstring> drop_paths_;
+    IslandDropTarget* drop_target_{nullptr};
+    bool drop_registered_{false};
+    IslandTab drag_previous_tab_{IslandTab::Media};
+    bool drag_tab_switched_{false};
+};
+
+// 关闭观察域：面板外按下与释放的会话状态。
+struct CloseSessionState {
+    PointerWatch click_away_watch_{};
+    bool click_away_armed_{false};
+    bool click_away_hook_{false};
+    bool click_away_press_outside_{false};
+    bool click_away_drag_seen_{false};
+    // 以菜单为起点的按压不关闭面板：菜单自身负责关闭
+    bool click_away_menu_gesture_{false};
+    bool click_away_button_down_{false};
+    POINT click_away_press_screen_{};
+    unsigned long long click_away_session_{0};
+    unsigned long long click_away_serial_{0};
+};
+
+// 菜单会话域：共用玻璃菜单窗口的挂载与打开状态。
+struct MenuSessionState {
+    MenuWindow* menu_{nullptr};
+};
+
+// 外观域：主题解析结果与语义色板。
+struct AppearanceState {
+    ThemeKind kind_{ThemeKind::Adaptive};
+    Tone system_tone_{Tone::Dark};
+    Tone preferred_tone_{Tone::Dark};
+    SceneSample capsule_scene_{};
+    SceneSample panel_scene_{};
+    IslandPalette island_{};
+};
+
+// 条带请求：由绘制帧登记，DrawCompositorLayers 落地到合成器。
+struct MarqueeStripRequest {
+    bool visible{false};
+    std::wstring title;
+    float text_width{0.0f};
+    float left{0.0f};
+    float top{0.0f};
+    float width{0.0f};
+    float height{0.0f};
+    D2D1_COLOR_F color{};
+};
+
+// 轮播域：长曲目标题测宽、条带相位与栅格缓存键。
+struct MarqueeState {
+    std::wstring marquee_title_;
+    float marquee_text_width_{0.0f};
+    double marquee_started_{0.0};
+    MarqueeStripRequest marquee_request_{};
+    bool marquee_content_valid_{false};
+    std::wstring marquee_raster_title_;
+    float marquee_raster_width_{0.0f};
+    float marquee_raster_cycle_{0.0f};
+    float marquee_raster_height_{0.0f};
+    unsigned marquee_raster_dpi_{0};
+    D2D1_COLOR_F marquee_raster_color_{};
+    bool marquee_poll_armed_{false};
+    unsigned marquee_poll_ms_{0};
+    bool marquee_static_repaint_{false};
+    bool marquee_strip_running_{false};
+};
+
+// 媒体域：媒体快照、封面槽、乐观播放态与 seek 提交窗口。
+struct MediaState {
+    // has_artwork 由协调者按当前媒体快照给出：复位即吸附，避免下一次展示带入场过渡
+    void Reset(ResetKind kind, bool has_artwork);
+
+    MediaSnapshotRef media_snapshot_{};
+    float artwork_span_{0.0f};
+    float artwork_span_target_{0.0f};
+    float artwork_span_from_{0.0f};
+    double artwork_span_started_{0.0};
+    double pending_seek_seconds_{-1.0};
+    double pending_seek_until_{0.0};
+    bool optimistic_active_{false};
+    bool optimistic_playing_{false};
+    double optimistic_until_{0.0};
+};
+
+struct IslandDomains {
+    PresentationState presentation;
+    GestureState gesture;
+    SignalState signal;
+    FeedbackState feedback;
+    ContentState content;
+    DropState drop;
+    CloseSessionState close_session;
+    MenuSessionState menu_session;
+    AppearanceState appearance;
+    MarqueeState marquee;
+    MediaState media;
+};
+
+// 协作者可用的平台服务：只读引用，生命周期由应用层持有。
+struct IslandServices {
+    MediaSession& media;
+    ClipboardHistory& clipboard;
+    ScreenshotStore& screenshots;
+    StagingStore& staging;
+    IconCache& icons;
+    ShellEnvironmentCache& environment;
+    FileStatusCache& file_status;
+    // 动作表单由应用层在窗口创建后注入，动作触发时必然已就绪
+    IslandActions* actions{nullptr};
+};
+
+// 协作者之间的窄接口：由协调者在构造完成后一次性接线，禁止跨域直接访问状态。
+struct IslandPeers {
+    IslandStateMachine* state_machine{nullptr};
+    IslandGeometry* geometry{nullptr};
+    IslandInput* input{nullptr};
+    IslandRenderer* renderer{nullptr};
+    IslandContentRenderer* content_renderer{nullptr};
+    IslandMarquee* marquee{nullptr};
+    IslandSignalPresenter* signal_presenter{nullptr};
+    IslandFeedback* feedback{nullptr};
+    IslandContentController* content_controller{nullptr};
+    IslandDropController* drop_controller{nullptr};
+    IslandClickAwayMonitor* click_away{nullptr};
+    IslandMenuController* menu_controller{nullptr};
+};
+
+}  // namespace gw

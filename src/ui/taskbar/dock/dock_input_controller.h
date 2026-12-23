@@ -1,15 +1,17 @@
 #pragma once
 
+#include "ui/taskbar/dock/dock_collaborator.h"
+
 #include <windows.h>
 
 namespace gw {
 
-class DockWindow;
 
 // 输入协作者：命中、悬停、按下、滚动、拖放排序与捕获。
-class DockInputController {
+class DockInputController : public DockCollaborator {
 public:
-    explicit DockInputController(DockWindow& owner) : owner_(owner) {}
+    DockInputController(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers)
+        : DockCollaborator(domains, view, services, peers) {}
 
     bool HitTest(POINT client) const;
     bool IsInteractive(POINT client) const;
@@ -29,8 +31,6 @@ public:
     bool ReleasedOutside(POINT client) const;
     void CancelInteraction();
 
-private:
-    DockWindow& owner_;
 };
 
 }  // namespace gw

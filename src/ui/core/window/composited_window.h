@@ -2,9 +2,14 @@
 
 #include "ui/core/geometry/geometry.h"
 #include "ui/core/render/graphics.h"
+#include "ui/core/render/render_backend.h"
+#include "ui/core/motion/frame_clock.h"
 #include "ui/core/motion/motion.h"
 #include "ui/core/theme/theme.h"
 #include "ui/core/theme/theme_transition.h"
+#include "ui/core/window/frame_driver.h"
+#include "ui/core/window/presence_controller.h"
+#include "ui/core/window/window_timers.h"
 
 #include <windows.h>
 #include <wrl/client.h>
@@ -17,10 +22,15 @@ namespace gw {
 
 class CompositorSurface;
 class Painter;
+class RenderBackend;
 
 class CompositedWindow {
 public:
     CompositedWindow(Graphics& graphics, std::wstring class_name);
+    // 测试 seam：注入渲染后端；空指针时使用窗口默认实现（托管组合资源）
+    CompositedWindow(Graphics& graphics,
+                     std::wstring class_name,
+                     std::unique_ptr<RenderBackend> backend);
     virtual ~CompositedWindow();
 
     CompositedWindow(const CompositedWindow&) = delete;
@@ -37,34 +47,13 @@ public:
     // 取消尚未触发的设备恢复重试：隐藏与抑制期间不得重新布防定时器。
     void CancelDeviceRetry();
 
-    // 原点呈现：浮层围绕屏幕上的锚点缩放并渐变，从入口位置生长而出、收回入口位置。
-    // 圆角窗口区域随窗口矩形同步变化，全程与内容保持同形。
-    // 缩放由合成视觉对完整尺寸内容统一施加，窗口逐帧变化不会触发内容重栅格化。
-    // 面板等容器使用该形式；提示与预览卡等一次性阅读内容应改用 RevealFadeIn。
-    enum class Presence { Hidden, Appearing, Shown, Leaving };
-    void RevealIn(POINT anchor_screen,
-                  float start_scale = motion::timing::kRevealStartScale,
-                  float duration_seconds = motion::timing::kRevealInSeconds);
-    // 内容型浮层：入场固定为完整尺寸，只做不透明度淡入，避免逐帧缩放导致内容
-    // 重新栅格化抖动；退场途中重新出现只衔接透明度，内容不会被窗口边界裁切。
-    void RevealFadeIn(POINT anchor_screen,
-                      float duration_seconds = motion::timing::kRevealInSeconds);
-    void RevealOut();
-    // 跳过退场动画直接消失，用于窗口即将销毁等不能保留动画的场景
-    void RevealOutNow();
-    Presence presence() const { return presence_; }
+    // 呈现事件：Show 开始入场（Reveal 缩放或 Slide 位移），Exit 开始退场。
+    // immediate 跳过动画直接收敛；呈现三轴与时间推进由 PresenceController 独占。
+    void Show(const ShowRequest& request);
+    void Exit(const ExitSpec& exit);
     // 逻辑可见：入场中与已呈现均为可见，退场一开始即视为已关闭
     bool presented() const;
-    bool leaving() const { return presence_ == Presence::Leaving; }
-
-    // 竖直滑动：窗口从 hide_offset_px 指定的隐藏位置滑入既定位置，
-    // 或滑回该位置后隐藏；偏移为正表示隐藏位置在既定位置下方。
-    // 时长可由调用方指定，入场编排与联动退场需要与其它窗口对齐节奏。
-    void SlideIn(int hide_offset_px,
-                 float duration_seconds = motion::timing::kSlideInSeconds);
-    // hide_offset_px 为 0 时沿用入场偏移；退场行程大于入场时需要显式给出
-    void SlideOut(float duration_seconds = motion::timing::kSlideOutSeconds,
-                  int hide_offset_px = 0);
+    bool leaving() const;
 
     // 窗口区域只负责把浮层裁成圆角形状，玻璃材质由各窗口按语义色板绘制。
     void SetGlassFrameInset(float inset_dip, float radius_dip);
@@ -150,12 +139,13 @@ protected:
     void StartFrames();
     void StopFrames();
     bool frames_running() const { return frames_running_; }
+    // 帧场景类别：基类单一帧循环按窗口类别参数化停止条件
+    virtual FrameSceneKind frame_scene_kind() const { return FrameSceneKind::Generic; }
+    // 阶段 3 端口读取源：协作者按三轴状态判断交互资格，旧 presence() 枚举只服务旧调用点
+    PresenceState presence_axes_state() const { return presence_controller_.state(); }
     // 复位一次性鼠标离开跟踪：几何变化或系统漏发 WM_MOUSELEAVE 后，
     // 下一次 WM_MOUSEMOVE 会重新注册，避免悬停状态永久停留
     void ResetMouseTracking() { tracking_mouse_ = false; }
-    // 滑动式呈现不经过 Reveal 状态机，展示后仍需标记为已呈现：
-    // 命中测试与输入守卫以 presence 判定当前窗口是否可交互
-    void MarkShown() { presence_ = Presence::Shown; }
     virtual bool OnFrame(float) { return false; }
     // 令牌采样落地后的回调：窗口可在此同步窗口之外的内容（例如缩略图宿主底色）。
     virtual void OnThemeApplied(const ThemeTokens&) {}
@@ -165,11 +155,11 @@ protected:
     virtual void OnRevealFrame(float, float) {}
     // 退场动画结束且窗口已隐藏，用于释放只在呈现期间存在的外部内容
     virtual void OnRevealEnded() {}
-    float reveal_alpha() const { return reveal_alpha_; }
+    float reveal_alpha() const { return presence_controller_.reveal_alpha(); }
     // 浮层定位到目标显示器时同步真实 DPI，呈现过程中有效 DPI 由呈现帧计算
     void SetMonitorDpi(unsigned dpi) {
         dpi_ = dpi;
-        if (presence_ != Presence::Appearing && presence_ != Presence::Leaving) {
+        if (!presence_controller_.reveal_animating()) {
             effective_dpi_ = dpi;
         }
     }
@@ -178,6 +168,8 @@ protected:
     HWND hwnd_{nullptr};
     unsigned dpi_{96};
 private:
+    class WindowBackend;
+
     friend void RegisterCompositedWindow(CompositedWindow* window);
     friend void UnregisterCompositedWindow(CompositedWindow* window);
     friend void NotifyDeviceLost(Graphics& graphics, CompositedWindow* initiator);
@@ -196,27 +188,28 @@ private:
     void Render();
     // 只释放设备相关组合资源与绘制器，严禁触碰呈现/滑动/区域状态
     void ReleaseDeviceResources();
+    // 只释放表面资源：失败域为 Surface 时不得连带重建目标与绘制器
+    void ReleaseSurfaceResources();
     void ScheduleDeviceRetry(unsigned delay_ms);
     void OnDeviceRestored();
-    // 非设备丢失类绘制失败：整体丢弃设备相关资源并退避重建，避免逐帧重复同一失败
-    void HandleDrawFailure(HRESULT hr, const char* stage);
-    void BeginReveal(POINT anchor_screen,
-                     float start_scale,
-                     float duration_seconds,
-                     bool scale_content);
-    bool StepReveal();
+    // 非设备丢失类绘制失败：按失败域执行最小重建，避免一失败就整设备重建
+    void HandleDrawFailure(HRESULT hr, DrawFailureDomain domain, const char* stage);
+    // 合成器后端整体回退到 IDComposition 路径（只回退一次）
+    void FallbackBackend();
+    // 应用呈现状态机返回的副作用：顺序固定，保证先定位/绘制再显示
+    void ApplyPresenceOutcome(const PresenceOutcome& outcome, bool notify = true);
+    // 按当前运动类型同步几何：Reveal 走缩放矩形，Slide 走位移，静态走完整矩形
+    void ApplyPresenceGeometry();
+    void ApplyFinalBounds();
     void ApplyRevealBounds();
-    bool StepSlide();
     void ApplySlide();
     void AdvanceFrame();
+    // 帧驱动唯一入口：登记脏类型并执行一次绘制；重入时只保留脏标记
+    void DrawNow(DrawDirty dirty);
+    void StepDraw();
     bool ApplyRegionBlur();
     void DisableRegionBlur();
     void ApplyThemeSample(double now);
-
-    static constexpr UINT kFrameTimerId = 0x7FA0;
-    static constexpr UINT kDeviceRetryTimerId = 0x7FA1;
-
-    enum class Slide { Rest, Entering, Leaving };
 
     struct GlassFrame {
         bool valid{false};
@@ -227,6 +220,10 @@ private:
     };
 
     std::wstring class_name_;
+    // 渲染后端：默认实现对窗口组合资源的托管包装，可注入测试 spy
+    std::unique_ptr<RenderBackend> backend_;
+    // 按失败域独立计数的重建策略
+    DrawFailureTracker failure_tracker_;
     Microsoft::WRL::ComPtr<IDCompositionTarget> target_;
     Microsoft::WRL::ComPtr<IDCompositionVisual> visual_;
     Microsoft::WRL::ComPtr<IDCompositionSurface> surface_;
@@ -237,6 +234,8 @@ private:
     // 绘制器缓存归属图形设备代际，表面容量变化与渲染目标变化不失效
     std::unique_ptr<Painter> painter_;
     std::uint64_t device_generation_{0};
+    // 表面所属设备代际：表面失败重建时不牵连目标
+    std::uint64_t surface_generation_{0};
     int surface_width_{0};
     int surface_height_{0};
     GlassFrame glass_frame_;
@@ -253,41 +252,24 @@ private:
     bool blur_warned_{false};
     ThemeTokens theme_tokens_{};
     ThemeTransition theme_transition_{};
-    Presence presence_{Presence::Hidden};
+    // 呈现三轴与进度由状态机独占；窗口只消费快照并按副作用执行动作
+    PresenceController presence_controller_;
     RECT final_rect_{};
     // 帧循环内的尺寸变化先完成新尺寸内容绘制，再在 Render 提交前统一写入窗口
     RECT pending_rect_{};
     bool bounds_pending_{false};
     bool applying_bounds_{false};
-    POINT reveal_anchor_{};
-    double reveal_started_{0.0};
-    // 本次入场时长；内容型浮层可用更短的纯淡入，与面板生长动画解耦
-    float reveal_duration_{motion::timing::kRevealInSeconds};
-    // true 为缩放生长呈现；false 为纯淡入呈现，几何全程固定完整尺寸
-    bool reveal_scale_{true};
-    float reveal_from_{1.0f};
-    float reveal_alpha_from_{1.0f};
-    float reveal_progress_{1.0f};
-    float reveal_alpha_{1.0f};
     float render_alpha_{1.0f};
     unsigned effective_dpi_{96};
     bool reveal_stepping_{false};
-    Slide slide_{Slide::Rest};
-    int slide_hide_offset_{0};
-    // 本次滑动的时长：由调用方指定，入场与联动退场据此对齐
-    float slide_duration_{motion::timing::kSlideInSeconds};
-    float slide_from_{1.0f};
-    float slide_offset_{0.0f};
-    double slide_started_{0.0};
     double frame_last_{0.0};
     bool frames_running_{false};
     bool timer_frames_{false};
-    // 帧循环期间的脏标记：同一帧内的多次刷新与尺寸变化合并成一次整面绘制
-    bool render_pending_{false};
+    // 帧节拍订阅：停表即退订，窗口销毁后不会再收到节拍消息
+    FrameClock::Subscription frame_clock_subscription_;
+    // 帧驱动：同一帧内的多次刷新与尺寸变化合并成一次整面绘制
+    FrameDriver frame_driver_;
     bool tracking_mouse_{false};
-    // 绘制失败节流：同一错误码只在首次与长间隔时记录，避免失败循环刷爆日志
-    HRESULT last_failure_hr_{S_OK};
-    unsigned failure_count_{0};
 };
 
 // 设备恢复协调：窗口构造/析构自注册；任一窗口检测到设备丢失时，

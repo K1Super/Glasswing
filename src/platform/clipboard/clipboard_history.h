@@ -3,6 +3,7 @@
 #include "platform/capture/capture_notice.h"
 #include "platform/clipboard/clipboard_index.h"
 #include "platform/capture/screenshot_index.h"
+#include "platform/runtime/notify_target.h"
 #include "base/image.h"
 
 #include <windows.h>
@@ -113,7 +114,8 @@ private:
     void Prune();
     void CleanupOrphanPayloads();
     std::vector<std::wstring> BuildIndexLines() const;
-    void SaveIndex();
+    // 退出路径的同步收尾：显式 500ms 预算，禁止直接写索引文件
+    void FlushIndexNow();
     void SaveIndexAsync();
     void DeletePayloadsAsync(std::vector<std::wstring> paths);
     void Notify();
@@ -123,6 +125,10 @@ private:
     std::wstring root_;
     std::wstring index_path_;
     HWND notify_{nullptr};
+    // 后台结果只持有通知目标：停止或窗口重建后不再向旧句柄投递
+    std::shared_ptr<NotifyTarget> target_;
+    // 索引版本：只在界面线程递增，IndexWriter 据此拒绝旧快照
+    std::uint64_t index_version_{0};
     std::uint64_t revision_{0};
     std::uint64_t next_id_{1};
     bool started_{false};

@@ -1,15 +1,17 @@
 #pragma once
 
+#include "ui/island/island_collaborator.h"
+
 #include <windows.h>
 
 namespace gw {
 
-class IslandWindow;
 
 // 点击空白关闭协作者：全局钩子 + 轮询兜底。
-class IslandClickAwayMonitor {
+class IslandClickAwayMonitor : public IslandCollaborator {
 public:
-    explicit IslandClickAwayMonitor(IslandWindow& owner) : owner_(owner) {}
+    IslandClickAwayMonitor(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     bool ScreenPointInside(POINT screen) const;
     bool ClickAwayGestureBusy() const;
@@ -22,8 +24,6 @@ public:
     void NotifyDragSeen();
     void NotifyMenuGesture();
 
-private:
-    IslandWindow& owner_;
 };
 
 }  // namespace gw

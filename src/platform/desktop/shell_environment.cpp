@@ -1,5 +1,8 @@
 #include "platform/desktop/shell_environment.h"
 
+#include "base/log.h"
+#include "platform/runtime/notify_target.h"
+
 #include <shlobj.h>
 #include <shellapi.h>
 
@@ -8,7 +11,6 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
-#include <thread>
 
 namespace gw {
 namespace {
@@ -88,7 +90,7 @@ struct ShellEnvironmentCache::State {
     bool notify_pending{false};
     // 采集期间出现更新请求（失效或 DPI 提示）时递增，过期采集结果必须丢弃
     uint64_t request_epoch{0};
-    HWND notify{nullptr};
+    std::shared_ptr<NotifyTarget> target{std::make_shared<NotifyTarget>()};
     UINT message{0};
 };
 
@@ -104,17 +106,18 @@ void ShellEnvironmentCache::Start(HWND notify, UINT message) {
     }
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
-        state_->notify = notify;
+        state_->target->Bind(notify, NotifyTarget::NextGeneration());
         state_->message = message;
-        if (worker_.joinable() || !state_->alive) {
+        if (worker_.started() || !state_->alive) {
             return;
         }
         state_->stop = false;
         state_->dirty = true;
     }
-    try {
-        worker_ = std::thread(&ShellEnvironmentCache::RunWorker, state_);
-    } catch (...) {
+    auto state = state_;
+    if (!worker_.Start([state](std::shared_ptr<WorkerToken> token) {
+            RunWorker(state, std::move(token));
+        })) {
         std::lock_guard<std::mutex> lock(state_->mutex);
         state_->alive = false;
     }
@@ -128,19 +131,15 @@ void ShellEnvironmentCache::Stop() {
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
         state_->stop = true;
-        state_->notify = nullptr;
+        state_->target->Revoke();
         state_->message = 0;
         state_->alive = false;
     }
     state_->cv.notify_all();
-    if (worker_.joinable()) {
-        const HANDLE handle = static_cast<HANDLE>(worker_.native_handle());
-        if (WaitForSingleObject(handle, 500) == WAIT_OBJECT_0) {
-            worker_.join();
-        } else {
-            // 跨进程外壳查询无超时控制：超时分离线程，状态由共享对象保持到线程自然退出。
-            worker_.detach();
-        }
+    worker_.RequestStop();
+    if (worker_.started() && worker_.JoinFor(500) == WorkerThread::JoinResult::Detached) {
+        // 跨进程外壳查询无超时控制：超时分离线程，状态由共享对象保持到线程自然退出。
+        Log::Warn("外壳环境采集线程未在预算内退出，已分离");
     }
 }
 
@@ -186,14 +185,15 @@ void ShellEnvironmentCache::Invalidate() {
     state_->cv.notify_all();
 }
 
-void ShellEnvironmentCache::RunWorker(std::shared_ptr<State> state) {
+void ShellEnvironmentCache::RunWorker(std::shared_ptr<State> state,
+                                      std::shared_ptr<WorkerToken> token) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto next_refresh = std::chrono::steady_clock::now();
     for (;;) {
         uint64_t epoch = 0;
         {
             std::unique_lock<std::mutex> lock(state->mutex);
-            if (state->stop) {
+            if (state->stop || token->stop.load()) {
                 break;
             }
             if (!state->dirty) {
@@ -224,16 +224,18 @@ void ShellEnvironmentCache::RunWorker(std::shared_ptr<State> state) {
                 if (changed) {
                     state->env = fresh;
                     state->valid = true;
-                    if (state->notify != nullptr && state->message != 0) {
+                    if (state->message != 0 && !token->readonly.load()) {
                         state->notify_pending =
-                            PostMessageW(state->notify, state->message, 0, 0) == FALSE;
+                            !state->target->Post(state->message, 0, 0,
+                                                 state->target->generation());
                     } else {
                         state->notify_pending = false;
                     }
-                } else if (state->notify_pending && state->notify != nullptr &&
-                           state->message != 0) {
+                } else if (state->notify_pending && state->message != 0 &&
+                           !token->readonly.load()) {
                     state->notify_pending =
-                        PostMessageW(state->notify, state->message, 0, 0) == FALSE;
+                        !state->target->Post(state->message, 0, 0,
+                                             state->target->generation());
                 }
                 retry_notify = state->notify_pending;
             }

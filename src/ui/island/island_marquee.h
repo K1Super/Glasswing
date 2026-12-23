@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/core/geometry/geometry.h"
+#include "ui/island/island_collaborator.h"
 
 #include <windows.h>
 
@@ -10,52 +11,24 @@
 
 namespace gw {
 
-class IslandWindow;
 class Painter;
 
-// 合成器条带轮播后端状态。
-enum class MarqueeBackend { Unavailable, Pending, Ready };
-
-// 条带请求：由绘制帧登记，DrawCompositorLayers 落地到合成器。
-struct MarqueeStripRequest {
-    bool visible{false};
-    std::wstring title;
-    float text_width{0.0f};
-    float left{0.0f};
-    float top{0.0f};
-    float width{0.0f};
-    float height{0.0f};
-    D2D1_COLOR_F color{};
-};
-
-// 绘制帧消费的轮播裁决结果：条带归属、整窗回退滚动与测宽/相位。
-struct MarqueeDrawState {
-    bool strip{false};
-    bool strip_owns{false};
-    bool scroll{false};
-    float measured_width{0.0f};
-    float cycle{0.0f};
-    double elapsed{0.0};
-};
-
-// 轮播协作者：请求登记、栅格缓存、轮询与冻结补偿。
-class IslandMarquee {
+// 轮播协作者：请求登记、栅格缓存、轮询、条带重建与冻结补偿。
+class IslandMarquee : public IslandCollaborator {
 public:
-    explicit IslandMarquee(IslandWindow& owner) : owner_(owner) {}
+    IslandMarquee(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     void BeginFrame();
-    double FreezeStarted() const;
-    MarqueeDrawState RegisterFrameRequest(Painter& painter,
-                                          const std::wstring& title,
-                                          float text_left,
-                                          float text_span,
-                                          const RectF& title_band,
-                                          float content,
-                                          bool media,
-                                          bool freeze_marquee,
-                                          double frozen_clock);
-    MarqueeBackend MarqueeBackendState();
-    bool MarqueeStripStable() const;
+    // 登记本帧轮播需求：返回 true 表示条带已接管标题，
+    // 绘制层不再绘制静态省略号；其余情况一律静态呈现，不产生应用帧
+    bool RegisterFrameRequest(Painter& painter,
+                              const std::wstring& title,
+                              float text_left,
+                              float text_span,
+                              const RectF& title_band,
+                              float content,
+                              bool freeze_marquee);
     HRESULT ApplyMarqueeStrip(Painter& painter);
     void UpdateMarqueePoll();
     void StopMarqueePoll();
@@ -64,7 +37,12 @@ public:
     void OnStripPollTimer();
 
 private:
-    IslandWindow& owner_;
+    // 条带是否已就绪可接管标题：只有 Ready 才允许条带滚动
+    bool StripReady();
+    bool MarqueeStripStable() const;
+    // 布防条带轮询：渲染帧与定时器共用同一入口，同间隔不重复装箱
+    void ArmMarqueePoll(unsigned interval);
+
 };
 
 }  // namespace gw

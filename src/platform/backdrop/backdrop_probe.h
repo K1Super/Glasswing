@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform/backdrop/backdrop_stats.h"
+#include "platform/runtime/worker_thread.h"
 
 #include <windows.h>
 
@@ -8,10 +9,8 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
-#include <condition_variable>
 #include <cstdint>
-#include <mutex>
-#include <thread>
+#include <memory>
 #include <vector>
 
 namespace gw {
@@ -37,9 +36,10 @@ struct ProbeResult {
 
 // 环境光探针：DDA 工作线程只读取本应用窗口外沿环带，其余像素不复制、不落盘。
 // UI 线程只提交矩形并消费统计结果，任何采集失败都退化为无效样本。
+// 采样体与 DXGI 资源全部位于共享 State：线程不持 this，分离后只读写共享状态。
 class BackdropProbe {
 public:
-    BackdropProbe() = default;
+    BackdropProbe();
     ~BackdropProbe();
 
     BackdropProbe(const BackdropProbe&) = delete;
@@ -66,10 +66,6 @@ private:
         DXGI_FORMAT staging_format{DXGI_FORMAT_UNKNOWN};
     };
 
-    void Run();
-    bool EnsureDuplication(HMONITOR monitor);
-    ProbeResult Sample(const ProbeRequest& request);
-    void ResetDuplication();
     // 同一表面的最小采样间隔内的请求必须保留为延迟候选：
     // 静默丢弃会让事件驱动采样的最新环境永远落不到窗口上。
     struct DeferredRequest {
@@ -80,24 +76,15 @@ private:
         uint64_t epoch{0};
     };
 
-    HWND notify_{nullptr};
-    UINT message_{0};
-    std::thread thread_;
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::vector<ProbeRequest> pending_;
-    std::vector<ProbeResult> results_;
-    bool running_{false};
-    bool paused_{false};
-    // 暂停代际：工作线程据此丢弃在途结果，即使暂停后快速恢复也先释放旧复制会话。
-    uint64_t pause_epoch_{0};
-    // 采集失败后的冷却时间：混合显卡、远程桌面与独占全屏下不反复重试。
-    uint64_t retry_after_ms_{0};
-    // 每个表面的最近采样时刻：工作线程独占访问，用于 500ms 最小间隔。
-    uint64_t last_sample_ms_[2]{0, 0};
-    // 被最小间隔挡下的最新请求（每表面一个），到期后自动并入队列。
-    DeferredRequest deferred_[2]{};
-    DuplicationContext duplication_{};
+    struct State;
+
+    static void Run(std::shared_ptr<State> state, std::shared_ptr<WorkerToken> token);
+    static bool EnsureDuplication(State& state, HMONITOR monitor);
+    static ProbeResult Sample(State& state, const ProbeRequest& request);
+    static void ResetDuplication(State& state);
+
+    std::shared_ptr<State> state_;
+    WorkerThread worker_;
 };
 
 }  // namespace gw

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,6 +21,10 @@ public:
     void Queue(const std::wstring& path, std::vector<std::wstring> lines);
     // 退出前收尾：停止工作线程后同步写完剩余快照
     void Flush();
+    // 永久失败的快照数：失败经结果通道（日志 + 计数）可见
+    std::uint64_t failure_count() const;
+    // 是否仍有未落盘快照：退出收尾必须 drain 到 false
+    bool dirty() const;
 
 private:
     struct Impl;

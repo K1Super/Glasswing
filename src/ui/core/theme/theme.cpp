@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 namespace gw {
 namespace {
@@ -25,6 +26,11 @@ D2D1_COLOR_F White(float alpha = 1.0f) {
 
 D2D1_COLOR_F Transparent() {
     return D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.0f};
+}
+
+// 非玻璃胶囊主题：无渐变染色与内沿高光，绘制层退化为平色填充。
+ChipTokens FlatChip() {
+    return ChipTokens{Transparent(), Transparent(), Transparent(), Transparent()};
 }
 
 bool ColorNear(const D2D1_COLOR_F& first, const D2D1_COLOR_F& second) {
@@ -146,6 +152,7 @@ ThemeTokens GlassTokens(Tone tone, SurfaceRole role) {
 
     tokens.surface.border = light ? White(0.30f) : White(0.24f);
     tokens.surface.inner_shade = Transparent();
+    tokens.surface.rim_glow = Transparent();
     tokens.surface.well = light ? Rgba8(16, 16, 16) : Rgba8(12, 12, 12);
     tokens.surface.grain_color = Transparent();
     tokens.surface.grain_alpha = 0.0f;
@@ -161,6 +168,7 @@ ThemeTokens GlassTokens(Tone tone, SurfaceRole role) {
     tokens.interaction.hover = White(0.10f);
     tokens.interaction.selected = White(0.16f);
     tokens.interaction.pressed = White(0.20f);
+    tokens.interaction.chip = FlatChip();
     tokens.interaction.indicator = tokens.ink.secondary;
     tokens.interaction.indicator_min_alpha = 0.42f;
 
@@ -185,6 +193,7 @@ ThemeTokens FrostTokens(Tone tone, SurfaceRole role) {
     tokens.surface.glass = light ? White(alpha) : Rgba8(10, 10, 10, alpha);
     tokens.surface.border = light ? Rgba8(10, 10, 10, 0.15f) : White(0.22f);
     tokens.surface.inner_shade = light ? Black(0.04f) : Transparent();
+    tokens.surface.rim_glow = Transparent();
     tokens.surface.well = light ? Rgba8(226, 226, 226) : Rgba8(16, 16, 16);
     tokens.surface.grain_color = light ? Black() : White();
     tokens.surface.grain_alpha = (light ? 0.018f : 0.028f) * (dense ? 0.5f : 1.0f);
@@ -199,6 +208,7 @@ ThemeTokens FrostTokens(Tone tone, SurfaceRole role) {
     tokens.interaction.hover = light ? Black(0.05f) : White(0.10f);
     tokens.interaction.selected = light ? Black(0.07f) : White(0.14f);
     tokens.interaction.pressed = light ? Black(0.09f) : White(0.18f);
+    tokens.interaction.chip = FlatChip();
     tokens.interaction.indicator = tokens.ink.primary;
     tokens.interaction.indicator_min_alpha = 0.72f;
 
@@ -221,6 +231,8 @@ ThemeTokens AdaptiveTokens(Tone tone,
     tokens.tone = tone;
     const bool light_ink = tone == Tone::Dark;
     const bool dense = DenseRole(role);
+    tokens.surface.rim_glow = Transparent();
+    tokens.interaction.chip = FlatChip();
 
     if (dense) {
         // 浮层内容密度高且无法预知落点背景：用固定的高遮盖材质保证最坏情况可读。
@@ -286,6 +298,59 @@ ThemeTokens AdaptiveTokens(Tone tone,
     return tokens;
 }
 
+// 棱镜主题：深色中性玻璃叠内沿柔光与发丝亮边，交互胶囊使用三段渐变与上下内沿高光。
+// 材质密度按表面角色分层：底栏最透、灵动岛次之、浮层最实。
+ThemeTokens PrismTokens(SurfaceRole role) {
+    ThemeTokens tokens;
+    tokens.kind = ThemeKind::Prism;
+    // 棱镜材质始终是深色玻璃配浅墨：与系统色调无关，也不采样环境光。
+    tokens.tone = Tone::Dark;
+    const bool dense = DenseRole(role);
+    float alpha = 0.10f;
+    if (role == SurfaceRole::IslandCapsule) {
+        alpha = 0.24f;
+    } else if (role == SurfaceRole::IslandPanel) {
+        alpha = 0.34f;
+    } else if (dense) {
+        alpha = 0.72f;
+    }
+    tokens.surface.glass = Black(alpha);
+    tokens.surface.border = White(dense ? 0.22f : 0.34f);
+    tokens.surface.inner_shade = Transparent();
+    tokens.surface.rim_glow = White(dense ? 0.18f : 0.30f);
+    tokens.surface.well = Rgba8(12, 12, 12);
+    tokens.surface.grain_color = Transparent();
+    tokens.surface.grain_alpha = 0.0f;
+    // 底栏与灵动岛使用真实背板模糊；系统关闭透明效果时由哑光退路接管。
+    tokens.surface.blur = true;
+    tokens.surface.luminance = (1.0f - alpha) * 0.5f;
+
+    tokens.ink.primary = Rgba8(245, 245, 245);
+    tokens.ink.secondary = Rgba8(196, 196, 196);
+    tokens.ink.tertiary = Rgba8(142, 142, 142);
+    tokens.ink.danger = Rgba8(255, 138, 138);
+    tokens.ink.success = Rgba8(98, 214, 180);
+
+    // 交互胶囊的玻璃质感：白 5.5% 底色叠左上白 16% 高光与右下青色 7% 染色，
+    // 内沿用顶部白 30%、底部白 8% 的渐变高光描边。
+    tokens.interaction.hover = White(0.055f);
+    tokens.interaction.selected = White(0.10f);
+    tokens.interaction.pressed = White(0.16f);
+    tokens.interaction.chip.lead = White(0.16f);
+    tokens.interaction.chip.tail = Rgba8(0, 245, 212, 0.070f);
+    tokens.interaction.chip.rim_top = White(0.30f);
+    tokens.interaction.chip.rim_bottom = White(0.08f);
+    tokens.interaction.indicator = tokens.ink.secondary;
+    tokens.interaction.indicator_min_alpha = 0.42f;
+
+    tokens.island.surface = tokens.surface.glass;
+    tokens.island.border = tokens.surface.border;
+    tokens.island.fill = tokens.interaction.hover;
+    tokens.island.fill_strong = tokens.interaction.selected;
+    tokens.island.separator = tokens.surface.border;
+    return tokens;
+}
+
 ThemeTokens ReflectionTokens(Tone system_tone,
                              SurfaceRole role,
                              const SceneSample& sample,
@@ -327,6 +392,9 @@ ThemeTokens ResolveTheme(ThemeKind kind,
     }
     if (kind == ThemeKind::Reflection) {
         return ReflectionTokens(system_tone, role, sample, preferred_tone);
+    }
+    if (kind == ThemeKind::Prism) {
+        return PrismTokens(role);
     }
     if (DenseRole(role)) {
         // 浮层继承父表面已解析的色调，保证任务栏与菜单、提示、预览不出现明暗断层。
@@ -380,34 +448,19 @@ ThemeTokens MatteFallback(const ThemeTokens& tokens) {
 }
 
 bool SameTokens(const ThemeTokens& first, const ThemeTokens& second) {
-    return first.kind == second.kind && first.tone == second.tone &&
-           ColorNear(first.surface.glass, second.surface.glass) &&
-           ColorNear(first.surface.border, second.surface.border) &&
-           ColorNear(first.surface.inner_shade, second.surface.inner_shade) &&
-           ColorNear(first.surface.well, second.surface.well) &&
-           ColorNear(first.surface.grain_color, second.surface.grain_color) &&
-           std::abs(first.surface.grain_alpha - second.surface.grain_alpha) <= 0.0005f &&
-           first.surface.blur == second.surface.blur &&
-           std::abs(first.surface.luminance - second.surface.luminance) <= 0.0005f &&
-           std::abs(first.surface.reflection_alpha - second.surface.reflection_alpha) <=
-               0.0005f &&
-           std::abs(first.surface.reflection_height - second.surface.reflection_height) <=
-               0.0005f &&
-           ColorNear(first.ink.primary, second.ink.primary) &&
-           ColorNear(first.ink.secondary, second.ink.secondary) &&
-           ColorNear(first.ink.tertiary, second.ink.tertiary) &&
-           ColorNear(first.ink.danger, second.ink.danger) &&
-           ColorNear(first.ink.success, second.ink.success) &&
-           ColorNear(first.interaction.hover, second.interaction.hover) &&
-           ColorNear(first.interaction.pressed, second.interaction.pressed) &&
-           ColorNear(first.interaction.selected, second.interaction.selected) &&
-           ColorNear(first.interaction.indicator, second.interaction.indicator) &&
-           std::abs(first.interaction.indicator_min_alpha -
-                    second.interaction.indicator_min_alpha) <= 0.0005f &&
-           ColorNear(first.island.surface, second.island.surface) &&
-           ColorNear(first.island.fill, second.island.fill) &&
-           ColorNear(first.island.fill_strong, second.island.fill_strong) &&
-           ColorNear(first.island.separator, second.island.separator);
+    // 全字段遍历比较：任一字段差异都视为令牌变化，禁止依赖手工清单漏比
+    bool same = true;
+    VisitThemeTokens(first, second, [&same](const auto& left, const auto& right) {
+        using Field = std::decay_t<decltype(left)>;
+        if constexpr (std::is_same_v<Field, D2D1_COLOR_F>) {
+            same = same && ColorNear(left, right);
+        } else if constexpr (std::is_same_v<Field, float>) {
+            same = same && std::abs(left - right) <= 0.0005f;
+        } else {
+            same = same && left == right;
+        }
+    });
+    return same;
 }
 
 Palette MakeWindowPalette(const ThemeTokens& tokens) {
@@ -425,6 +478,8 @@ Palette MakeWindowPalette(const ThemeTokens& tokens) {
     palette.danger = tokens.ink.danger;
     palette.success = tokens.ink.success;
     palette.inner_shade = tokens.surface.inner_shade;
+    palette.rim_glow = tokens.surface.rim_glow;
+    palette.chip = tokens.interaction.chip;
     palette.grain_color = tokens.surface.grain_color;
     palette.well = tokens.surface.well;
     palette.grain_alpha = tokens.surface.grain_alpha;
@@ -449,6 +504,8 @@ IslandPalette MakeIslandPaletteView(const ThemeTokens& tokens) {
     island.danger = tokens.ink.danger;
     island.success = tokens.ink.success;
     island.inner_shade = tokens.surface.inner_shade;
+    island.rim_glow = tokens.surface.rim_glow;
+    island.chip = tokens.interaction.chip;
     island.grain_color = tokens.surface.grain_color;
     island.grain_alpha = tokens.surface.grain_alpha;
     return island;
@@ -477,6 +534,8 @@ const wchar_t* ThemeDisplayName(ThemeKind kind) {    switch (kind) {
             return L"自适应";
         case ThemeKind::Reflection:
             return L"浮影";
+        case ThemeKind::Prism:
+            return L"棱镜";
     }
     return L"自适应";
 }
@@ -491,6 +550,8 @@ const wchar_t* ThemePreferenceValue(ThemeKind kind) {
             return L"adaptive";
         case ThemeKind::Reflection:
             return L"reflection";
+        case ThemeKind::Prism:
+            return L"prism";
     }
     return L"adaptive";
 }
@@ -513,6 +574,10 @@ bool ParseThemePreference(const std::wstring& value, ThemeKind* out) {
     }
     if (value == L"reflection") {
         *out = ThemeKind::Reflection;
+        return true;
+    }
+    if (value == L"prism") {
+        *out = ThemeKind::Prism;
         return true;
     }
     return false;

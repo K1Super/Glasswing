@@ -138,6 +138,17 @@ inline SignalFrame SampleSignalActive(const SignalActiveInput& in) {
     return frame;
 }
 
+// 退场起点：保留当前主副文亮度，清掉上一组文案通道；
+// 退场只能从当前相位接续，起点为零会让文案瞬间消失。
+inline SignalFrame SignalExitStartFrame(const SignalFrame& current) {
+    SignalFrame frame = current;
+    frame.prev_title_alpha = 0.0f;
+    frame.prev_detail_alpha = 0.0f;
+    frame.prev_title_shift = 0.0f;
+    frame.prev_detail_shift = 0.0f;
+    return frame;
+}
+
 inline SignalFrame SampleSignalExit(float elapsed, const SignalFrame& start, bool animate) {
     if (!animate) {
         SignalFrame frame;

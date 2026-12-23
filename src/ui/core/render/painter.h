@@ -2,6 +2,8 @@
 
 #include "ui/core/geometry/geometry.h"
 #include "ui/core/render/graphics.h"
+#include "ui/core/render/painter_layers.h"
+#include "ui/core/render/resource_cache.h"
 #include "base/image.h"
 #include "ui/core/theme/theme.h"
 
@@ -26,6 +28,12 @@ public:
     explicit Painter(Graphics& graphics);
 
     bool BeginFrame(ID2D1RenderTarget* target, std::uint64_t device_generation);
+    // 结束本帧绑定：断言层栈已归零，释放目标与设备上下文引用。
+    // 缓存、设备代际与已绑定标记保留，下一帧仍按同一设备资源复用。
+    void EndFrame();
+    // 子表面绘制（条带等）：前置要求层栈归零且代际匹配；只解绑上下文，不清缓存
+    bool BeginSubsurfaceFrame(ID2D1RenderTarget* target, std::uint64_t device_generation);
+    void EndSubsurfaceFrame();
     void SetOffset(float x, float y);
 
     void FillRounded(const RectF& rect, float radius, const D2D1_COLOR_F& color);
@@ -33,6 +41,15 @@ public:
                        float radius,
                        const D2D1_COLOR_F& color,
                        float stroke_width = 1.0f);
+    // 玻璃胶囊：lead → 底色（44% 处）→ tail 的三段渐变填充，并用上下渐变高光描出内沿。
+    // 高光与染色均透明时退化为平色填充，非玻璃胶囊主题不产生额外绘制。
+    void FillGlassChip(const RectF& rect, float radius, const D2D1_COLOR_F& base,
+                       const ChipTokens& chip, float alpha = 1.0f);
+    void FillGlassEllipse(float center_x, float center_y, float radius_x, float radius_y,
+                          const D2D1_COLOR_F& base, const ChipTokens& chip,
+                          float alpha = 1.0f);
+    // 玻璃内沿柔光：沿外沿内侧绘两层低透明度发光带，模拟内阴影式玻璃边缘。
+    void DrawGlassRim(const RectF& rect, float radius, const D2D1_COLOR_F& glow);
     void FillRect(const RectF& rect, const D2D1_COLOR_F& color);
     void FillEllipse(float center_x, float center_y, float radius_x, float radius_y,
                      const D2D1_COLOR_F& color);
@@ -63,15 +80,9 @@ public:
     // 纯文本宽度：滚动字幕按此判断是否需要轮播。
     float MeasureText(const std::wstring& text, TextStyle style);
 
-    // 轴对齐裁剪：滚动字幕逐帧只改变文字位置，用最轻的裁剪入口
+    // 轴对齐裁剪：单行文字或图标带越界时用最轻的裁剪入口
     bool PushAxisClip(const RectF& rect);
     void PopAxisClip();
-
-    // 边缘淡出：以线性渐变不透明度遮罩推入图层，滚动字幕两端不再被硬切。
-    // 图层 bounds 同时作为裁剪边界，调用方无需再叠轴对齐裁剪；
-    // 创建失败返回 false，调用方必须回退到轴对齐裁剪。
-    bool PushEdgeFade(const RectF& bounds, float fade_left, float fade_right);
-    void PopEdgeFade();
 
     // 品牌徽记按矢量绘制：翅脉镂空属于大尺寸细节，浮层内一律使用紧凑形态。
     void DrawBrandMark(float x, float y, float size, float opacity = 1.0f);
@@ -93,13 +104,53 @@ public:
     void PopRoundedClip();
 
 private:
+    // 布局用途是缓存键的一部分：Measure 使用独立实例与固定 4096×64，不被绘制改写
+    enum class LayoutUsage { Draw, Measure };
+    struct LayoutKey {
+        std::wstring text;
+        TextStyle style{TextStyle::Body};
+        int width{0};
+        int height{0};
+        int alignment{0};
+        int paragraph{0};
+        bool ellipsis{false};
+        LayoutUsage usage{LayoutUsage::Draw};
+        bool operator==(const LayoutKey& other) const {
+            return text == other.text && style == other.style && width == other.width &&
+                   height == other.height && alignment == other.alignment &&
+                   paragraph == other.paragraph && ellipsis == other.ellipsis &&
+                   usage == other.usage;
+        }
+    };
+    struct LayoutKeyHash {
+        std::size_t operator()(const LayoutKey& key) const;
+    };
+
     struct ColorKey {
         std::array<std::uint32_t, 4> bits{};
         bool operator<(const ColorKey& other) const { return bits < other.bits; }
     };
+    struct ChipFillKey {
+        std::array<std::uint32_t, 12> bits{};
+        bool operator<(const ChipFillKey& other) const { return bits < other.bits; }
+    };
+    struct ChipRimKey {
+        std::array<std::uint32_t, 8> bits{};
+        bool operator<(const ChipRimKey& other) const { return bits < other.bits; }
+    };
+    struct GradientBrushEntry {
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stops;
+        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brush;
+        std::uint64_t used{0};
+    };
 
     void ClearCaches();
     ID2D1SolidColorBrush* Brush(const D2D1_COLOR_F& color);
+    ID2D1LinearGradientBrush* ChipFillBrush(const D2D1_COLOR_F& lead,
+                                            const D2D1_COLOR_F& base,
+                                            const D2D1_COLOR_F& tail);
+    ID2D1LinearGradientBrush* ChipRimBrush(const D2D1_COLOR_F& top,
+                                           const D2D1_COLOR_F& bottom);
     bool EnsureGrain(const D2D1_COLOR_F& color);
     ID2D1Bitmap* BitmapFor(const ImageRef& image);
     IDWriteTextLayout* LayoutFor(const std::wstring& text,
@@ -108,7 +159,8 @@ private:
                                  float height,
                                  DWRITE_TEXT_ALIGNMENT alignment,
                                  DWRITE_PARAGRAPH_ALIGNMENT paragraph,
-                                 bool ellipsis);
+                                 bool ellipsis,
+                                 LayoutUsage usage);
     IDWriteInlineObject* EllipsisSign(TextStyle style);
     bool EnsureClipLayer(int depth);
     // 圆角裁剪几何按矩形缓存：滑动与静止期间图标矩形不变，
@@ -130,18 +182,19 @@ private:
         std::uint64_t used{0};
     };
     std::map<ColorKey, BrushEntry> brushes_;
+    // 玻璃胶囊渐变画刷按三段/两段颜色缓存：静态选中态复用，过渡态随透明度自然重建
+    std::map<ChipFillKey, GradientBrushEntry> chip_fill_brushes_;
+    std::map<ChipRimKey, GradientBrushEntry> chip_rim_brushes_;
     // 位图与文本布局按最近使用淘汰：容量触顶时只释放最久未用的少量条目，
     // 不再整体清空后逐帧重建。
     struct BitmapEntry {
         Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
         std::uint64_t used{0};
     };
-    struct LayoutEntry {
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-        std::uint64_t used{0};
-    };
     std::unordered_map<std::uint64_t, BitmapEntry> images_;
-    std::unordered_map<std::wstring, LayoutEntry> layouts_;
+    // 文本布局按用途 + 尺寸 + 样式 + 对齐 + 截断全维度索引，分桶 LRU 淘汰
+    ResourceCache<LayoutKey, Microsoft::WRL::ComPtr<IDWriteTextLayout>, LayoutKeyHash> layouts_{
+        static_cast<std::size_t>(128)};
     // 单调使用计数：所有缓存共用一条时间线，命中即刷新，淘汰只看相对新旧
     std::uint64_t use_clock_{0};
     // 省略号裁剪签名按文本样式缓存：省略号字形取自对应样式的文本格式，
@@ -155,7 +208,8 @@ private:
     float fade_height_{0.0f};
     // 圆角裁剪层按深度缓存：嵌套裁剪各自持有独立层资源，弹出后可复用
     std::vector<Microsoft::WRL::ComPtr<ID2D1Layer>> clip_layers_;
-    int clip_depth_{0};
+    // 层栈计数与不平衡断言：帧末必须全部归零
+    LayerStack layers_;
     struct RoundedGeometryEntry {
         RectF rect;
         float radius{0.0f};
@@ -168,16 +222,6 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Layer> opacity_layer_;
     float opacity_width_{0.0f};
     float opacity_height_{0.0f};
-    bool opacity_active_{false};
-    int axis_clip_depth_{0};
-    // 边缘淡出层与渐变：停靠点按带宽归一化，同带宽直接复用
-    Microsoft::WRL::ComPtr<ID2D1Layer> edge_fade_layer_;
-    float edge_fade_width_{0.0f};
-    float edge_fade_height_{0.0f};
-    bool edge_fade_active_{false};
-    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> edge_fade_stops_;
-    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> edge_fade_brush_;
-    std::array<float, 4> edge_fade_key_{};
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> brand_geometry_;
     bool brand_attempted_{false};
     Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> brand_stops_;

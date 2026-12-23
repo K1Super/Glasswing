@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 
@@ -16,11 +17,20 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-ComPtr<IWICImagingFactory> WicFactory() {
-    // 每次调用独立创建并释放：工作线程退出时先于 COM 反初始化完成清理。
-    ComPtr<IWICImagingFactory> factory;
-    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                     IID_PPV_ARGS(&factory));
+std::atomic<unsigned> g_wic_creations{0};
+
+IWICImagingFactory* SharedWicFactory() {
+    // 进程级单例：WIC 工厂创建开销大且可跨线程共享。
+    // 故意不析构单例，避免工作线程退出与 COM 反初始化顺序冲突。
+    static IWICImagingFactory* factory = []() -> IWICImagingFactory* {
+        IWICImagingFactory* created = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&created)))) {
+            g_wic_creations.fetch_add(1);
+            return created;
+        }
+        return nullptr;
+    }();
     return factory;
 }
 
@@ -158,7 +168,7 @@ ImageRef DecodeBytes(const std::vector<std::uint8_t>& bytes, int max_dimension) 
     if (bytes.empty()) {
         return nullptr;
     }
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory) {
         return nullptr;
     }
@@ -178,12 +188,12 @@ ImageRef DecodeBytes(const std::vector<std::uint8_t>& bytes, int max_dimension) 
         return nullptr;
     }
     ImageRef image;
-    SourceToImage(factory.Get(), frame.Get(), max_dimension, &image);
+    SourceToImage(factory, frame.Get(), max_dimension, &image);
     return image;
 }
 
 ImageRef DecodeFile(const std::wstring& path, int max_dimension) {
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory || path.empty()) {
         return nullptr;
     }
@@ -198,7 +208,7 @@ ImageRef DecodeFile(const std::wstring& path, int max_dimension) {
         return nullptr;
     }
     ImageRef image;
-    SourceToImage(factory.Get(), frame.Get(), max_dimension, &image);
+    SourceToImage(factory, frame.Get(), max_dimension, &image);
     return image;
 }
 
@@ -206,7 +216,7 @@ bool ReadFileSize(const std::wstring& path, int* width, int* height) {
     if (width == nullptr || height == nullptr || path.empty()) {
         return false;
     }
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory) {
         return false;
     }
@@ -235,7 +245,7 @@ ImageRef DecodeHBitmap(HBITMAP bitmap, int max_dimension) {
     if (bitmap == nullptr) {
         return nullptr;
     }
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory) {
         return nullptr;
     }
@@ -246,7 +256,7 @@ ImageRef DecodeHBitmap(HBITMAP bitmap, int max_dimension) {
         return nullptr;
     }
     ImageRef image;
-    SourceToImage(factory.Get(), wic_bitmap.Get(), max_dimension, &image);
+    SourceToImage(factory, wic_bitmap.Get(), max_dimension, &image);
     return image;
 }
 
@@ -254,7 +264,7 @@ ImageRef DecodeHIcon(HICON icon, int max_dimension) {
     if (icon == nullptr) {
         return nullptr;
     }
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory) {
         return nullptr;
     }
@@ -263,34 +273,102 @@ ImageRef DecodeHIcon(HICON icon, int max_dimension) {
         return nullptr;
     }
     ImageRef image;
-    SourceToImage(factory.Get(), wic_bitmap.Get(), max_dimension, &image);
+    SourceToImage(factory, wic_bitmap.Get(), max_dimension, &image);
     return image;
 }
 
+bool DibPixelLayout(const void* dib, std::size_t size, std::size_t* pixel_offset,
+                    unsigned* bytes_per_pixel, bool* has_alpha) {
+    if (dib == nullptr || size < sizeof(BITMAPINFOHEADER) || pixel_offset == nullptr ||
+        bytes_per_pixel == nullptr || has_alpha == nullptr) {
+        return false;
+    }
+    const auto* header = static_cast<const BITMAPINFOHEADER*>(dib);
+    if (header->biSize < sizeof(BITMAPINFOHEADER) || header->biSize > size ||
+        header->biWidth <= 0 || header->biHeight == 0) {
+        return false;
+    }
+    if (header->biBitCount != 24 && header->biBitCount != 32) {
+        return false;
+    }
+    if (header->biCompression == BI_RGB) {
+        *pixel_offset = header->biSize;
+        *bytes_per_pixel = header->biBitCount / 8;
+        *has_alpha = false;
+        return true;
+    }
+    // GDI+、Office 与部分浏览器复制图片时使用 32 位 BI_BITFIELDS。
+    // 只接受与 BGRA 内存序一致的通道掩码；其它掩码布局仍交给 PNG 通道。
+    if (header->biCompression != BI_BITFIELDS || header->biBitCount != 32) {
+        return false;
+    }
+    std::size_t mask_offset = 0;
+    std::size_t pixels = 0;
+    bool alpha = false;
+    if (header->biSize >= sizeof(BITMAPV4HEADER)) {
+        mask_offset = 40;
+        pixels = header->biSize;
+        const auto mask_at = [&](std::size_t index) {
+            std::uint32_t value = 0;
+            std::memcpy(&value, static_cast<const std::uint8_t*>(dib) + mask_offset + index * 4,
+                        sizeof(value));
+            return value;
+        };
+        if (mask_at(0) != 0x00FF0000u || mask_at(1) != 0x0000FF00u ||
+            mask_at(2) != 0x000000FFu) {
+            return false;
+        }
+        const std::uint32_t alpha_mask = mask_at(3);
+        if (alpha_mask == 0xFF000000u) {
+            alpha = true;
+        } else if (alpha_mask != 0) {
+            return false;
+        }
+    } else if (header->biSize == sizeof(BITMAPINFOHEADER)) {
+        // 40 字节头：3 个通道掩码紧跟在头之后，像素数据再往后；
+        // 不能把紧随其后的像素字节误判为第 4 个掩码。
+        mask_offset = header->biSize;
+        pixels = mask_offset + 12;
+        if (size < pixels) {
+            return false;
+        }
+        const auto mask_at = [&](std::size_t index) {
+            std::uint32_t value = 0;
+            std::memcpy(&value, static_cast<const std::uint8_t*>(dib) + mask_offset + index * 4,
+                        sizeof(value));
+            return value;
+        };
+        if (mask_at(0) != 0x00FF0000u || mask_at(1) != 0x0000FF00u ||
+            mask_at(2) != 0x000000FFu) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    *pixel_offset = pixels;
+    *bytes_per_pixel = 4;
+    *has_alpha = alpha;
+    return true;
+}
+
 ImageRef DecodeDib(const void* dib, std::size_t size, int max_dimension) {
-    if (dib == nullptr || size < sizeof(BITMAPINFOHEADER)) {
+    std::size_t pixel_offset = 0;
+    unsigned bytes_per_pixel = 0;
+    bool has_alpha = false;
+    if (!DibPixelLayout(dib, size, &pixel_offset, &bytes_per_pixel, &has_alpha)) {
         return nullptr;
     }
     const auto* header = static_cast<const BITMAPINFOHEADER*>(dib);
-    if (header->biSize < sizeof(BITMAPINFOHEADER) || header->biWidth <= 0 ||
-        header->biHeight == 0) {
-        return nullptr;
-    }
-    if (header->biCompression != BI_RGB ||
-        (header->biBitCount != 24 && header->biBitCount != 32)) {
-        return nullptr;
-    }
     const UINT width = static_cast<UINT>(header->biWidth);
     const UINT height = static_cast<UINT>(header->biHeight > 0 ? header->biHeight
                                                                : -header->biHeight);
     const bool bottom_up = header->biHeight > 0;
-    const UINT bytes_per_pixel = header->biBitCount / 8;
     const size_t source_stride = ((static_cast<size_t>(width) * bytes_per_pixel + 3) / 4) * 4;
-    const size_t required = header->biSize + source_stride * height;
+    const size_t required = pixel_offset + source_stride * height;
     if (size < required || width == 0 || height == 0) {
         return nullptr;
     }
-    const auto* pixels = static_cast<const std::uint8_t*>(dib) + header->biSize;
+    const auto* pixels = static_cast<const std::uint8_t*>(dib) + pixel_offset;
     std::vector<std::uint8_t> bgra(static_cast<size_t>(width) * height * 4);
     for (UINT y = 0; y < height; ++y) {
         const UINT source_y = bottom_up ? (height - 1 - y) : y;
@@ -303,10 +381,10 @@ ImageRef DecodeDib(const void* dib, std::size_t size, int max_dimension) {
             target[x * 4 + 0] = blue;
             target[x * 4 + 1] = green;
             target[x * 4 + 2] = red;
-            target[x * 4 + 3] = 255;
+            target[x * 4 + 3] = has_alpha ? row[x * bytes_per_pixel + 3] : 255;
         }
     }
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory) {
         return nullptr;
     }
@@ -319,30 +397,27 @@ ImageRef DecodeDib(const void* dib, std::size_t size, int max_dimension) {
         return nullptr;
     }
     ImageRef image;
-    SourceToImage(factory.Get(), bitmap.Get(), max_dimension, &image);
+    SourceToImage(factory, bitmap.Get(), max_dimension, &image);
     return image;
 }
 
 bool SavePngFromDib(const std::wstring& path, const void* dib, std::size_t size) {
-    if (dib == nullptr || size < sizeof(BITMAPINFOHEADER)) {
+    std::size_t pixel_offset = 0;
+    unsigned bpp = 0;
+    bool has_alpha = false;
+    if (!DibPixelLayout(dib, size, &pixel_offset, &bpp, &has_alpha)) {
         return false;
     }
     const auto* header = static_cast<const BITMAPINFOHEADER*>(dib);
-    if (header->biWidth <= 0 || header->biHeight == 0 ||
-        header->biCompression != BI_RGB ||
-        (header->biBitCount != 24 && header->biBitCount != 32)) {
-        return false;
-    }
     const UINT width = static_cast<UINT>(header->biWidth);
     const UINT height = static_cast<UINT>(header->biHeight > 0 ? header->biHeight
                                                                : -header->biHeight);
     const bool bottom_up = header->biHeight > 0;
-    const UINT bpp = header->biBitCount / 8;
     const size_t stride = ((static_cast<size_t>(width) * bpp + 3) / 4) * 4;
-    if (size < header->biSize + stride * height) {
+    if (size < pixel_offset + stride * height) {
         return false;
     }
-    const auto* pixels = static_cast<const std::uint8_t*>(dib) + header->biSize;
+    const auto* pixels = static_cast<const std::uint8_t*>(dib) + pixel_offset;
     std::vector<std::uint8_t> bgra(static_cast<size_t>(width) * height * 4);
     for (UINT y = 0; y < height; ++y) {
         const UINT source_y = bottom_up ? (height - 1 - y) : y;
@@ -352,10 +427,10 @@ bool SavePngFromDib(const std::wstring& path, const void* dib, std::size_t size)
             target[x * 4 + 0] = row[x * bpp + 0];
             target[x * 4 + 1] = row[x * bpp + 1];
             target[x * 4 + 2] = row[x * bpp + 2];
-            target[x * 4 + 3] = 255;
+            target[x * 4 + 3] = has_alpha ? row[x * bpp + 3] : 255;
         }
     }
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory) {
         return false;
     }
@@ -367,14 +442,14 @@ bool SavePngFromDib(const std::wstring& path, const void* dib, std::size_t size)
         !bitmap) {
         return false;
     }
-    return SaveBitmapSourceToPng(factory.Get(), bitmap.Get(), path);
+    return SaveBitmapSourceToPng(factory, bitmap.Get(), path);
 }
 
 bool PngFileToDibBytes(const std::wstring& path, std::vector<std::uint8_t>* out) {
     if (out == nullptr) {
         return false;
     }
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory || path.empty()) {
         return false;
     }
@@ -410,7 +485,7 @@ bool ConvertFileToPng(const std::wstring& source, const std::wstring& destinatio
     if (source.empty() || destination.empty()) {
         return false;
     }
-    auto factory = WicFactory();
+    IWICImagingFactory* factory = SharedWicFactory();
     if (!factory) {
         return false;
     }
@@ -424,7 +499,11 @@ bool ConvertFileToPng(const std::wstring& source, const std::wstring& destinatio
     if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
         return false;
     }
-    return SaveBitmapSourceToPng(factory.Get(), frame.Get(), destination);
+    return SaveBitmapSourceToPng(factory, frame.Get(), destination);
+}
+
+unsigned WicFactoryCreationCount() {
+    return g_wic_creations.load();
 }
 
 }  // namespace gw::image

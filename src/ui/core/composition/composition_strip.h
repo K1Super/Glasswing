@@ -34,8 +34,13 @@ public:
         bool restart_animation{false};
     };
 
-    // Absent：尚未绑定；Pending：效果工厂编译中；Ready：可用于滚动；Failed：回退整窗路径
-    enum class Load { Absent, Pending, Ready, Failed };
+    // Pending：效果工厂编译中；Ready：可用于滚动；
+    // Failed：条带后端不可用，标题静态呈现并等待上层按退避重建
+    enum class Load { Pending, Ready, Failed };
+
+    // Applied：已显示；Skipped：前置条件不满足（未就绪或几何退化），
+    // 后端仍可继续使用；Failed：合成操作异常，调用方应标记后端失败并进入退避重建
+    enum class ApplyResult { Applied, Skipped, Failed };
 
     CompositorStrip();
     ~CompositorStrip();
@@ -44,7 +49,7 @@ public:
     CompositorStrip& operator=(const CompositorStrip&) = delete;
 
     // 绑定到已创建的合成器会话与根容器；任一步失败后 load() 返回 Failed，
-    // 由调用方整体回退到整窗逐帧轮播，不再重试。
+    // 标题静态呈现，由上层销毁本层并按退避重建。
     bool Attach(winrt::Windows::UI::Composition::Compositor const& compositor,
                 winrt::Windows::UI::Composition::CompositionGraphicsDevice const& graphics_device,
                 winrt::Windows::UI::Composition::ContainerVisual const& root);
@@ -61,10 +66,10 @@ public:
     // 查询并推进效果工厂加载状态；Pending 超时按失败处理。
     Load load();
     // 显示条带并应用视口几何、淡出遮罩与无限循环动画。
-    bool Apply(const Frame& frame);
+    ApplyResult Apply(const Frame& frame);
     // 隐藏视口并停止动画；再次显示时从相位 0 重新开始。
     void Hide();
-    // 运行期条带失败：标记后端不可用并隐藏，调用方据此回退整窗逐帧轮播且不再重试条带层。
+    // 运行期条带失败：标记后端不可用并隐藏，标题改静态呈现，等待上层按退避重建
     void Fail();
 
 private:

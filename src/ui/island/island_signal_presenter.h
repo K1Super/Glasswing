@@ -1,17 +1,19 @@
 #pragma once
 
+#include "ui/island/island_collaborator.h"
+
 #include "ui/island/island_signal.h"
 
 #include <vector>
 
 namespace gw {
 
-class IslandWindow;
 
 // 信号呈现协作者：复制/截图紧凑提示状态机、相位、截止、交接与退出。
-class IslandSignalPresenter {
+class IslandSignalPresenter : public IslandCollaborator {
 public:
-    explicit IslandSignalPresenter(IslandWindow& owner) : owner_(owner) {}
+    IslandSignalPresenter(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     void SetQuitting();
     bool SignalCoversResidentContent() const;
@@ -30,8 +32,6 @@ public:
     void ClearSignal();
     double NextSignalDeadline() const;
 
-private:
-    IslandWindow& owner_;
 };
 
 }  // namespace gw

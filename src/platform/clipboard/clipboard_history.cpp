@@ -2,12 +2,14 @@
 
 #include "base/messages.h"
 #include "platform/runtime/async_job.h"
+#include "platform/runtime/notify_target.h"
 #include "platform/clipboard/clipboard_internal.h"
 #include "platform/capture/clipboard_marker.h"
 #include "platform/dragdrop/drop_files.h"
 #include "platform/imaging/image_decode.h"
 #include "base/log.h"
 #include "platform/storage/store_format.h"
+#include "platform/storage/store_state.h"
 #include "base/win_util.h"
 
 #include <shellapi.h>
@@ -33,6 +35,45 @@ constexpr size_t kMaxEntries = 50;
 constexpr int kPreviewLimit = 240;
 // 单条剪贴板负载的硬上限：只用于拒绝异常巨型负载保护进程内存，不假设真实内容尺寸
 constexpr size_t kMaxPayloadBytes = clipboard_internal::kMaxPayloadBytes;
+
+bool IsAbsolutePayload(const std::wstring& path) {
+    return path.size() >= 2 && path[1] == L':';
+}
+
+// 库内负载统一存相对文件名；旧索引中的库内绝对路径迁移为相对名。
+// 库外绝对路径属于 legacy_path：保留原值用于读取，但绝不参与删除。
+std::wstring NormalizePayloadName(const std::wstring& root, const std::wstring& stored) {
+    if (stored.empty() || !IsAbsolutePayload(stored)) {
+        return store::IsSafeFileName(stored) ? stored : std::wstring();
+    }
+    if (!root.empty() && stored.size() > root.size() + 1 &&
+        _wcsnicmp(stored.c_str(), root.c_str(), root.size()) == 0 &&
+        (stored[root.size()] == L'\\' || stored[root.size()] == L'/')) {
+        const std::wstring tail = stored.substr(root.size() + 1);
+        return store::IsSafeFileName(tail) ? tail : std::wstring();
+    }
+    return {};
+}
+
+std::wstring ResolvePayloadPath(const std::wstring& root, const std::wstring& stored) {
+    if (stored.empty()) {
+        return {};
+    }
+    if (!IsAbsolutePayload(stored)) {
+        return store::IsSafeFileName(stored) ? root + L"\\" + stored : std::wstring();
+    }
+    // 旧索引遗留的绝对路径：只读使用，不参与删除
+    return stored;
+}
+
+bool DeletablePayload(const std::wstring& stored) {
+    return !stored.empty() && !IsAbsolutePayload(stored) && store::IsSafeFileName(stored);
+}
+
+// 索引曾损坏或为空时的保护标记：历史不可恢复，但既有 payload 永不回收。
+std::wstring PreserveMarkerPath(const std::wstring& root) {
+    return root + L"\\preserve_payloads.txt";
+}
 
 std::uint64_t Fnv1a(const void* data, size_t size, std::uint64_t seed = 1469598103934665603ull) {
     const auto* bytes = static_cast<const std::uint8_t*>(data);
@@ -155,24 +196,6 @@ bool ReadAllBytes(const std::wstring& path, std::vector<std::uint8_t>* out) {
     return ok;
 }
 
-// 索引无法解析时先备份：保留现场用于排查，避免后续重建直接覆盖
-void BackupUnreadableIndex(const std::wstring& path) {
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        return;
-    }
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    wchar_t suffix[64]{};
-    swprintf_s(suffix, L".corrupt-%04u%02u%02u-%02u%02u%02u", now.wYear, now.wMonth, now.wDay,
-               now.wHour, now.wMinute, now.wSecond);
-    const std::wstring backup = path + suffix;
-    if (MoveFileExW(path.c_str(), backup.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE) {
-        Log::Warn("剪贴板索引无法解析，已备份: " + WideToUtf8(backup));
-    } else {
-        Log::Warn("剪贴板索引无法解析且备份失败: " + WideToUtf8(path));
-    }
-}
-
 struct ClipboardBlock {
     UINT format{0};
     HGLOBAL memory{nullptr};
@@ -215,15 +238,17 @@ void FreeClipboardBlocks(std::vector<ClipboardBlock>* blocks) {
 }
 
 // 全部介质在触碰剪贴板之前准备好：任何失败都不会破坏用户原有内容
-bool PrepareClipboardBlocks(const ClipEntry& entry,
+bool PrepareClipboardBlocks(const std::wstring& root,
+                            const ClipEntry& entry,
                             const std::wstring& cached_text,
                             std::vector<ClipboardBlock>* blocks) {
     switch (entry.kind) {
         case ClipKind::Text: {
             std::wstring text = cached_text;
             if (text.empty() && !entry.payload_path.empty()) {
+                const std::wstring path = ResolvePayloadPath(root, entry.payload_path);
                 std::vector<std::uint8_t> bytes;
-                if (ReadAllBytes(entry.payload_path, &bytes)) {
+                if (!path.empty() && ReadAllBytes(path, &bytes)) {
                     text = Utf8ToWide(std::string(
                         reinterpret_cast<const char*>(bytes.data()), bytes.size()));
                 }
@@ -243,7 +268,8 @@ bool PrepareClipboardBlocks(const ClipEntry& entry,
         }
         case ClipKind::Image: {
             std::vector<std::uint8_t> dib;
-            if (!image::PngFileToDibBytes(entry.payload_path, &dib)) {
+            const std::wstring path = ResolvePayloadPath(root, entry.payload_path);
+            if (path.empty() || !image::PngFileToDibBytes(path, &dib)) {
                 return false;
             }
             return AddClipboardBlock(CF_DIB, dib.data(), dib.size(), blocks);
@@ -296,23 +322,31 @@ bool ClipboardHistory::Start(HWND notify, const std::wstring& root) {
         return true;
     }
     notify_ = notify;
+    target_ = std::make_shared<NotifyTarget>();
+    target_->Bind(notify, NotifyTarget::NextGeneration());
     root_ = root + L"\\clipboard";
     index_path_ = root_ + L"\\index.txt";
-    impl_->index_path = index_path_;
+    impl_->root = root_;
     if (!EnsureDirectory(root_)) {
         Log::Warn("剪贴板目录创建失败");
         return false;
     }
 
-    const auto index = store::ReadLines(index_path_);
-    const bool index_ok =
-        index.status == store::ReadStatus::Ok && index.lines.front() == kHeader;
+    const store::StoreLoad load =
+        store::LoadStore(root_, index_path_, [](const std::vector<std::wstring>& lines) {
+            return !lines.empty() && lines.front() == kHeader;
+        });
+    if (load.status == store::ReadStatus::Unreadable || !load.writable) {
+        // 索引只读或被占用：保留现场，本次不启用历史记录，绝不以空索引覆盖
+        Log::Warn("剪贴板索引不可读或不可写，本次运行跳过历史记录以保护已有数据");
+        return false;
+    }
+    const bool index_ok = load.status == store::ReadStatus::Ok;
     if (index_ok) {
-        const auto& lines = index.lines;
-        for (size_t i = 1; i < lines.size(); ++i) {
+        for (size_t i = 1; i < load.lines.size(); ++i) {
             // 编解码由纯数据层统一负责：格式细节不在服务里重复实现
             ClipIndexEntry parsed;
-            if (!ParseClipboardIndexLine(lines[i], &parsed)) {
+            if (!ParseClipboardIndexLine(load.lines[i], &parsed)) {
                 continue;
             }
             ClipEntry entry;
@@ -320,22 +354,27 @@ bool ClipboardHistory::Start(HWND notify, const std::wstring& root) {
             entry.kind = parsed.kind;
             entry.timestamp_ms = parsed.timestamp_ms;
             entry.content_hash = parsed.content_hash;
-            entry.payload_path = std::move(parsed.payload_path);
+            // 库内绝对路径迁移为相对名；库外遗留路径保留原值（只读、不删除）
+            const std::wstring normalized = NormalizePayloadName(root_, parsed.payload_path);
+            entry.payload_path = normalized.empty() ? std::move(parsed.payload_path) : normalized;
             entry.preview = std::move(parsed.preview);
             entry.files = std::move(parsed.files);
             next_id_ = std::max(next_id_, entry.id + 1);
             entries_.push_back(std::move(entry));
         }
-    } else if (index.status == store::ReadStatus::Malformed ||
-               (index.status == store::ReadStatus::Ok && index.lines.front() != kHeader)) {
-        // 索引存在但内容损坏：先备份现场再重建；缺失与读取失败都不备份
-        BackupUnreadableIndex(index_path_);
     }
 
     started_ = true;
-    // 只有索引完整可用时才做修剪与孤儿回收：索引缺失或读取失败时条目集合未知，
-    // 此时删除“未被引用”的负载等于销毁用户数据。
-    if (index_ok) {
+    impl_->writer = std::make_unique<IndexWriter>(index_path_, CreateFileIndexBackend());
+    if (!index_ok && load.status != store::ReadStatus::Missing) {
+        // 空/超限/损坏：历史不可恢复；本次绝不写索引，也绝不回收任何 payload
+        impl_->writer->MarkReadOnly();
+        store::WriteLines(PreserveMarkerPath(root_),
+                          {L"glasswing.clipboard.preserve/1"});
+    }
+    // 只有索引完整可用且非空时才做修剪与孤儿回收：索引缺失、为空或损坏时
+    // 条目集合未知，此时删除“未被引用”的负载等于销毁用户数据。
+    if (index_ok && !entries_.empty()) {
         Prune();
         CleanupOrphanPayloads();
     }
@@ -378,6 +417,10 @@ void ClipboardHistory::RequestStop() {
         }
         pending_retry_ = false;
     }
+    if (target_) {
+        // 先撤销通知目标：停止后不再向旧窗口投递
+        target_->Revoke();
+    }
     if (impl_ && impl_->job) {
         impl_->job->RequestStop();
     }
@@ -387,8 +430,11 @@ void ClipboardHistory::WaitStopped(unsigned timeout_ms) {
     if (impl_ && impl_->job) {
         impl_->job->JoinFor(timeout_ms);
     }
-    // 退出路径允许一次同步最终快照，保证索引与已落盘内容一致
-    SaveIndex();
+    // 退出路径允许一次有界最终快照，保证索引与已落盘内容一致
+    if (!impl_->job->readonly()) {
+        ApplyPendingResults();
+    }
+    FlushIndexNow();
 }
 
 void ClipboardHistory::OnClipboardUpdate() {
@@ -523,26 +569,37 @@ bool ClipboardHistory::CaptureText() {
     if (handle == nullptr) {
         return false;
     }
+    // 先按块大小裁决，超限负载不进入界面线程拷贝
+    const size_t byte_count = GlobalSize(handle);
+    const ClipTextAdmission admission = EvaluateClipTextAdmission(byte_count);
+    if (!admission.accept) {
+        Log::Warn("剪贴板文本超过上限，已拒绝");
+        return false;
+    }
     const auto* text_pointer = static_cast<const wchar_t*>(GlobalLock(handle));
     if (text_pointer == nullptr) {
         return false;
     }
-    const size_t capacity = GlobalSize(handle) / sizeof(wchar_t);
+    const size_t capacity = byte_count / sizeof(wchar_t);
     std::wstring text(text_pointer, wcsnlen(text_pointer, capacity));
     GlobalUnlock(handle);
     if (text.empty() || !HasVisibleText(text)) {
         return false;
     }
     const std::uint64_t id = NextId();
-    const std::wstring path = root_ + L"\\txt_" + std::to_wstring(id) + L".txt";
+    const std::wstring name = L"txt_" + std::to_wstring(id) + L".txt";
+    const std::wstring path = root_ + L"\\" + name;
     const std::uint64_t captured_ms = NowUnixMs();
     const std::uint64_t generation = capture_generation_;
     notices_.push_back(CaptureNotice{CaptureKind::Text, captured_ms});
     Notify();
     auto impl = impl_;
-    HWND notify = notify_;
+    auto target = target_;
     const bool submitted = impl->job->SubmitCommand(
-        [impl, notify, id, path, payload = std::move(text), captured_ms, generation]() {
+        [impl, target, id, name, path, payload = std::move(text), captured_ms, generation]() {
+            if (impl->job->readonly()) {
+                return;
+            }
             const std::string utf8 = WideToUtf8(payload);
             if (utf8.empty() || !WriteAllBytes(path, utf8.data(), utf8.size())) {
                 Log::Warn("剪贴板文本持久化失败");
@@ -556,12 +613,13 @@ bool ClipboardHistory::CaptureText() {
             captured.generation = generation;
             captured.kind = ClipKind::Text;
             captured.preview = CollapsePreview(payload);
-            captured.payload_path = path;
-            captured.text = std::move(payload);
-            impl->PushCapture(std::move(captured));
-            if (notify != nullptr) {
-                PostMessageW(notify, msg::kClipboardChanged, 0, 0);
+            captured.payload_path = name;
+            // 内存缓存只保留前 64KB；大文本复制时读盘
+            if (payload.size() <= kTextCacheChars) {
+                captured.text = std::move(payload);
             }
+            impl->PushCapture(std::move(captured));
+            target->Post(msg::kClipboardChanged, 0, 0, target->generation());
         });
     if (!submitted) {
         Log::Warn("剪贴板文本任务被丢弃（队列已满）");
@@ -658,17 +716,22 @@ void ClipboardHistory::RequestThumbnails() {
             continue;
         }
         auto impl = impl_;
-        HWND notify = notify_;
+        auto target = target_;
         const std::uint64_t id = entry.id;
-        const std::wstring path = entry.payload_path;
-        if (!impl->job->SubmitCommand([impl, notify, id, path]() {
+        const std::wstring path = ResolvePayloadPath(root_, entry.payload_path);
+        if (path.empty()) {
+            requested_thumbs_.erase(id);
+            continue;
+        }
+        if (!impl->job->SubmitCommand([impl, target, id, path]() {
+                if (impl->job->readonly()) {
+                    return;
+                }
                 Impl::ReadyThumb thumb;
                 thumb.id = id;
                 thumb.image = image::DecodeFile(path, kThumbnailMax);
                 impl->PushThumb(std::move(thumb));
-                if (notify != nullptr) {
-                    PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-                }
+                target->Post(msg::kClipboardChanged, 0, 0, target->generation());
             })) {
             // 队列已满：撤销占位，下一次请求继续
             requested_thumbs_.erase(id);
@@ -688,14 +751,23 @@ void ClipboardHistory::Prune() {
         requested_thumbs_.erase(entry.id);
         entries_.pop_back();
     }
-    DeletePayloadsAsync(std::move(removed));
+    if (!removed.empty()) {
+        // 删除序：索引 durable 先于删除
+        SaveIndexAsync();
+        DeletePayloadsAsync(std::move(removed));
+    }
 }
 
 void ClipboardHistory::CleanupOrphanPayloads() {
+    if (GetFileAttributesW(PreserveMarkerPath(root_).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        // 索引曾损坏或为空：历史不可恢复，保留全部既有负载
+        return;
+    }
     std::set<std::wstring> referenced;
     for (const auto& entry : entries_) {
-        if (!entry.payload_path.empty()) {
-            referenced.insert(entry.payload_path);
+        const std::wstring full = ResolvePayloadPath(root_, entry.payload_path);
+        if (!full.empty()) {
+            referenced.insert(full);
         }
     }
     const wchar_t* patterns[] = {L"\\txt_*.txt", L"\\img_*.png"};
@@ -710,8 +782,9 @@ void ClipboardHistory::CleanupOrphanPayloads() {
                 continue;
             }
             const std::wstring full = root_ + L"\\" + data.cFileName;
+            // 只删除库内相对名对应的文件；库外遗留路径永不进入此循环
             if (referenced.find(full) == referenced.end()) {
-                DeleteFileW(full.c_str());
+                store::SafeDelete(root_, data.cFileName);
             }
         } while (FindNextFileW(find, &data));
         FindClose(find);
@@ -736,68 +809,87 @@ std::vector<std::wstring> ClipboardHistory::BuildIndexLines() const {
     return SerializeClipboardIndex(metas);
 }
 
-void ClipboardHistory::SaveIndex() {
-    if (index_path_.empty()) {
+void ClipboardHistory::FlushIndexNow() {
+    if (!impl_ || !impl_->writer) {
         return;
     }
-    store::WriteLines(index_path_, BuildIndexLines());
+    if (impl_->job->readonly()) {
+        impl_->writer->MarkReadOnly();
+        return;
+    }
+    if (impl_->writer->readonly()) {
+        return;
+    }
+    // 版本与快照同临界区：先取版本再序列化
+    impl_->writer->Queue(++index_version_, BuildIndexLines());
+    const auto result = impl_->writer->Flush(IndexWriter::kDefaultFlushTimeoutMs);
+    if (result == IndexWriter::FlushResult::Abandoned) {
+        Log::Error("退出时剪贴板索引未在预算内落盘");
+    }
 }
 
 void ClipboardHistory::SaveIndexAsync() {
-    if (index_path_.empty() || !impl_->job) {
+    if (index_path_.empty() || !impl_ || !impl_->job || impl_->job->readonly() ||
+        !impl_->writer || impl_->writer->readonly()) {
         return;
     }
-    std::vector<std::wstring> lines = BuildIndexLines();
+    // 版本与快照在同一临界区取得：IndexWriter 拒绝旧版本覆盖
+    impl_->writer->Queue(++index_version_, BuildIndexLines());
     auto impl = impl_;
-    {
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        impl->pending_index = std::move(lines);
-        if (impl->index_queued) {
-            return;
-        }
-        impl->index_queued = true;
-    }
     if (!impl->job->SubmitCommand([impl]() {
-            for (;;) {
-                std::vector<std::wstring> batch;
-                {
-                    std::lock_guard<std::mutex> lock(impl->mutex);
-                    if (impl->pending_index.empty()) {
-                        impl->index_queued = false;
-                        return;
-                    }
-                    batch.swap(impl->pending_index);
+            if (impl->job->readonly()) {
+                if (impl->writer) {
+                    impl->writer->MarkReadOnly();
                 }
-                try {
-                    store::WriteLines(impl->index_path, batch);
-                } catch (...) {
-                    Log::Warn("剪贴板索引写入异常");
-                }
+                return;
+            }
+            const auto result =
+                impl->writer ? impl->writer->Flush(500) : IndexWriter::FlushResult::Durable;
+            if (result == IndexWriter::FlushResult::Abandoned) {
+                Log::Error("剪贴板索引写入未在预算内完成");
             }
         })) {
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        impl->index_queued = false;
+        // 队列已满：快照已由 IndexWriter 保留，下一次保存或退出 Flush 会写入
+        Log::Warn("剪贴板索引写入任务被丢弃（队列已满）");
     }
 }
 
-void ClipboardHistory::DeletePayloadsAsync(std::vector<std::wstring> paths) {
-    if (paths.empty()) {
+void ClipboardHistory::DeletePayloadsAsync(std::vector<std::wstring> payloads) {
+    if (payloads.empty()) {
         return;
     }
-    auto job = impl_ ? impl_->job.get() : nullptr;
-    if (job == nullptr) {
+    if (!impl_ || !impl_->job) {
         return;
     }
-    std::vector<std::wstring> fallback = paths;
-    if (!job->SubmitCommand([paths = std::move(paths)]() {
-            for (const auto& path : paths) {
-                DeleteFileW(path.c_str());
+    auto impl = impl_;
+    const std::shared_ptr<WorkerToken> token = impl->job->token();
+    if (!impl->job->SubmitCommand([impl, payloads = std::move(payloads), token]() {
+            if (token->readonly.load()) {
+                return;
+            }
+            // 删除序：索引 durable 先于删除
+            if (impl->writer) {
+                const auto flush = impl->writer->Flush(500);
+                if (flush == IndexWriter::FlushResult::Abandoned) {
+                    Log::Error("剪贴板索引未在预算内落盘，推迟负载删除");
+                    return;
+                }
+                if (flush == IndexWriter::FlushResult::ReadOnly || token->readonly.load()) {
+                    return;
+                }
+            }
+            for (const auto& payload : payloads) {
+                if (token->readonly.load()) {
+                    return;
+                }
+                // 库外遗留路径与非法文件名一律不删
+                if (DeletablePayload(payload)) {
+                    store::SafeDelete(impl->root, payload);
+                }
             }
         })) {
-        // 队列已满：同步删除避免磁盘残留孤儿文件（仅本地少量文件，代价可控）
-        for (const auto& path : fallback) {
-            DeleteFileW(path.c_str());
-        }
+        // 队列已满：保留负载，交由下次启动的索引回收处理
+        Log::Warn("剪贴板负载删除任务被丢弃（队列已满或已停止）");
     }
 }
 
@@ -822,11 +914,15 @@ bool ClipboardHistory::Copy(std::uint64_t id) {
         }
     }
     auto impl = impl_;
-    const HWND notify = notify_;
-    return impl->job->SubmitCommand([impl, entry, cached_text, notify]() {
+    const auto target = target_;
+    const std::wstring root = root_;
+    return impl->job->SubmitCommand([impl, entry, cached_text, target, root]() {
+        if (impl->job->readonly()) {
+            return;
+        }
         bool ok = false;
         std::vector<ClipboardBlock> blocks;
-        if (!PrepareClipboardBlocks(entry, cached_text, &blocks)) {
+        if (!PrepareClipboardBlocks(root, entry, cached_text, &blocks)) {
             Log::Warn("剪贴板写入准备失败 id=" + std::to_string(entry.id));
         } else if (!WritePreparedClipboard(&blocks)) {
             Log::Warn("写入剪贴板失败 id=" + std::to_string(entry.id));
@@ -841,9 +937,7 @@ bool ClipboardHistory::Copy(std::uint64_t id) {
                 impl->copy_results.erase(impl->copy_results.begin());
             }
         }
-        if (notify != nullptr) {
-            PostMessageW(notify, msg::kClipboardCopyDone, 0, 0);
-        }
+        target->Post(msg::kClipboardCopyDone, 0, 0, target->generation());
     });
 }
 
@@ -870,8 +964,9 @@ bool ClipboardHistory::Remove(std::uint64_t id) {
     impl_->text_cache.erase(id);
     requested_thumbs_.erase(id);
     entries_.erase(found);
-    DeletePayloadsAsync(std::move(removed));
+    // 删除序：索引 durable 先于删除
     SaveIndexAsync();
+    DeletePayloadsAsync(std::move(removed));
     revision_++;
     Notify();
     return true;
@@ -894,8 +989,9 @@ void ClipboardHistory::Clear() {
     impl_->text_cache.clear();
     requested_thumbs_.clear();
     entries_.clear();
-    DeletePayloadsAsync(std::move(removed));
+    // 删除序：索引 durable 先于删除
     SaveIndexAsync();
+    DeletePayloadsAsync(std::move(removed));
     revision_++;
     Notify();
 }

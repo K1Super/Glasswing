@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/host_services.h"
+
 // 环境光场景协调：采样请求、稳态判定、主题下发、延迟结算与探针启停。
 // 仅持有场景与外观状态，经 App 友元访问共享服务与窗口。
 #include "platform/backdrop/backdrop_probe.h"
@@ -11,11 +13,10 @@
 
 namespace gw {
 
-class App;
 
 class SceneController {
 public:
-    explicit SceneController(App& owner);
+    explicit SceneController(AppHostServices& services);
     ~SceneController();
 
     SceneController(const SceneController&) = delete;
@@ -43,11 +44,15 @@ public:
     void ClearIslandSceneForSuppression();
     void StopProbe();
     void DisarmRequest();
+    // App 编排访问：当前生效外观与启动期初始状态
+    ThemeKind appearance() const { return appearance_; }
+    void InitializeAppearance(ThemeKind kind, Tone system_tone) {
+        appearance_ = kind;
+        system_tone_ = system_tone;
+    }
 
 private:
-    friend class App;
-
-    App& owner_;
+    AppHostServices& services_;
     // 环境光稳态：raw 样本只进入判定器，窗口只消费已提交样本
     SceneGovernor dock_scene_governor_;
     SceneGovernor island_scene_governor_;

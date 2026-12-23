@@ -91,12 +91,12 @@ void TooltipWindow::ShowTip(const std::wstring& text, const RECT& anchor_screen,
         return;
     }
     POINT anchor{x + width_px / 2, y + height_px};
-    RevealFadeIn(anchor, 0.14f);
+    Show(MakeRevealRequest(anchor, 1.0f, false, 0.14f));
 }
 
 void TooltipWindow::HideTip() {
     if (presented() || leaving()) {
-        RevealOut();
+        Exit(MakeExitRequest(MotionKind::Reveal));
     }
 }
 
@@ -112,6 +112,9 @@ void TooltipWindow::Draw(Painter& painter, float width_dip, float height_dip) {
     if (palette_.grain_alpha > 0.0f) {
         painter.FillGrain(content, metric::kTooltipRadius, palette_.grain_color,
                           palette_.grain_alpha);
+    }
+    if (palette_.rim_glow.a > 0.0005f) {
+        painter.DrawGlassRim(content, metric::kTooltipRadius, palette_.rim_glow);
     }
     painter.DrawRoundedHairline(content, metric::kTooltipRadius, palette_.glass_border);
     if (palette_.inner_shade.a > 0.0f) {

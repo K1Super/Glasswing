@@ -1,17 +1,19 @@
 #pragma once
 
+#include "ui/island/island_collaborator.h"
+
 #include "ui/island/island_layout.h"
 
 #include <windows.h>
 
 namespace gw {
 
-class IslandWindow;
 
 // 输入协作者：命中、按下释放、悬停审计、滚动拖动、光标与捕获。
-class IslandInput {
+class IslandInput : public IslandCollaborator {
 public:
-    explicit IslandInput(IslandWindow& owner) : owner_(owner) {}
+    IslandInput(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     IslandHit ResolveHit(float x, float y) const;
     bool ExpandedSurfaceContains(float x, float y) const;
@@ -44,8 +46,6 @@ public:
     void OnHoverLeaveTimer();
     void OnHoverAuditTimer();
 
-private:
-    IslandWindow& owner_;
 };
 
 }  // namespace gw

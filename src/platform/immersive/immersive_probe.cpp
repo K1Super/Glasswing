@@ -1,34 +1,28 @@
 #include "platform/immersive/immersive_probe.h"
 
-#include "platform/immersive/immersive_classifier.h"
 #include "base/log.h"
-#include "platform/capture/screenshot_index.h"
+#include "platform/immersive/immersive_classifier.h"
+#include "platform/immersive/immersive_facts.h"
+#include "platform/immersive/immersive_schedule.h"
+#include "platform/runtime/notify_target.h"
 
-#include <dwmapi.h>
 #include <objbase.h>
-#include <shellapi.h>
 #include <windows.h>
 
 #include <algorithm>
 #include <array>
 #include <mutex>
-#include <string>
-#include <string_view>
 #include <vector>
 
 namespace gw {
 namespace {
 
-constexpr uint64_t kFallbackSampleMs = 1000;
 constexpr uint64_t kGeometryCoalesceMs = 100;
 constexpr uint64_t kQueryWarnIntervalMs = 30000;
-constexpr size_t kOwnerLayers = 4;
-
-// 系统通知状态数值：与纯判定模块保持一致，避免依赖窗口枚举的符号别名。
-constexpr uint32_t kQunsNotPresent = 1;
+constexpr ImmersiveTiming kImmersiveTiming{};
 
 struct WorkerEventContext {
-    std::array<HWND, 1 + kOwnerLayers> candidates{};
+    std::array<HWND, kEvidenceCandidateCount> candidates{};
     int candidate_count{0};
     uint64_t geo_serial{0};
     uint64_t last_geo_event_ms{0};
@@ -39,7 +33,7 @@ struct WorkerEventContext {
         candidate_count = 0;
     }
 
-    void SetCandidates(const std::array<HWND, 1 + kOwnerLayers>& list, int count) {
+    void SetCandidates(const std::array<HWND, kEvidenceCandidateCount>& list, int count) {
         candidates = list;
         candidate_count = count;
     }
@@ -86,177 +80,6 @@ void CALLBACK ImmersiveEventProc(HWINEVENTHOOK,
     }
 }
 
-ScreenRect ToScreenRect(const RECT& rect) {
-    ScreenRect result;
-    result.left = rect.left;
-    result.top = rect.top;
-    result.right = rect.right;
-    result.bottom = rect.bottom;
-    return result;
-}
-
-std::wstring ProcessImageName(DWORD process_id) {
-    if (process_id == 0) {
-        return {};
-    }
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
-    if (process == nullptr) {
-        return {};
-    }
-    wchar_t buffer[MAX_PATH]{};
-    DWORD size = MAX_PATH;
-    const bool queried = QueryFullProcessImageNameW(process, 0, buffer, &size) != FALSE;
-    CloseHandle(process);
-    if (!queried) {
-        return {};
-    }
-    const std::wstring full(buffer, size);
-    const size_t slash = full.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? full : full.substr(slash + 1);
-}
-
-bool IsScreenshotToolProcess(DWORD process_id) {
-    const std::wstring name = ProcessImageName(process_id);
-    return !name.empty() && IsScreenshotProducerName(name);
-}
-
-struct ScreenshotChildSearch {
-    bool found{false};
-};
-
-BOOL CALLBACK FindScreenshotChildProc(HWND child, LPARAM data) {
-    auto* search = reinterpret_cast<ScreenshotChildSearch*>(data);
-    if (search == nullptr || child == nullptr) {
-        return TRUE;
-    }
-    DWORD process_id = 0;
-    GetWindowThreadProcessId(child, &process_id);
-    if (IsScreenshotToolProcess(process_id)) {
-        search->found = true;
-        return FALSE;
-    }
-    return TRUE;
-}
-
-// 截图工具的全屏选择层不是沉浸全屏应用：若把它判为全屏会先抑制灵动岛，
-// 使紧随其后的截图提示被丢弃；UWP 壳窗口需检查子窗口所属的实际应用进程。
-bool IsScreenshotToolWindow(HWND window, DWORD process_id, const std::wstring& class_name) {
-    if (IsScreenshotToolProcess(process_id)) {
-        return true;
-    }
-    if (class_name != L"ApplicationFrameWindow" &&
-        class_name != L"ApplicationFrameInputSinkWindow") {
-        return false;
-    }
-    ScreenshotChildSearch search;
-    EnumChildWindows(window, FindScreenshotChildProc, reinterpret_cast<LPARAM>(&search));
-    return search.found;
-}
-
-WindowSurfaceFacts ReadSurfaceFacts(HWND window) {
-    WindowSurfaceFacts facts;
-    if (window == nullptr || IsWindow(window) == FALSE) {
-        return facts;
-    }
-    facts.valid = true;
-    facts.visible = IsWindowVisible(window) != FALSE;
-    facts.minimized = IsIconic(window) != FALSE;
-    facts.maximized = IsZoomed(window) != FALSE;
-
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
-        facts.cloaked = cloaked != 0;
-    }
-
-    DWORD process_id = 0;
-    GetWindowThreadProcessId(window, &process_id);
-    facts.own_process = process_id != 0 && process_id == GetCurrentProcessId();
-
-    wchar_t class_name[256]{};
-    const int length = GetClassNameW(window, class_name, static_cast<int>(std::size(class_name)));
-    if (length > 0) {
-        const std::wstring class_text(class_name, static_cast<size_t>(length));
-        facts.shell_window = IsImmersiveShellChromeClass(class_text) ||
-                             IsScreenshotToolWindow(window, process_id, class_text);
-        facts.task_switcher = IsTaskSwitcherChromeClass(class_text);
-    }
-
-    const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
-    facts.has_caption = (style & WS_CAPTION) == WS_CAPTION;
-    facts.resizable_frame = (style & WS_THICKFRAME) == WS_THICKFRAME;
-
-    RECT bounds{};
-    bool has_bounds = false;
-    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds,
-                                        sizeof(bounds)))) {
-        has_bounds = true;
-    } else if (GetWindowRect(window, &bounds) != FALSE) {
-        has_bounds = true;
-    }
-    if (has_bounds) {
-        facts.frame = ToScreenRect(bounds);
-    }
-    return facts;
-}
-
-struct CollectedEvidence {
-    ImmersiveEvidence evidence;
-    std::array<HWND, 1 + kOwnerLayers> candidates{};
-    int candidate_count{0};
-};
-
-CollectedEvidence CollectEvidence() {
-    CollectedEvidence collected;
-    ImmersiveEvidence& evidence = collected.evidence;
-    evidence.timestamp_ms = GetTickCount64();
-
-    QUERY_USER_NOTIFICATION_STATE notification_state = QUNS_ACCEPTS_NOTIFICATIONS;
-    const HRESULT query_result = SHQueryUserNotificationState(&notification_state);
-    evidence.quns_query_ok = SUCCEEDED(query_result);
-    evidence.notification_state =
-        evidence.quns_query_ok ? static_cast<uint32_t>(notification_state) : 0;
-
-    const HMONITOR primary_monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO monitor_info{};
-    monitor_info.cbSize = sizeof(monitor_info);
-    if (primary_monitor != nullptr && GetMonitorInfoW(primary_monitor, &monitor_info) != FALSE) {
-        evidence.target_monitor = ToScreenRect(monitor_info.rcMonitor);
-        evidence.target_valid = evidence.target_monitor.right > evidence.target_monitor.left &&
-                                evidence.target_monitor.bottom > evidence.target_monitor.top;
-    }
-
-    const HWND foreground = GetForegroundWindow();
-    if (foreground != nullptr) {
-        const HWND primary = GetAncestor(foreground, GA_ROOT);
-        if (primary != nullptr) {
-            ForegroundFacts& facts = evidence.foreground;
-            facts.known = true;
-            facts.primary = ReadSurfaceFacts(primary);
-            collected.candidates[0] = primary;
-            collected.candidate_count = 1;
-            if (primary_monitor != nullptr) {
-                facts.on_target_monitor =
-                    MonitorFromWindow(primary, MONITOR_DEFAULTTONEAREST) == primary_monitor;
-            }
-            HWND current = primary;
-            for (size_t i = 0; i < kOwnerLayers; ++i) {
-                const HWND owner = GetWindow(current, GW_OWNER);
-                if (owner == nullptr) {
-                    break;
-                }
-                facts.owners[i] = ReadSurfaceFacts(owner);
-                facts.owner_count = static_cast<int>(i) + 1;
-                if (collected.candidate_count < static_cast<int>(collected.candidates.size())) {
-                    collected.candidates[static_cast<size_t>(collected.candidate_count)] = owner;
-                    ++collected.candidate_count;
-                }
-                current = owner;
-            }
-        }
-    }
-    return collected;
-}
-
 }  // namespace
 
 struct ImmersiveProbe::State {
@@ -280,7 +103,8 @@ struct ImmersiveProbe::State {
     bool active{false};
     bool alive{true};
     bool failed{false};
-    HWND notify{nullptr};
+    // 后台只持有通知目标：停止或窗口重建后不再向旧句柄投递
+    std::shared_ptr<NotifyTarget> target{std::make_shared<NotifyTarget>()};
     UINT message{0};
     uint64_t generation{0};
     uint64_t revision{0};
@@ -296,7 +120,7 @@ struct ImmersiveProbe::State {
 
 ImmersiveProbe::ImmersiveProbe(HWND notify, UINT changed_message)
     : state_(std::make_shared<State>()) {
-    state_->notify = notify;
+    state_->target->Bind(notify, NotifyTarget::NextGeneration());
     state_->message = changed_message;
     if (state_->stop_event == nullptr || state_->wake_event == nullptr) {
         state_->failed = true;
@@ -314,7 +138,8 @@ ImmersiveProbe::~ImmersiveProbe() {
     JoinFor(2000);
 }
 
-void ImmersiveProbe::PublishTerminal(std::shared_ptr<State> state, bool failed) {
+void ImmersiveProbe::PublishTerminal(std::shared_ptr<State> state, bool failed,
+                                    const std::shared_ptr<WorkerToken>& token) {
     if (!state) {
         return;
     }
@@ -332,18 +157,19 @@ void ImmersiveProbe::PublishTerminal(std::shared_ptr<State> state, bool failed) 
     terminal.generation = state->generation;
     terminal.revision = ++state->revision;
     state->snapshot = terminal;
-    if (state->notify != nullptr && state->message != 0) {
-        PostMessageW(state->notify, state->message, 0, 0);
+    if (state->message != 0 && (!token || !token->readonly.load())) {
+        state->target->Post(state->message, 0, 0, state->target->generation());
     }
 }
 
 void ImmersiveProbe::Start() {
-    if (!state_ || thread_.joinable() || state_->failed) {
+    if (!state_ || worker_.started() || state_->failed) {
         return;
     }
-    try {
-        thread_ = std::thread(&ImmersiveProbe::RunWorker, state_);
-    } catch (...) {
+    auto state = state_;
+    if (!worker_.Start([state](std::shared_ptr<WorkerToken> token) {
+            RunWorker(state, std::move(token));
+        })) {
         PublishTerminal(state_, true);
     }
 }
@@ -399,7 +225,7 @@ void ImmersiveProbe::RequestRestartHold() {
     if (!state_->alive || state_->failed) {
         return;
     }
-    state_->machine.RestartExitHold(GetTickCount64());
+    state_->machine.RestartExitHold(GetTickCount64(), ImmersiveTiming{});
     if (state_->active) {
         ++state_->hold_epoch;
         state_->sample_requested = true;
@@ -422,7 +248,7 @@ void ImmersiveProbe::DetachNotify() {
         return;
     }
     std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->notify = nullptr;
+    state_->target->Revoke();
     state_->message = 0;
     state_->alive = false;
     state_->sample_requested = false;
@@ -432,32 +258,25 @@ void ImmersiveProbe::RequestStop() {
     if (!state_) {
         return;
     }
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->stop = true;
-    if (state_->stop_event != nullptr) {
-        SetEvent(state_->stop_event);
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->stop = true;
+        if (state_->stop_event != nullptr) {
+            SetEvent(state_->stop_event);
+        }
+        if (state_->wake_event != nullptr) {
+            SetEvent(state_->wake_event);
+        }
     }
-    if (state_->wake_event != nullptr) {
-        SetEvent(state_->wake_event);
-    }
+    worker_.RequestStop();
 }
 
 bool ImmersiveProbe::JoinFor(unsigned timeout_ms) {
-    if (!thread_.joinable()) {
-        return true;
-    }
-    const HANDLE handle = static_cast<HANDLE>(thread_.native_handle());
-    const DWORD wait = WaitForSingleObject(handle, timeout_ms);
-    if (wait == WAIT_OBJECT_0) {
-        thread_.join();
-        return true;
-    }
-    // 超时分离：线程只持有共享状态，停止事件就绪后会自行收尾释放状态。
-    thread_.detach();
-    return false;
+    return worker_.JoinFor(timeout_ms) == WorkerThread::JoinResult::Joined;
 }
 
-void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
+void ImmersiveProbe::RunWorker(std::shared_ptr<State> state,
+                               std::shared_ptr<WorkerToken> token) {
     // 工作线程独立初始化 COM 与 DPI 感知，避免继承界面线程状态并保证物理像素坐标一致。
     struct ComScope {
         HRESULT result;
@@ -477,6 +296,10 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
     tls_event_context = &context;
     std::vector<HWINEVENTHOOK> hooks;
     bool warned_hooks = false;
+    // 会话记忆与覆盖层缓存只由探测线程访问，不进入跨线程共享状态。
+    HWND session_window = nullptr;
+    uint32_t session_process_id = 0;
+    SwitchOverlayTracker overlays;
 
     const auto uninstall_hooks = [&]() {
         for (HWINEVENTHOOK hook : hooks) {
@@ -518,6 +341,8 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
     uint64_t geo_recheck_ms = 0;
     uint64_t geo_seen_serial = 0;
     uint64_t last_sample_ms = 0;
+    // 连续稳定样本数：驱动纯兜底轮询退避，事件路径不受影响。
+    uint64_t stable_samples = 0;
     uint64_t next_wake_ms = 0;
     uint64_t last_query_warn_ms = 0;
 
@@ -550,8 +375,12 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
                     geo_next_ms = 0;
                     geo_recheck_ms = 0;
                     last_sample_ms = 0;
+                    stable_samples = 0;
                     next_wake_ms = 0;
                     want_immediate = true;
+                    session_window = nullptr;
+                    session_process_id = 0;
+                    overlays.Reset();
                     install_hooks();
                 } else {
                     uninstall_hooks();
@@ -562,6 +391,7 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
                     geo_recheck_ms = 0;
                     geo_seen_serial = 0;
                     last_sample_ms = 0;
+                    stable_samples = 0;
                     next_wake_ms = 0;
                     hooks.clear();
                 }
@@ -577,6 +407,8 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
             if (requested) {
                 want_immediate = true;
             }
+            // 兜底间隔随稳定样本退避；事件与几何变化仍按原节奏即时采样。
+            const uint64_t fallback_ms = immersive::NextFallbackIntervalMs(stable_samples);
 
             // 先处理队列中的系统事件再裁决是否采样，合并同一批事件风暴。
             while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -614,7 +446,7 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
             if (!due && next_wake_ms != 0 && now >= next_wake_ms) {
                 due = true;
             }
-            if (!due && (last_sample_ms == 0 || now - last_sample_ms >= kFallbackSampleMs)) {
+            if (!due && (last_sample_ms == 0 || now - last_sample_ms >= fallback_ms)) {
                 due = true;
             }
 
@@ -644,7 +476,7 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
                     continue;
                 }
 
-                CollectedEvidence collected = CollectEvidence();
+                CollectedEvidence collected = CollectImmersiveEvidence();
                 collected.evidence.timestamp_ms = sample_time;
                 if (!collected.evidence.quns_query_ok) {
                     if (last_query_warn_ms == 0 ||
@@ -653,26 +485,88 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
                         Log::Warn("系统通知状态查询失败，沉浸判定仅依据前台几何");
                     }
                 }
-                context.SetCandidates(collected.candidates, collected.candidate_count);
+
+                // 会话窗口句柄被回收或进程变化时立即清除，避免误认其他窗口。
+                if (session_window != nullptr) {
+                    DWORD process_id = 0;
+                    GetWindowThreadProcessId(session_window, &process_id);
+                    if (IsWindow(session_window) == FALSE ||
+                        (session_process_id != 0 && process_id != session_process_id)) {
+                        session_window = nullptr;
+                        session_process_id = 0;
+                    }
+                }
+                if (session_window != nullptr) {
+                    const WindowSurfaceFacts facts = ReadSurfaceFacts(session_window);
+                    // 记忆窗口已退出全屏（可见且未收起但不再覆盖主屏）时清除；
+                    // 否则它随后被最小化时会被误判为会话还原，推迟恢复。
+                    const bool windowed_exit =
+                        collected.evidence.target_valid && facts.valid && facts.visible &&
+                        !facts.minimized && !facts.cloaked &&
+                        !ImmersiveSurfaceCoversMonitor(facts, collected.evidence.target_monitor);
+                    if (!facts.valid || windowed_exit) {
+                        session_window = nullptr;
+                        session_process_id = 0;
+                    } else {
+                        collected.evidence.session_known = true;
+                        collected.evidence.session_window = facts;
+                        for (int i = 0; i < collected.candidate_count; ++i) {
+                            if (collected.candidates[static_cast<size_t>(i)] == session_window) {
+                                collected.evidence.session_in_foreground_chain = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // 先按无覆盖层求值：仅当前台本身不构成正向时才允许覆盖层条件重扫。
+                const ImmersiveVerdict provisional = EvaluateImmersive(collected.evidence);
+                const HWND foreground_root =
+                    collected.evidence.foreground.known ? collected.candidates[0] : nullptr;
+                collected.evidence.switch_overlay_visible = overlays.Refresh(
+                    foreground_root,
+                    provisional.evidence == ImmersiveEvidenceKind::Positive);
                 const ImmersiveVerdict verdict = EvaluateImmersive(collected.evidence);
+
+                // 正向时记忆提供全屏的窗口，供切换与还原判定复用。
+                if (verdict.evidence == ImmersiveEvidenceKind::Positive &&
+                    verdict.session_index >= 0 &&
+                    verdict.session_index < kForegroundLayerCount) {
+                    const HWND candidate =
+                        collected.candidates[static_cast<size_t>(verdict.session_index)];
+                    if (candidate != nullptr && candidate != session_window) {
+                        DWORD process_id = 0;
+                        GetWindowThreadProcessId(candidate, &process_id);
+                        session_window = candidate;
+                        session_process_id = process_id;
+                    }
+                }
+
+                // 覆盖层句柄加入事件过滤集合，其显隐与 cloak 变化可直接触发重采样。
+                std::array<HWND, kSwitchOverlayClassCount> overlay_handles{};
+                const int overlay_count = overlays.handles(&overlay_handles);
+                for (int i = 0;
+                     i < overlay_count && collected.candidate_count < kEvidenceCandidateCount; ++i) {
+                    collected.candidates[static_cast<size_t>(collected.candidate_count)] =
+                        overlay_handles[static_cast<size_t>(i)];
+                    ++collected.candidate_count;
+                }
+                context.SetCandidates(collected.candidates, collected.candidate_count);
 
                 uint64_t computed_wake = 0;
                 bool published = false;
+                bool snapshot_changed = false;
                 {
                     std::lock_guard<std::mutex> lock(state->mutex);
                     if (state->alive && state->active && !state->failed &&
                         state->generation == generation &&
                         state->hold_epoch == hold_epoch) {
-                        ImmersiveVerdict effective = verdict;
-                        if (!verdict.session_unavailable && !verdict.transient_shell_session) {
+                        if (verdict.evidence != ImmersiveEvidenceKind::Neutral) {
                             state->last_occlusion = verdict.session_occluding;
                             state->have_occlusion = true;
-                        } else {
-                            effective.session_occluding = state->last_occlusion;
                         }
                         const bool suppressed = state->machine.Update(
-                            effective, collected.evidence.timestamp_ms, kImmersiveExitHoldMs,
-                            &computed_wake);
+                            verdict, sample_time, kImmersiveTiming, &computed_wake);
                         ImmersiveSnapshot next;
                         next.settled = true;
                         next.suppressed = suppressed;
@@ -683,17 +577,27 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
                         next.foreground_fullscreen = verdict.foreground_fullscreen;
                         next.session_occluding =
                             state->have_occlusion ? state->last_occlusion : false;
+                        next.switch_session =
+                            (verdict.neutral_reasons &
+                             NeutralReasonBit(ImmersiveNeutralReason::SwitchSession)) != 0;
+                        next.session_restore =
+                            (verdict.neutral_reasons &
+                             NeutralReasonBit(ImmersiveNeutralReason::SessionRestore)) != 0;
                         next.generation = generation;
                         const ImmersiveSnapshot& previous = state->snapshot;
                         const bool changed =
                             !previous.settled || previous.suppressed != next.suppressed ||
                             previous.reasons != next.reasons ||
-                            previous.session_occluding != next.session_occluding;
+                            previous.session_occluding != next.session_occluding ||
+                            previous.switch_session != next.switch_session ||
+                            previous.session_restore != next.session_restore;
                         if (changed) {
+                            snapshot_changed = true;
                             next.revision = ++state->revision;
                             state->snapshot = next;
-                            if (state->notify != nullptr && state->message != 0) {
-                                PostMessageW(state->notify, state->message, 0, 0);
+                            if (state->message != 0 && !token->readonly.load()) {
+                                state->target->Post(state->message, 0, 0,
+                                                    state->target->generation());
                             }
                         } else {
                             next.revision = previous.revision;
@@ -703,6 +607,8 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
                     }
                 }
                 next_wake_ms = published ? computed_wake : 0;
+                // 一次采样有变化就重置退避；连续无变化才逐步拉长兜底间隔。
+                stable_samples = snapshot_changed ? 0 : stable_samples + 1;
                 continue;
             }
 
@@ -727,7 +633,7 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
             if (next_wake_ms != 0) {
                 consider(next_wake_ms);
             }
-            consider(last_sample_ms == 0 ? now_wait : last_sample_ms + kFallbackSampleMs);
+            consider(last_sample_ms == 0 ? now_wait : last_sample_ms + fallback_ms);
             DWORD timeout = 0;
             if (next_due > now_wait) {
                 const uint64_t remaining = next_due - now_wait;
@@ -742,7 +648,7 @@ void ImmersiveProbe::RunWorker(std::shared_ptr<State> state) {
         }
     } catch (...) {
         uninstall_hooks();
-        PublishTerminal(state, true);
+        PublishTerminal(state, true, token);
         Log::Error("沉浸场景探测线程异常退出");
         tls_event_context = nullptr;
         return;

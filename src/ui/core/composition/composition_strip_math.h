@@ -1,12 +1,74 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 
 namespace gw {
 
 // 条带表面容纳三份同相内容：任意起播相位都能覆盖视口，循环回绕前后画面一致；
 // 周期 = 实测文字宽 + 间隔，时长由速度推导，体系内不出现帧率常量。
 inline constexpr int kMarqueeStripCopies = 3;
+
+// 条带层失败后的重建退避：首次 2s，逐次翻倍，封顶 60s。
+// 瞬时故障不会把整个会话永久降级为静态标题，也不会形成高频重建风暴。
+inline constexpr std::uint64_t kStripRetryInitialDelayMs = 2000;
+inline constexpr std::uint64_t kStripRetryMaxDelayMs = 60000;
+
+inline std::uint64_t StripRetryDelayMs(int attempt) {
+    if (attempt <= 1) {
+        return kStripRetryInitialDelayMs;
+    }
+    std::uint64_t delay = kStripRetryInitialDelayMs;
+    for (int i = 1; i < attempt && delay < kStripRetryMaxDelayMs; ++i) {
+        delay *= 2;
+    }
+    return std::min(delay, kStripRetryMaxDelayMs);
+}
+
+// 条带退避状态：只保存尝试序号与下次可重建时刻，推进逻辑全部为纯函数，
+// 时序可以脱离合成器直接断言。
+struct StripRetryState {
+    int attempt{0};
+    std::uint64_t due_ms{0};
+};
+
+struct StripRetryDecision {
+    // 到点且允许重建：调用方应立即销毁并重建条带层
+    bool rebuild{false};
+    // 距离下次重建的等待时长；0 表示无需等待（已就绪或不再重试）
+    std::uint64_t wait_ms{0};
+};
+
+// 推进退避判定：就绪即清零；首次观察到失败时登记最短等待；
+// 到点返回可重建，但不在查询侧消耗尝试次数。
+inline StripRetryDecision StripRetryStep(StripRetryState& state,
+                                         bool strip_ready,
+                                         bool strip_failed,
+                                         std::uint64_t now_ms) {
+    if (strip_ready) {
+        state = {};
+        return {};
+    }
+    if (!strip_failed) {
+        return {};
+    }
+    if (state.due_ms == 0) {
+        state.attempt = state.attempt > 0 ? state.attempt : 1;
+        state.due_ms = now_ms + StripRetryDelayMs(state.attempt);
+        return {false, state.due_ms - now_ms};
+    }
+    if (now_ms < state.due_ms) {
+        return {false, state.due_ms - now_ms};
+    }
+    return {true, 0};
+}
+
+// 重建完成后登记下一次等待：只在真正执行重建时调用，避免空转消耗退避档位。
+inline std::uint64_t StripRetryConsume(StripRetryState& state, std::uint64_t now_ms) {
+    state.attempt = state.attempt > 0 ? state.attempt + 1 : 1;
+    state.due_ms = now_ms + StripRetryDelayMs(state.attempt);
+    return state.due_ms - now_ms;
+}
 
 struct MarqueeStripGeometry {
     float cycle_dip{0.0f};

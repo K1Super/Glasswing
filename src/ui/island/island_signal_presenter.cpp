@@ -10,35 +10,35 @@
 namespace gw {
 
 void IslandSignalPresenter::SetQuitting() {
-    owner_.quitting_ = true;
-    owner_.suppressed_screenshot_slot_.Clear();
-    owner_.signal_presenter_.ClearSignal();
+    domains_.presentation.quitting_ = true;
+    domains_.signal.suppressed_screenshot_slot_.Clear();
+    peers_.signal_presenter->ClearSignal();
 }
 
 bool IslandSignalPresenter::SignalCoversResidentContent() const {
-    return owner_.signal_phase_ == SignalPhase::Entering ||
-           owner_.signal_phase_ == SignalPhase::Holding ||
-           owner_.signal_phase_ == SignalPhase::Exiting;
+    return domains_.signal.signal_phase_ == SignalPhase::Entering ||
+           domains_.signal.signal_phase_ == SignalPhase::Holding ||
+           domains_.signal.signal_phase_ == SignalPhase::Exiting;
 }
 
 SignalActiveInput IslandSignalPresenter::SignalActiveInputAt(double now) const {
     SignalActiveInput input;
-    input.enter_elapsed = static_cast<float>(now - owner_.signal_enter_started_);
-    input.resident_from_alpha = owner_.signal_resident_from_alpha_;
-    input.text_elapsed = static_cast<float>(now - owner_.signal_text_started_);
-    input.prev_title_alpha = owner_.signal_prev_title_alpha_;
-    input.prev_detail_alpha = owner_.signal_prev_detail_alpha_;
-    input.prev_title_shift = owner_.signal_prev_title_shift_;
-    input.prev_detail_shift = owner_.signal_prev_detail_shift_;
-    input.kind = owner_.signal_notice_.kind;
+    input.enter_elapsed = static_cast<float>(now - domains_.signal.signal_enter_started_);
+    input.resident_from_alpha = domains_.signal.signal_resident_from_alpha_;
+    input.text_elapsed = static_cast<float>(now - domains_.signal.signal_text_started_);
+    input.prev_title_alpha = domains_.signal.signal_prev_title_alpha_;
+    input.prev_detail_alpha = domains_.signal.signal_prev_detail_alpha_;
+    input.prev_title_shift = domains_.signal.signal_prev_title_shift_;
+    input.prev_detail_shift = domains_.signal.signal_prev_detail_shift_;
+    input.kind = domains_.signal.signal_notice_.kind;
     input.animate = AnimationsEnabled();
     return input;
 }
 
 void IslandSignalPresenter::TriggerSignalGesture(double now) {
-    owner_.signal_gesture_started_ = now;
+    domains_.signal.signal_gesture_started_ = now;
     if (AnimationsEnabled()) {
-        owner_.logo_motion_.Press(now);
+        domains_.presentation.logo_motion_.Press(now);
     }
 }
 
@@ -48,7 +48,7 @@ void IslandSignalPresenter::OnCaptureNotices(std::vector<CaptureNotice> notices)
     }
     const double now = AnimationClockSeconds();
     for (const CaptureNotice& notice : notices) {
-        owner_.signal_presenter_.EnqueueSignal(notice, now);
+        peers_.signal_presenter->EnqueueSignal(notice, now);
     }
 }
 
@@ -57,333 +57,336 @@ void IslandSignalPresenter::EnqueueSignal(const CaptureNotice& notice, double no
     if (next_text.title.empty()) {
         return;
     }
-    if (notice.kind == CaptureKind::Screenshot && owner_.immersive_suppressed_ && !owner_.quitting_) {
+    if (notice.kind == CaptureKind::Screenshot && domains_.presentation.immersive_suppressed_ && !domains_.presentation.quitting_) {
         // 系统截图选择层等短暂全屏遮挡可能先触发抑制：暂存截图通知，
         // 仅当抑制快速退出时在恢复展示后补提示；长时间抑制按新鲜度丢弃。
-        owner_.suppressed_screenshot_slot_.Offer(notice, now);
+        domains_.signal.suppressed_screenshot_slot_.Offer(notice, now);
         return;
     }
     SignalArrivalInput input;
-    input.visible = owner_.visible_;
-    switch (owner_.presence()) {
-        case IslandWindow::Presence::Hidden:
+    input.visible = domains_.presentation.visible_;
+    switch (host_.presence_state()) {
+        case PresenceState::Hidden:
             input.presence = SignalPresence::Hidden;
             break;
-        case IslandWindow::Presence::Appearing:
+        case PresenceState::Entering:
             input.presence = SignalPresence::Appearing;
             break;
-        case IslandWindow::Presence::Shown:
+        case PresenceState::Shown:
             input.presence = SignalPresence::Shown;
             break;
-        case IslandWindow::Presence::Leaving:
+        case PresenceState::Leaving:
             input.presence = SignalPresence::Leaving;
             break;
     }
-    input.quitting = owner_.quitting_;
-    input.immersive_suppressed = owner_.immersive_suppressed_;
-    input.state = owner_.state_;
-    input.morphing = owner_.morphing_;
-    input.entrance_active = owner_.entrance_.active();
-    input.drag_out_active = owner_.drag_out_active_;
-    input.drop_active = owner_.drop_active_;
-    input.hidden_dock = owner_.dock_hidden_target_ > 0.5f || owner_.dock_hidden_ > 0.5f;
-    input.phase = owner_.signal_phase_;
-    input.same_text = owner_.signal_phase_ != SignalPhase::Idle &&
-                      owner_.signal_text_.title == next_text.title &&
-                      owner_.signal_text_.detail == next_text.detail;
-    input.seconds_since_gesture = static_cast<float>(now - owner_.signal_gesture_started_);
+    input.quitting = domains_.presentation.quitting_;
+    input.immersive_suppressed = domains_.presentation.immersive_suppressed_;
+    input.state = domains_.presentation.state_;
+    input.morphing = domains_.presentation.morphing_;
+    input.entrance_active = domains_.presentation.entrance_.active();
+    input.drag_out_active = domains_.drop.drag_out_active_;
+    input.drop_active = domains_.drop.drop_active_;
+    input.hidden_dock = domains_.presentation.dock_hidden_target_ > 0.5f || domains_.presentation.dock_hidden_ > 0.5f;
+    input.phase = domains_.signal.signal_phase_;
+    input.same_text = domains_.signal.signal_phase_ != SignalPhase::Idle &&
+                      domains_.signal.signal_text_.title == next_text.title &&
+                      domains_.signal.signal_text_.detail == next_text.detail;
+    input.seconds_since_gesture = static_cast<float>(now - domains_.signal.signal_gesture_started_);
     input.failure_toast_active =
-        !owner_.toast_text_.empty() && !owner_.toast_success_ && owner_.toast_until_ > now;
+        !domains_.feedback.toast_text_.empty() && !domains_.feedback.toast_success_ && domains_.feedback.toast_until_ > now;
     const SignalArrival arrival = DecideSignalArrival(input);
     switch (arrival.action) {
         case SignalAction::Drop:
             return;
         case SignalAction::Defer:
-            owner_.pending_slot_.Offer(notice, now);
-            owner_.signal_has_pending_ = true;
+            domains_.signal.pending_slot_.Offer(notice, now);
+            domains_.signal.signal_has_pending_ = true;
             return;
         case SignalAction::DropInDrop:
-            owner_.signal_presenter_.TriggerSignalGesture(now);
+            peers_.signal_presenter->TriggerSignalGesture(now);
             if (AnimationsEnabled()) {
-                owner_.StartFrames();
-                owner_.content_controller_.RefreshUnlessDragOut();
+                host_.RequestFrames();
+                peers_.content_controller->RefreshUnlessDragOut();
             }
             return;
         case SignalAction::HeaderGestureOnly:
             // 失败提示优先：只按压徽记，不覆盖失败文案
-            owner_.signal_presenter_.TriggerSignalGesture(now);
+            peers_.signal_presenter->TriggerSignalGesture(now);
             if (AnimationsEnabled()) {
-                owner_.StartFrames();
-                owner_.Refresh();
+                host_.RequestFrames();
+                host_.Invalidate();
             }
             return;
         case SignalAction::HeaderToast:
-            owner_.feedback_.ShowToast(next_text.title, true);
-            owner_.signal_presenter_.TriggerSignalGesture(now);
+            peers_.feedback->ShowToast(next_text.title, true);
+            peers_.signal_presenter->TriggerSignalGesture(now);
             if (AnimationsEnabled()) {
-                owner_.StartFrames();
+                host_.RequestFrames();
             }
             return;
         case SignalAction::ResumeFromExit:
-            owner_.signal_presenter_.ResumeFromExit(notice, now);
+            peers_.signal_presenter->ResumeFromExit(notice, now);
             return;
         case SignalAction::MergeExtend:
-            if (owner_.signal_phase_ == SignalPhase::Waking) {
+            if (domains_.signal.signal_phase_ == SignalPhase::Waking) {
                 return;
             }
-            owner_.signal_hold_until_ = std::max(
-                owner_.signal_hold_until_, now + static_cast<double>(kSignalHoldSeconds));
+            domains_.signal.signal_hold_until_ = std::max(
+                domains_.signal.signal_hold_until_, now + static_cast<double>(kSignalHoldSeconds));
             if (arrival.light_pulse) {
-                owner_.signal_gesture_started_ = now;
+                domains_.signal.signal_gesture_started_ = now;
                 if (AnimationsEnabled()) {
-                    owner_.logo_motion_.Press(now);
+                    domains_.presentation.logo_motion_.Press(now);
                 }
             }
-            owner_.StartFrames();
-            owner_.Refresh();
-            owner_.feedback_.ArmFeedbackTimer();
+            host_.RequestFrames();
+            host_.Invalidate();
+            peers_.feedback->ArmFeedbackTimer();
             return;
         case SignalAction::MergeSwap: {
-            if (owner_.signal_phase_ == SignalPhase::Waking) {
-                owner_.signal_notice_ = notice;
-                owner_.signal_text_ = next_text;
+            if (domains_.signal.signal_phase_ == SignalPhase::Waking) {
+                domains_.signal.signal_notice_ = notice;
+                domains_.signal.signal_text_ = next_text;
                 return;
             }
-            const SignalFrame frame = SampleSignalActive(owner_.signal_presenter_.SignalActiveInputAt(now));
-            owner_.signal_prev_text_ = owner_.signal_text_;
-            owner_.signal_prev_title_alpha_ = frame.title_alpha;
-            owner_.signal_prev_detail_alpha_ = frame.detail_alpha;
-            owner_.signal_prev_title_shift_ = frame.title_shift;
-            owner_.signal_prev_detail_shift_ = frame.detail_shift;
-            owner_.signal_notice_ = notice;
-            owner_.signal_text_ = next_text;
-            owner_.signal_text_started_ = now;
-            const float offset = static_cast<float>(now - owner_.signal_enter_started_);
-            owner_.signal_hold_until_ =
-                owner_.signal_enter_started_ +
+            const SignalFrame frame = SampleSignalActive(peers_.signal_presenter->SignalActiveInputAt(now));
+            domains_.signal.signal_prev_text_ = domains_.signal.signal_text_;
+            domains_.signal.signal_prev_title_alpha_ = frame.title_alpha;
+            domains_.signal.signal_prev_detail_alpha_ = frame.detail_alpha;
+            domains_.signal.signal_prev_title_shift_ = frame.title_shift;
+            domains_.signal.signal_prev_detail_shift_ = frame.detail_shift;
+            domains_.signal.signal_notice_ = notice;
+            domains_.signal.signal_text_ = next_text;
+            domains_.signal.signal_text_started_ = now;
+            const float offset = static_cast<float>(now - domains_.signal.signal_enter_started_);
+            domains_.signal.signal_hold_until_ =
+                domains_.signal.signal_enter_started_ +
                 static_cast<double>(SignalEnterTotalSeconds(offset, notice.kind)) +
                 static_cast<double>(kSignalHoldSeconds);
-            owner_.signal_presenter_.TriggerSignalGesture(now);
-            owner_.StartFrames();
-            owner_.Refresh();
-            owner_.feedback_.ArmFeedbackTimer();
+            peers_.signal_presenter->TriggerSignalGesture(now);
+            host_.RequestFrames();
+            host_.Invalidate();
+            peers_.feedback->ArmFeedbackTimer();
             return;
         }
         case SignalAction::Wake: {
             // 隔离悬停触发：巡检与意图计时在唤醒期间不得自动进入速览
-            owner_.input_.StopHoverAudit();
-            KillTimer(owner_.hwnd(), IslandWindow::kHoverEnterTimer);
-            KillTimer(owner_.hwnd(), IslandWindow::kHoverLeaveTimer);
-            owner_.hover_enter_armed_ = false;
-            owner_.hover_leave_armed_ = false;
-            owner_.hover_intent_valid_ = false;
-            owner_.woke_for_signal_ = true;
-            owner_.signal_interacted_ = false;
-            owner_.signal_notice_ = notice;
-            owner_.signal_text_ = next_text;
-            owner_.signal_prev_text_ = {};
-            owner_.signal_prev_title_alpha_ = 0.0f;
-            owner_.signal_prev_detail_alpha_ = 0.0f;
-            owner_.signal_prev_title_shift_ = 0.0f;
-            owner_.signal_prev_detail_shift_ = 0.0f;
-            owner_.signal_resident_from_alpha_ = 1.0f;
-            owner_.signal_phase_ = SignalPhase::Waking;
-            owner_.idle_from_ = now;
-            owner_.state_machine_.RaiseAboveAll();
-            owner_.state_machine_.SetDockHidden(0.0f, kSignalWakeDockSeconds, true);
-            owner_.StartFrames();
-            owner_.Refresh();
+            peers_.input->StopHoverAudit();
+            KillTimer(host_.window_handle(), island_timers::kHoverEnter);
+            KillTimer(host_.window_handle(), island_timers::kHoverLeave);
+            domains_.gesture.hover_enter_armed_ = false;
+            domains_.gesture.hover_leave_armed_ = false;
+            domains_.gesture.hover_intent_valid_ = false;
+            domains_.signal.woke_for_signal_ = true;
+            domains_.signal.signal_interacted_ = false;
+            domains_.signal.signal_notice_ = notice;
+            domains_.signal.signal_text_ = next_text;
+            domains_.signal.signal_prev_text_ = {};
+            domains_.signal.signal_prev_title_alpha_ = 0.0f;
+            domains_.signal.signal_prev_detail_alpha_ = 0.0f;
+            domains_.signal.signal_prev_title_shift_ = 0.0f;
+            domains_.signal.signal_prev_detail_shift_ = 0.0f;
+            domains_.signal.signal_resident_from_alpha_ = 1.0f;
+            domains_.signal.signal_phase_ = SignalPhase::Waking;
+            domains_.presentation.idle_from_ = now;
+            peers_.state_machine->RaiseAboveAll();
+            peers_.state_machine->SetDockHidden(0.0f, kSignalWakeDockSeconds, true);
+            host_.RequestFrames();
+            host_.Invalidate();
             return;
         }
         case SignalAction::Start:
-            owner_.signal_presenter_.BeginEntering(notice, now);
+            peers_.signal_presenter->BeginEntering(notice, now);
             return;
     }
 }
 
 void IslandSignalPresenter::PumpSignal(double now) {
-    if (!owner_.pending_slot_.has) {
-        owner_.signal_has_pending_ = false;
+    if (!domains_.signal.pending_slot_.has) {
+        domains_.signal.signal_has_pending_ = false;
         return;
     }
-    if (owner_.state_ != IslandState::Compact || owner_.morphing_ || owner_.presence() != IslandWindow::Presence::Shown ||
-        owner_.entrance_.active() || owner_.drag_out_active_) {
+    if (domains_.presentation.state_ != IslandState::Compact || domains_.presentation.morphing_ || !host_.interactive() ||
+        domains_.presentation.entrance_.active() || domains_.drop.drag_out_active_) {
         return;
     }
     CaptureNotice notice;
-    const bool taken = owner_.pending_slot_.Take(now, kSignalPendingMaxSeconds, &notice);
-    owner_.signal_has_pending_ = false;
+    const bool taken = domains_.signal.pending_slot_.Take(now, kSignalPendingMaxSeconds, &notice);
+    domains_.signal.signal_has_pending_ = false;
     if (taken) {
-        owner_.signal_presenter_.EnqueueSignal(notice, now);
+        peers_.signal_presenter->EnqueueSignal(notice, now);
     }
 }
 
 void IslandSignalPresenter::BeginEntering(const CaptureNotice& notice, double now) {
-    owner_.signal_notice_ = notice;
-    owner_.signal_text_ = FormatSignal(notice);
-    owner_.signal_prev_text_ = {};
-    owner_.signal_prev_title_alpha_ = 0.0f;
-    owner_.signal_prev_detail_alpha_ = 0.0f;
-    owner_.signal_prev_title_shift_ = 0.0f;
-    owner_.signal_prev_detail_shift_ = 0.0f;
-    owner_.signal_resident_from_alpha_ = 1.0f;
-    owner_.signal_enter_started_ = now;
-    owner_.signal_text_started_ = now;
-    owner_.signal_phase_ = SignalPhase::Entering;
-    owner_.signal_hold_until_ = now + static_cast<double>(SignalSettleSeconds(notice.kind)) +
+    domains_.signal.signal_notice_ = notice;
+    domains_.signal.signal_text_ = FormatSignal(notice);
+    domains_.signal.signal_prev_text_ = {};
+    domains_.signal.signal_prev_title_alpha_ = 0.0f;
+    domains_.signal.signal_prev_detail_alpha_ = 0.0f;
+    domains_.signal.signal_prev_title_shift_ = 0.0f;
+    domains_.signal.signal_prev_detail_shift_ = 0.0f;
+    domains_.signal.signal_resident_from_alpha_ = 1.0f;
+    domains_.signal.signal_enter_started_ = now;
+    domains_.signal.signal_text_started_ = now;
+    domains_.signal.signal_phase_ = SignalPhase::Entering;
+    domains_.signal.signal_hold_until_ = now + static_cast<double>(SignalSettleSeconds(notice.kind)) +
                          static_cast<double>(kSignalHoldSeconds);
-    if (!owner_.signal_marquee_frozen_) {
-        owner_.signal_marquee_frozen_ = true;
-        owner_.marquee_freeze_started_ = now;
+    if (!domains_.signal.signal_marquee_frozen_) {
+        domains_.signal.signal_marquee_frozen_ = true;
+        domains_.signal.marquee_freeze_started_ = now;
     }
     if (!AnimationsEnabled()) {
         // 减少动效：直接静态终态，由反馈定时器同步收尾
-        owner_.signal_phase_ = SignalPhase::Holding;
-        owner_.signal_hold_until_ = now + static_cast<double>(kSignalHoldSeconds);
-        owner_.state_machine_.UpdateTimelineTimer();
-        owner_.feedback_.ArmFeedbackTimer();
-        owner_.Refresh();
+        domains_.signal.signal_phase_ = SignalPhase::Holding;
+        domains_.signal.signal_hold_until_ = now + static_cast<double>(kSignalHoldSeconds);
+        peers_.state_machine->UpdateTimelineTimer();
+        peers_.feedback->ArmFeedbackTimer();
+        host_.Invalidate();
         return;
     }
-    owner_.signal_presenter_.TriggerSignalGesture(now);
-    owner_.state_machine_.UpdateTimelineTimer();
-    owner_.StartFrames();
-    owner_.feedback_.ArmFeedbackTimer();
-    owner_.Refresh();
+    peers_.signal_presenter->TriggerSignalGesture(now);
+    peers_.state_machine->UpdateTimelineTimer();
+    host_.RequestFrames();
+    peers_.feedback->ArmFeedbackTimer();
+    host_.Invalidate();
 }
 
 void IslandSignalPresenter::ResumeFromExit(const CaptureNotice& notice, double now) {
     const bool animate = AnimationsEnabled();
     const SignalFrame exit_frame =
-        SampleSignalExit(static_cast<float>(now - owner_.signal_exit_started_), owner_.signal_exit_start_, animate);
-    owner_.signal_prev_text_ = owner_.signal_text_;
-    owner_.signal_prev_title_alpha_ = exit_frame.title_alpha;
-    owner_.signal_prev_detail_alpha_ = exit_frame.detail_alpha;
-    owner_.signal_prev_title_shift_ = exit_frame.title_shift;
-    owner_.signal_prev_detail_shift_ = exit_frame.detail_shift;
-    owner_.signal_notice_ = notice;
-    owner_.signal_text_ = FormatSignal(notice);
-    owner_.signal_resident_from_alpha_ = exit_frame.resident_alpha;
-    owner_.signal_enter_started_ = now;
-    owner_.signal_text_started_ = now;
-    owner_.signal_phase_ = SignalPhase::Entering;
-    owner_.signal_hold_until_ = now + static_cast<double>(SignalSettleSeconds(notice.kind)) +
+        SampleSignalExit(static_cast<float>(now - domains_.signal.signal_exit_started_), domains_.signal.signal_exit_start_, animate);
+    domains_.signal.signal_prev_text_ = domains_.signal.signal_text_;
+    domains_.signal.signal_prev_title_alpha_ = exit_frame.title_alpha;
+    domains_.signal.signal_prev_detail_alpha_ = exit_frame.detail_alpha;
+    domains_.signal.signal_prev_title_shift_ = exit_frame.title_shift;
+    domains_.signal.signal_prev_detail_shift_ = exit_frame.detail_shift;
+    domains_.signal.signal_notice_ = notice;
+    domains_.signal.signal_text_ = FormatSignal(notice);
+    domains_.signal.signal_resident_from_alpha_ = exit_frame.resident_alpha;
+    domains_.signal.signal_enter_started_ = now;
+    domains_.signal.signal_text_started_ = now;
+    domains_.signal.signal_phase_ = SignalPhase::Entering;
+    domains_.signal.signal_hold_until_ = now + static_cast<double>(SignalSettleSeconds(notice.kind)) +
                          static_cast<double>(kSignalHoldSeconds);
-    if (!owner_.signal_marquee_frozen_) {
-        owner_.signal_marquee_frozen_ = true;
-        owner_.marquee_freeze_started_ = now;
+    if (!domains_.signal.signal_marquee_frozen_) {
+        domains_.signal.signal_marquee_frozen_ = true;
+        domains_.signal.marquee_freeze_started_ = now;
     }
     if (!AnimationsEnabled()) {
-        owner_.signal_phase_ = SignalPhase::Holding;
-        owner_.signal_hold_until_ = now + static_cast<double>(kSignalHoldSeconds);
-        owner_.state_machine_.UpdateTimelineTimer();
-        owner_.feedback_.ArmFeedbackTimer();
-        owner_.Refresh();
+        domains_.signal.signal_phase_ = SignalPhase::Holding;
+        domains_.signal.signal_hold_until_ = now + static_cast<double>(kSignalHoldSeconds);
+        peers_.state_machine->UpdateTimelineTimer();
+        peers_.feedback->ArmFeedbackTimer();
+        host_.Invalidate();
         return;
     }
-    owner_.signal_presenter_.TriggerSignalGesture(now);
-    owner_.state_machine_.UpdateTimelineTimer();
-    owner_.StartFrames();
-    owner_.feedback_.ArmFeedbackTimer();
-    owner_.Refresh();
+    peers_.signal_presenter->TriggerSignalGesture(now);
+    peers_.state_machine->UpdateTimelineTimer();
+    host_.RequestFrames();
+    peers_.feedback->ArmFeedbackTimer();
+    host_.Invalidate();
 }
 
 void IslandSignalPresenter::BeginExit(double now) {
-    if (owner_.signal_phase_ != SignalPhase::Holding) {
+    if (domains_.signal.signal_phase_ != SignalPhase::Holding) {
         return;
     }
-    owner_.signal_exit_started_ = now;
-    owner_.signal_exit_start_ = SignalFrame{};
-    owner_.signal_phase_ = SignalPhase::Exiting;
+    // 退场以当前活动相位为起点：文本从当前亮度淡出、常驻层从当前值补入，
+    // 起点若为零会让提示文案瞬间消失而不是淡出
+    domains_.signal.signal_exit_started_ = now;
+    domains_.signal.signal_exit_start_ = SignalExitStartFrame(
+        SampleSignalActive(peers_.signal_presenter->SignalActiveInputAt(now)));
+    domains_.signal.signal_phase_ = SignalPhase::Exiting;
     if (!AnimationsEnabled()) {
-        owner_.signal_presenter_.FinishSignal(now);
+        peers_.signal_presenter->FinishSignal(now);
         return;
     }
-    owner_.StartFrames();
-    owner_.Refresh();
-    owner_.feedback_.ArmFeedbackTimer();
+    host_.RequestFrames();
+    host_.Invalidate();
+    peers_.feedback->ArmFeedbackTimer();
 }
 
 void IslandSignalPresenter::FinishSignal(double now) {
-    if (owner_.signal_phase_ != SignalPhase::Exiting) {
+    if (domains_.signal.signal_phase_ != SignalPhase::Exiting) {
         return;
     }
-    owner_.signal_phase_ = SignalPhase::Idle;
-    owner_.signal_notice_ = {};
-    owner_.signal_text_ = {};
-    owner_.signal_prev_text_ = {};
-    owner_.signal_prev_title_alpha_ = 0.0f;
-    owner_.signal_prev_detail_alpha_ = 0.0f;
-    owner_.signal_prev_title_shift_ = 0.0f;
-    owner_.signal_prev_detail_shift_ = 0.0f;
-    owner_.signal_enter_started_ = 0.0;
-    owner_.signal_text_started_ = 0.0;
-    owner_.signal_hold_until_ = 0.0;
-    owner_.signal_exit_started_ = 0.0;
-    owner_.signal_exit_start_ = SignalFrame{};
-    owner_.morph_from_signal_ = false;
-    owner_.signal_snapshot_ = {};
-    owner_.has_pending_state_after_handoff_ = false;
-    owner_.pending_state_after_handoff_ = IslandState::Compact;
-    owner_.marquee_.CompensateMarqueeFreeze(now);
-    owner_.state_machine_.UpdateTimelineTimer();
-    owner_.idle_from_ = now;
-    const bool retract = ShouldQuickRetract(owner_.woke_for_signal_, owner_.signal_interacted_, owner_.cursor_inside_,
-                                            owner_.state_ == IslandState::Compact,
-                                            owner_.content_controller_.MediaPresent() && owner_.content_controller_.DisplayPlaying());
-    // 提示结束后长标题从冻结相位接续滚动；快速收起场景相位作废，恢复时从起点开始
-    owner_.marquee_signal_resume_ = !retract;
-    owner_.woke_for_signal_ = false;
-    owner_.signal_interacted_ = false;
+    domains_.signal.signal_phase_ = SignalPhase::Idle;
+    domains_.signal.signal_notice_ = {};
+    domains_.signal.signal_text_ = {};
+    domains_.signal.signal_prev_text_ = {};
+    domains_.signal.signal_prev_title_alpha_ = 0.0f;
+    domains_.signal.signal_prev_detail_alpha_ = 0.0f;
+    domains_.signal.signal_prev_title_shift_ = 0.0f;
+    domains_.signal.signal_prev_detail_shift_ = 0.0f;
+    domains_.signal.signal_enter_started_ = 0.0;
+    domains_.signal.signal_text_started_ = 0.0;
+    domains_.signal.signal_hold_until_ = 0.0;
+    domains_.signal.signal_exit_started_ = 0.0;
+    domains_.signal.signal_exit_start_ = SignalFrame{};
+    domains_.signal.morph_from_signal_ = false;
+    domains_.signal.signal_snapshot_ = {};
+    domains_.signal.has_pending_state_after_handoff_ = false;
+    domains_.signal.pending_state_after_handoff_ = IslandState::Compact;
+    peers_.marquee->CompensateMarqueeFreeze(now);
+    peers_.state_machine->UpdateTimelineTimer();
+    domains_.presentation.idle_from_ = now;
+    const bool retract = ShouldQuickRetract(domains_.signal.woke_for_signal_, domains_.signal.signal_interacted_, domains_.gesture.cursor_inside_,
+                                            domains_.presentation.state_ == IslandState::Compact,
+                                            peers_.content_controller->MediaPresent() && peers_.content_controller->DisplayPlaying());
+    // 提示结束后长标题按同一时钟接续滚动：相位只由标题身份与时钟决定，
+    // 快速收起与否都不需要额外的相位作废标记
+    domains_.signal.woke_for_signal_ = false;
+    domains_.signal.signal_interacted_ = false;
     if (retract) {
-        owner_.state_machine_.SetDockHidden(1.0f);
+        peers_.state_machine->SetDockHidden(1.0f);
     }
-    owner_.StartFrames();
-    owner_.Refresh();
+    host_.RequestFrames();
+    host_.Invalidate();
 }
 
 bool IslandSignalPresenter::AdvanceSignalFrame(double now) {
-    if (owner_.signal_phase_ == SignalPhase::Idle || owner_.drag_out_active_) {
+    if (domains_.signal.signal_phase_ == SignalPhase::Idle || domains_.drop.drag_out_active_) {
         return false;
     }
-    if (owner_.signal_phase_ == SignalPhase::Waking) {
-        if (owner_.dock_hidden_ <= kSignalWakeRevealAt) {
-            owner_.signal_presenter_.BeginEntering(owner_.signal_notice_, now);
+    if (domains_.signal.signal_phase_ == SignalPhase::Waking) {
+        if (domains_.presentation.dock_hidden_ <= kSignalWakeRevealAt) {
+            peers_.signal_presenter->BeginEntering(domains_.signal.signal_notice_, now);
             return true;
         }
-        return owner_.dock_hidden_ != owner_.dock_hidden_target_ || owner_.dock_hidden_ > kSignalWakeRevealAt;
+        return domains_.presentation.dock_hidden_ != domains_.presentation.dock_hidden_target_ || domains_.presentation.dock_hidden_ > kSignalWakeRevealAt;
     }
-    if (owner_.signal_phase_ == SignalPhase::Entering) {
-        const float enter_elapsed = static_cast<float>(now - owner_.signal_enter_started_);
-        const float text_elapsed = static_cast<float>(now - owner_.signal_text_started_);
-        if (SignalActiveSettled(enter_elapsed, text_elapsed, owner_.signal_notice_.kind)) {
+    if (domains_.signal.signal_phase_ == SignalPhase::Entering) {
+        const float enter_elapsed = static_cast<float>(now - domains_.signal.signal_enter_started_);
+        const float text_elapsed = static_cast<float>(now - domains_.signal.signal_text_started_);
+        if (SignalActiveSettled(enter_elapsed, text_elapsed, domains_.signal.signal_notice_.kind)) {
             // 吸附到稳定终态：常驻 0、主辅文 1，进入 Holding 无接缝
-            owner_.signal_prev_title_alpha_ = 0.0f;
-            owner_.signal_prev_detail_alpha_ = 0.0f;
-            owner_.signal_prev_title_shift_ = 0.0f;
-            owner_.signal_prev_detail_shift_ = 0.0f;
-            owner_.signal_phase_ = SignalPhase::Holding;
-            const float offset = static_cast<float>(owner_.signal_text_started_ - owner_.signal_enter_started_);
-            owner_.signal_hold_until_ =
-                owner_.signal_enter_started_ +
-                static_cast<double>(SignalEnterTotalSeconds(offset, owner_.signal_notice_.kind)) +
+            domains_.signal.signal_prev_title_alpha_ = 0.0f;
+            domains_.signal.signal_prev_detail_alpha_ = 0.0f;
+            domains_.signal.signal_prev_title_shift_ = 0.0f;
+            domains_.signal.signal_prev_detail_shift_ = 0.0f;
+            domains_.signal.signal_phase_ = SignalPhase::Holding;
+            const float offset = static_cast<float>(domains_.signal.signal_text_started_ - domains_.signal.signal_enter_started_);
+            domains_.signal.signal_hold_until_ =
+                domains_.signal.signal_enter_started_ +
+                static_cast<double>(SignalEnterTotalSeconds(offset, domains_.signal.signal_notice_.kind)) +
                 static_cast<double>(kSignalHoldSeconds);
-            owner_.feedback_.ArmFeedbackTimer();
+            peers_.feedback->ArmFeedbackTimer();
             return true;
         }
         return true;
     }
-    if (owner_.signal_phase_ == SignalPhase::Holding) {
-        if (now >= owner_.signal_hold_until_) {
-            owner_.signal_presenter_.BeginExit(now);
+    if (domains_.signal.signal_phase_ == SignalPhase::Holding) {
+        if (now >= domains_.signal.signal_hold_until_) {
+            peers_.signal_presenter->BeginExit(now);
             return true;
         }
         return false;
     }
-    if (owner_.signal_phase_ == SignalPhase::Exiting) {
+    if (domains_.signal.signal_phase_ == SignalPhase::Exiting) {
         if (!AnimationsEnabled() ||
-            now >= owner_.signal_exit_started_ + static_cast<double>(kSignalExitSeconds)) {
-            owner_.signal_presenter_.FinishSignal(now);
+            now >= domains_.signal.signal_exit_started_ + static_cast<double>(kSignalExitSeconds)) {
+            peers_.signal_presenter->FinishSignal(now);
             return true;
         }
         return true;
@@ -392,52 +395,52 @@ bool IslandSignalPresenter::AdvanceSignalFrame(double now) {
 }
 
 void IslandSignalPresenter::AdvanceSignalDeadline(double now) {
-    if (owner_.signal_phase_ == SignalPhase::Entering) {
-        owner_.signal_presenter_.AdvanceSignalFrame(now);
+    if (domains_.signal.signal_phase_ == SignalPhase::Entering) {
+        peers_.signal_presenter->AdvanceSignalFrame(now);
     }
-    if (owner_.signal_phase_ == SignalPhase::Holding && now >= owner_.signal_hold_until_) {
-        owner_.signal_presenter_.BeginExit(now);
+    if (domains_.signal.signal_phase_ == SignalPhase::Holding && now >= domains_.signal.signal_hold_until_) {
+        peers_.signal_presenter->BeginExit(now);
     }
-    if (owner_.signal_phase_ == SignalPhase::Exiting) {
+    if (domains_.signal.signal_phase_ == SignalPhase::Exiting) {
         if (!AnimationsEnabled() ||
-            now >= owner_.signal_exit_started_ + static_cast<double>(kSignalExitSeconds)) {
-            owner_.signal_presenter_.FinishSignal(now);
+            now >= domains_.signal.signal_exit_started_ + static_cast<double>(kSignalExitSeconds)) {
+            peers_.signal_presenter->FinishSignal(now);
         }
     }
 }
 
 void IslandSignalPresenter::CancelActiveSignal(bool clear_pending) {
     if (clear_pending) {
-        owner_.pending_slot_.Clear();
-        owner_.signal_has_pending_ = false;
+        domains_.signal.pending_slot_.Clear();
+        domains_.signal.signal_has_pending_ = false;
     }
-    if (owner_.signal_phase_ == SignalPhase::Idle && !owner_.morph_from_signal_) {
+    if (domains_.signal.signal_phase_ == SignalPhase::Idle && !domains_.signal.morph_from_signal_) {
         return;
     }
     const double now = AnimationClockSeconds();
     const bool animate = AnimationsEnabled();
     SignalSnapshot snapshot;
-    snapshot.layout_width = owner_.metrics_.width;
-    snapshot.prev_text = owner_.signal_prev_text_;
-    snapshot.text = owner_.signal_text_;
+    snapshot.layout_width = domains_.presentation.metrics_.width;
+    snapshot.prev_text = domains_.signal.signal_prev_text_;
+    snapshot.text = domains_.signal.signal_text_;
     bool have_frame = false;
     SignalFrame frame;
-    if (owner_.signal_phase_ == SignalPhase::Waking) {
+    if (domains_.signal.signal_phase_ == SignalPhase::Waking) {
         frame = SignalFrame{};
         frame.resident_alpha = 1.0f;
         frame.title_alpha = 0.0f;
         frame.detail_alpha = 0.0f;
         have_frame = true;
-    } else if (owner_.signal_phase_ == SignalPhase::Entering ||
-               owner_.signal_phase_ == SignalPhase::Holding) {
-        frame = SampleSignalActive(owner_.signal_presenter_.SignalActiveInputAt(now));
+    } else if (domains_.signal.signal_phase_ == SignalPhase::Entering ||
+               domains_.signal.signal_phase_ == SignalPhase::Holding) {
+        frame = SampleSignalActive(peers_.signal_presenter->SignalActiveInputAt(now));
         have_frame = true;
-    } else if (owner_.signal_phase_ == SignalPhase::Exiting) {
-        frame = SampleSignalExit(static_cast<float>(now - owner_.signal_exit_started_),
-                                 owner_.signal_exit_start_, animate);
+    } else if (domains_.signal.signal_phase_ == SignalPhase::Exiting) {
+        frame = SampleSignalExit(static_cast<float>(now - domains_.signal.signal_exit_started_),
+                                 domains_.signal.signal_exit_start_, animate);
         have_frame = true;
-    } else if (owner_.signal_snapshot_.layout_width > 0.0f) {
-        snapshot = owner_.signal_snapshot_;
+    } else if (domains_.signal.signal_snapshot_.layout_width > 0.0f) {
+        snapshot = domains_.signal.signal_snapshot_;
     }
     if (have_frame) {
         snapshot.resident_alpha = frame.resident_alpha;
@@ -451,62 +454,42 @@ void IslandSignalPresenter::CancelActiveSignal(bool clear_pending) {
         snapshot.detail_shift = frame.detail_shift;
     }
     if (animate) {
-        owner_.signal_snapshot_ = snapshot;
-        owner_.morph_from_signal_ = true;
-        owner_.signal_handoff_started_ = now;
+        domains_.signal.signal_snapshot_ = snapshot;
+        domains_.signal.morph_from_signal_ = true;
+        domains_.signal.signal_handoff_started_ = now;
     } else {
-        owner_.signal_snapshot_ = {};
-        owner_.morph_from_signal_ = false;
-        owner_.has_pending_state_after_handoff_ = false;
-        owner_.pending_state_after_handoff_ = IslandState::Compact;
+        domains_.signal.signal_snapshot_ = {};
+        domains_.signal.morph_from_signal_ = false;
+        domains_.signal.has_pending_state_after_handoff_ = false;
+        domains_.signal.pending_state_after_handoff_ = IslandState::Compact;
     }
-    owner_.signal_phase_ = SignalPhase::Idle;
-    owner_.signal_hold_until_ = 0.0;
-    owner_.signal_exit_started_ = 0.0;
-    owner_.signal_exit_start_ = SignalFrame{};
-    owner_.woke_for_signal_ = false;
-    owner_.signal_interacted_ = false;
+    domains_.signal.signal_phase_ = SignalPhase::Idle;
+    domains_.signal.signal_hold_until_ = 0.0;
+    domains_.signal.signal_exit_started_ = 0.0;
+    domains_.signal.signal_exit_start_ = SignalFrame{};
+    domains_.signal.woke_for_signal_ = false;
+    domains_.signal.signal_interacted_ = false;
     // 轮播冻结保留到交接形变收敛或硬清，届时统一补偿
-    owner_.state_machine_.UpdateTimelineTimer();
+    peers_.state_machine->UpdateTimelineTimer();
 }
 
 void IslandSignalPresenter::ClearSignal() {
-    owner_.signal_phase_ = SignalPhase::Idle;
-    owner_.signal_notice_ = {};
-    owner_.signal_text_ = {};
-    owner_.signal_prev_text_ = {};
-    owner_.signal_prev_title_alpha_ = 0.0f;
-    owner_.signal_prev_detail_alpha_ = 0.0f;
-    owner_.signal_prev_title_shift_ = 0.0f;
-    owner_.signal_prev_detail_shift_ = 0.0f;
-    owner_.signal_enter_started_ = 0.0;
-    owner_.signal_text_started_ = 0.0;
-    owner_.signal_hold_until_ = 0.0;
-    owner_.signal_exit_started_ = 0.0;
-    owner_.signal_exit_start_ = SignalFrame{};
-    owner_.pending_slot_.Clear();
-    owner_.signal_has_pending_ = false;
-    owner_.woke_for_signal_ = false;
-    owner_.signal_interacted_ = false;
-    owner_.morph_from_signal_ = false;
-    owner_.signal_snapshot_ = {};
-    owner_.has_pending_state_after_handoff_ = false;
-    owner_.pending_state_after_handoff_ = IslandState::Compact;
-    owner_.marquee_signal_resume_ = false;
-    owner_.marquee_.CompensateMarqueeFreeze(AnimationClockSeconds());
+    // 字段清单由信号域自复位维护；这里只补条带冻结补偿这一跨域副作用
+    domains_.signal.Reset(ResetKind::Compact);
+    peers_.marquee->CompensateMarqueeFreeze(AnimationClockSeconds());
 }
 
 double IslandSignalPresenter::NextSignalDeadline() const {
-    if (owner_.signal_phase_ == SignalPhase::Entering) {
-        const float offset = static_cast<float>(owner_.signal_text_started_ - owner_.signal_enter_started_);
-        return owner_.signal_enter_started_ +
-               static_cast<double>(SignalEnterTotalSeconds(offset, owner_.signal_notice_.kind));
+    if (domains_.signal.signal_phase_ == SignalPhase::Entering) {
+        const float offset = static_cast<float>(domains_.signal.signal_text_started_ - domains_.signal.signal_enter_started_);
+        return domains_.signal.signal_enter_started_ +
+               static_cast<double>(SignalEnterTotalSeconds(offset, domains_.signal.signal_notice_.kind));
     }
-    if (owner_.signal_phase_ == SignalPhase::Holding) {
-        return owner_.signal_hold_until_;
+    if (domains_.signal.signal_phase_ == SignalPhase::Holding) {
+        return domains_.signal.signal_hold_until_;
     }
-    if (owner_.signal_phase_ == SignalPhase::Exiting) {
-        return owner_.signal_exit_started_ + static_cast<double>(kSignalExitSeconds);
+    if (domains_.signal.signal_phase_ == SignalPhase::Exiting) {
+        return domains_.signal.signal_exit_started_ + static_cast<double>(kSignalExitSeconds);
     }
     return 0.0;
 }

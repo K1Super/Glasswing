@@ -6,59 +6,72 @@
 #include <objbase.h>
 
 #include <chrono>
+#include <utility>
 
 namespace gw {
 
 AsyncJob::AsyncJob(std::function<void()> on_complete)
-    : state_(std::make_shared<State>()), on_complete_(std::move(on_complete)) {
-    thread_ = std::thread([state = state_, callback = on_complete_]() {
-        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        for (;;) {
-            JobQueue::Job job;
-            {
-                std::unique_lock<std::mutex> lock(state->mutex);
-                state->cv.wait(lock, [&state]() { return state->stop || !state->queue.empty(); });
-                if (state->stop) {
-                    break;
+    : state_(std::make_shared<State>()) {
+    std::shared_ptr<State> state = state_;
+    const bool started = worker_.Start(
+        [state, callback = std::move(on_complete)](std::shared_ptr<WorkerToken> token) {
+            const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            for (;;) {
+                Job job;
+                {
+                    std::unique_lock<std::mutex> lock(state->mutex);
+                    state->cv.wait(lock,
+                                   [&state]() { return state->stop || !state->queue.empty(); });
+                    if (token->aborted.load() || token->readonly.load()) {
+                        // 中止或只读终态：未执行任务不再需要完成
+                        state->queue.Drop();
+                        state->busy.store(false);
+                        break;
+                    }
+                    if (!state->queue.Pop(job)) {
+                        // stop 且队列已空：drain 完成
+                        state->busy.store(false);
+                        break;
+                    }
                 }
-                if (!state->queue.Pop(job)) {
-                    continue;
+                try {
+                    if (job) {
+                        job();
+                    }
+                    if (callback && !token->readonly.load() && !token->aborted.load()) {
+                        callback();
+                    }
+                } catch (const std::exception& error) {
+                    Log::Error(std::string("异步任务异常: ") + error.what());
+                } catch (...) {
+                    Log::Error("异步任务出现未知异常");
+                }
+                {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    if (state->queue.empty()) {
+                        state->busy.store(false);
+                    }
                 }
             }
-            try {
-                if (job) {
-                    job();
-                }
-                if (callback) {
-                    callback();
-                }
-            } catch (const std::exception& error) {
-                Log::Error(std::string("异步任务异常: ") + error.what());
-            } catch (...) {
-                Log::Error("异步任务出现未知异常");
+            if (SUCCEEDED(com)) {
+                CoUninitialize();
             }
-            {
-                std::lock_guard<std::mutex> lock(state->mutex);
-                if (state->queue.empty()) {
-                    state->busy.store(false);
-                }
-            }
-        }
-        if (SUCCEEDED(com)) {
-            CoUninitialize();
-        }
-        std::lock_guard<std::mutex> lock(state->mutex);
-        state->done = true;
-        state->done_cv.notify_all();
-    });
+        });
+    if (!started) {
+        Log::Error("异步任务线程启动失败");
+    }
 }
 
 AsyncJob::~AsyncJob() {
-    CancelAndJoin();
+    // 只丢弃并立即返回：drain 由宿主停机流程统一负责
+    Abort();
 }
 
 void AsyncJob::SubmitRefresh(Job job) {
     if (!job) {
+        return;
+    }
+    if (readonly()) {
         return;
     }
     {
@@ -74,6 +87,9 @@ void AsyncJob::SubmitRefresh(Job job) {
 
 bool AsyncJob::SubmitCommand(Job job) {
     if (!job) {
+        return false;
+    }
+    if (readonly()) {
         return false;
     }
     bool accepted = false;
@@ -102,31 +118,36 @@ void AsyncJob::RequestStop() {
         std::lock_guard<std::mutex> lock(state_->mutex);
         state_->stop = true;
     }
+    worker_.RequestStop();
+    state_->cv.notify_all();
+}
+
+void AsyncJob::Abort() {
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->stop = true;
+        state_->queue.Drop();
+        state_->busy.store(false);
+    }
+    worker_.Abort();
     state_->cv.notify_all();
 }
 
 bool AsyncJob::JoinFor(unsigned timeout_ms) {
-    if (!thread_.joinable()) {
-        // 已分离的线程仍在运行：调用方不得据此释放线程可能在用的资源
-        return !detached_;
-    }
-    std::unique_lock<std::mutex> lock(state_->mutex);
-    const bool finished = state_->done_cv.wait_for(
-        lock, std::chrono::milliseconds(timeout_ms), [this]() { return state_->done; });
-    lock.unlock();
-    if (finished) {
-        thread_.join();
-        return true;
-    }
-    // 工作线程阻塞在不可中断的跨进程调用中：分离线程，共享状态自行收尾
-    detached_ = true;
-    thread_.detach();
-    return false;
+    return worker_.JoinFor(timeout_ms) == WorkerThread::JoinResult::Joined;
 }
 
 bool AsyncJob::CancelAndJoin() {
     RequestStop();
     return JoinFor(2000);
+}
+
+bool AsyncJob::readonly() const {
+    return worker_.token()->readonly.load();
+}
+
+std::shared_ptr<WorkerToken> AsyncJob::token() const {
+    return worker_.token();
 }
 
 }  // namespace gw

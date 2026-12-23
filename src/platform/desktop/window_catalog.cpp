@@ -3,13 +3,14 @@
 #include "base/messages.h"
 #include "platform/shell/app_identity.h"
 #include "platform/runtime/async_job.h"
+#include "platform/runtime/notify_target.h"
 #include "platform/shell/icon_cache.h"
 #include "base/log.h"
 #include "platform/shell/shell_icon.h"
 #include "base/win_util.h"
 #include "base/window_classes.h"
+#include "platform/desktop/window_state.h"
 
-#include <dwmapi.h>
 #include <propsys.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -75,9 +76,7 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lparam) {
     if (GetWindow(hwnd, GW_OWNER) != nullptr && (ex_style & WS_EX_APPWINDOW) == 0) {
         return TRUE;
     }
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
-        cloaked != 0) {
+    if (IsWindowCloaked(hwnd)) {
         // 最小化的 UWP/WinUI 窗口会被 DWM 整体 cloak，但仍属于任务栏语义中的运行窗口：
         // 按 cloak 一律排除会让这些应用最小化后丢失运行条目与运行指示
         if (!IsIconic(hwnd)) {
@@ -218,7 +217,8 @@ struct WindowCatalog::Impl {
     std::shared_ptr<const CatalogSnapshot> current;
     uint64_t revision{0};
     uint64_t last_submit{0};
-    HWND notify{nullptr};
+    // 后台只持有通知目标：停止或窗口重建后不再向旧句柄投递
+    std::shared_ptr<NotifyTarget> target{std::make_shared<NotifyTarget>()};
     std::shared_ptr<IconCache> icons;
     std::unique_ptr<AsyncJob> job;
     std::map<std::wstring, int> stable_order;
@@ -403,7 +403,7 @@ std::shared_ptr<const CatalogSnapshot> WindowCatalog::Impl::Build() {
 }
 
 void WindowCatalog::Impl::Publish(const std::shared_ptr<const CatalogSnapshot>& snapshot) {
-    HWND target = nullptr;
+    std::shared_ptr<NotifyTarget> notify_target;
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (stopped || snapshot == nullptr) {
@@ -418,10 +418,10 @@ void WindowCatalog::Impl::Publish(const std::shared_ptr<const CatalogSnapshot>& 
         auto published = std::make_shared<CatalogSnapshot>(*snapshot);
         published->revision = ++revision;
         current = published;
-        target = notify;
+        notify_target = target;
     }
-    if (target != nullptr) {
-        PostMessageW(target, msg::kCatalogSnapshot, 0, 0);
+    if (notify_target != nullptr) {
+        notify_target->Post(msg::kCatalogSnapshot, 0, 0, notify_target->generation());
     }
 }
 
@@ -439,7 +439,7 @@ void WindowCatalog::Start(HWND notify, std::shared_ptr<IconCache> icons) {
     }
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->notify = notify;
+        impl_->target->Bind(notify, NotifyTarget::NextGeneration());
         impl_->icons = std::move(icons);
     }
     Refresh(true);
@@ -460,7 +460,7 @@ void WindowCatalog::RequestStop() {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->stopped = true;
-        impl_->notify = nullptr;
+        impl_->target->Revoke();
     }
     if (impl_->job) {
         impl_->job->RequestStop();

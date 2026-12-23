@@ -9,16 +9,16 @@
 namespace gw {
 
 void DockMenuController::Attach(MenuWindow* menu) {
-    owner_.menu_ = menu;
+    domains_.session.menu_ = menu;
 }
 
 void DockMenuController::OpenMenuForApp(const DockApp& app, POINT screen_point) {
-    if (owner_.menu_ == nullptr) {
+    if (domains_.session.menu_ == nullptr) {
         return;
     }
     // 菜单与预览同为置顶浮层：先撤下预览，避免菜单展开时仍有一层缩略图悬在下方
-    owner_.preview_coordinator_.DismissPreview(true);
-    owner_.tooltip_controller_.HideTooltip();
+    peers_.preview->DismissPreview(true);
+    peers_.tooltip->HideTooltip();
     DockApp target = app;
     std::vector<HWND> windows;
     std::vector<MenuItem> items;
@@ -79,22 +79,30 @@ void DockMenuController::OpenMenuForApp(const DockApp& app, POINT screen_point) 
         items.push_back(close);
     }
 
-    owner_.menu_->Open(screen_point, std::move(items), [this, target, windows](int command) {
+    const auto lifetime = lifetime_.token();
+    domains_.session.menu_->Open(screen_point, std::move(items), [this, lifetime, target, windows](int command) {
+        if (!TokenAlive(lifetime)) {
+            return;
+        }
+        DockHost* host = &services_.host;
         if (command == 2) {
             if (target.pinned) {
-                owner_.host_.DockUnpin(target.key);
+                domains_.session.commands_.Post([host, key = target.key] { host->DockUnpin(key); });
             } else {
-                owner_.host_.DockPin(target);
+                domains_.session.commands_.Post([host, target] { host->DockPin(target); });
             }
         } else if (command == 3) {
-            owner_.host_.DockReveal(target.target);
+            domains_.session.commands_.Post(
+                [host, path = target.target] { host->DockReveal(path); });
         } else if (command == 5) {
             // 新建窗口即再次启动该应用：单实例应用会自己开新窗口
-            owner_.host_.DockLaunch(target);
+            domains_.session.commands_.Post([host, target] { host->DockLaunch(target); });
         } else if (command == 4) {
-            owner_.host_.DockCloseWindows(target.windows);
+            domains_.session.commands_.Post(
+                [host, windows = target.windows] { host->DockCloseWindows(windows); });
         } else if (command >= 100 && command < 100 + static_cast<int>(windows.size())) {
-            owner_.host_.DockActivateWindow(windows[static_cast<size_t>(command - 100)]);
+            const HWND window = windows[static_cast<size_t>(command - 100)];
+            domains_.session.commands_.Post([host, window] { host->DockActivateWindow(window); });
         }
     });
 }

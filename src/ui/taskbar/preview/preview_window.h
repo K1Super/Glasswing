@@ -61,6 +61,7 @@ protected:
     void OnRevealFrame(float scale, float alpha) override;
     void OnRevealEnded() override;
     void OnThemeApplied(const ThemeTokens& tokens) override;
+    FrameSceneKind frame_scene_kind() const override { return FrameSceneKind::Preview; }
 
 private:
     void RebuildLayout();

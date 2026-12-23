@@ -1,17 +1,19 @@
 #pragma once
 
+#include "ui/taskbar/dock/dock_collaborator.h"
+
 #include <windows.h>
 
 namespace gw {
 
-class DockWindow;
 struct DockApp;
 struct DockCell;
 
 // 预览协作者：悬停内容判定、预览会话编排与回调转发。
-class DockPreviewCoordinator {
+class DockPreviewCoordinator : public DockCollaborator {
 public:
-    explicit DockPreviewCoordinator(DockWindow& owner) : owner_(owner) {}
+    DockPreviewCoordinator(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers)
+        : DockCollaborator(domains, view, services, peers) {}
 
     const DockCell* CellForModel(int model_index) const;
     POINT PreviewAnchor(int model_index) const;
@@ -25,8 +27,6 @@ public:
     void OnPreviewClose(HWND window);
     void OnPreviewContext(const DockApp& app, POINT point);
 
-private:
-    DockWindow& owner_;
 };
 
 }  // namespace gw

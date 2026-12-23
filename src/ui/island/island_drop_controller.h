@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/island/island_collaborator.h"
+
 #include <windows.h>
 
 #include <string>
@@ -7,12 +9,12 @@
 
 namespace gw {
 
-class IslandWindow;
 
 // 拖放协作者：OLE 拖入目标与拖出会话。
-class IslandDropController {
+class IslandDropController : public IslandCollaborator {
 public:
-    explicit IslandDropController(IslandWindow& owner) : owner_(owner) {}
+    IslandDropController(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     void EnsureDropTarget();
     void ReleaseDropTarget();
@@ -25,8 +27,6 @@ public:
     void NotifyMoveFinalized(bool moved);
     bool DropActive() const;
 
-private:
-    IslandWindow& owner_;
 };
 
 }  // namespace gw

@@ -102,9 +102,9 @@ void MenuWindow::Open(POINT anchor_screen, std::vector<MenuItem> items,
                        static_cast<int>(std::lround(height_px)));
     open_ = true;
     if (AnimationsEnabled()) {
-        RevealIn(anchor, 0.62f, 0.16f);
+        Show(MakeRevealRequest(anchor, 0.62f, true, 0.16f));
     } else {
-        RevealFadeIn(anchor, 0.12f);
+        Show(MakeRevealRequest(anchor, 1.0f, false, 0.12f));
     }
     // 激活并取得焦点：方向键、回车与 Esc 直接由窗口消息驱动，不再轮询按键状态
     SetForegroundWindow(hwnd());
@@ -117,7 +117,7 @@ void MenuWindow::Close() {
     }
     open_ = false;
     closing_ = true;
-    RevealOut();
+    Exit(MakeExitRequest(MotionKind::Reveal));
     closing_ = false;
 }
 
@@ -184,6 +184,9 @@ void MenuWindow::Draw(Painter& painter, float width_dip, float height_dip) {
         painter.FillGrain(content, metric::kMenuRadius, palette_.grain_color,
                           palette_.grain_alpha);
     }
+    if (palette_.rim_glow.a > 0.0005f) {
+        painter.DrawGlassRim(content, metric::kMenuRadius, palette_.rim_glow);
+    }
     painter.DrawRoundedHairline(content, metric::kMenuRadius, palette_.glass_border);
     if (palette_.inner_shade.a > 0.0f) {
         painter.DrawLine(content.left + metric::kMenuRadius, content.bottom - 0.5f,
@@ -213,8 +216,9 @@ void MenuWindow::Draw(Painter& painter, float width_dip, float height_dip) {
         }
         const int row_index = static_cast<int>(&row - rows_.data());
         if (row_index == hover_row_ || row_index == pressed_row_) {
-            painter.FillRounded(row.rect, 8.0f,
-                                row_index == pressed_row_ ? palette_.pressed : palette_.hover);
+            painter.FillGlassChip(row.rect, 8.0f,
+                                  row_index == pressed_row_ ? palette_.pressed : palette_.hover,
+                                  palette_.chip);
         }
         RectF text_rect = row.rect;
         text_rect.left += 12.0f;

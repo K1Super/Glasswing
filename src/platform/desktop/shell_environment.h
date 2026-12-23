@@ -1,12 +1,12 @@
 #pragma once
 
 #include "base/win_util.h"
+#include "platform/runtime/worker_thread.h"
 
 #include <windows.h>
 
 #include <cstdint>
 #include <memory>
-#include <thread>
 
 namespace gw {
 
@@ -41,10 +41,10 @@ public:
 
 private:
     struct State;
-    static void RunWorker(std::shared_ptr<State> state);
+    static void RunWorker(std::shared_ptr<State> state, std::shared_ptr<WorkerToken> token);
 
     std::shared_ptr<State> state_;
-    std::thread worker_;
+    WorkerThread worker_;
 };
 
 }  // namespace gw

@@ -9,6 +9,7 @@
 #include "app/lifecycle_coordinator.h"
 #include "app/scene_controller.h"
 #include "app/support/lifecycle_support.h"
+#include "app/theme_menu.h"
 #include "app/tray_controller.h"
 
 #include "base/log.h"
@@ -33,7 +34,54 @@
 
 namespace gw {
 
-App::App() = default;
+App::App() {
+    // 宿主服务接线：只暴露引用与窄动作，模块不再持有 App 指针
+    host_services_.host = &host_;
+    host_services_.graphics = &graphics_;
+    host_services_.preferences = &preferences_;
+    host_services_.screenshots = &screenshots_;
+    host_services_.clipboard = &clipboard_;
+    host_services_.icons = icons_.get();
+    host_services_.catalog = &catalog_;
+    host_services_.media = &media_;
+    host_services_.environment = &environment_;
+    host_services_.exiting = &exiting_;
+    host_services_.shutting_down = &shutting_down_;
+    host_services_.startup_phase = &startup_phase_;
+    host_services_.system_shutdown = &system_shutdown_;
+    host_services_.set_appearance = [this](ThemeKind kind) { SetAppearance(kind); };
+    host_services_.begin_exit = [this] { BeginExit(); };
+    host_services_.rebuild_dock = [this] { RebuildDock(); };
+    host_services_.set_dock_visible = [this](bool visible) { SetDockVisible(visible); };
+    host_services_.show_tray_menu = [this] { ShowTrayMenu(); };
+    host_services_.appearance = [this] { return Appearance(); };
+    host_services_.pinned = [this]() -> const PinnedStore& { return Pinned(); };
+    host_services_.guard_present = [this] { return GuardPresent(); };
+    host_services_.guard_enabled = [this] { return GuardEnabled(); };
+    host_services_.guard_availability = [this] { return GuardAvailability(); };
+    host_services_.guard_snapshot = [this] { return GuardSnapshot(); };
+    host_services_.guard_request_probe = [this] { GuardRequestProbe(); };
+    host_services_.guard_notify_display_changed = [this] {
+        GuardNotifyDisplayConfigurationChanged();
+    };
+    host_services_.on_island_exit_cancelled = [this] { OnIslandExitCancelled(); };
+    host_services_.settle_startup_island = [this] { return SettleStartupIsland(); };
+    host_services_.on_occlusion_changed = [this](bool value) { OnOcclusionChanged(value); };
+    host_services_.sync_backdrop_probe = [this] { SyncBackdropProbe(); };
+    host_services_.update_probe_state = [this] { UpdateProbeState(); };
+    host_services_.request_scene_sample = [this] { RequestSceneSample(); };
+    host_services_.reset_scene_baselines = [this] { ResetSceneBaselines(); };
+    host_services_.reset_island_governor = [this] { ResetIslandGovernor(); };
+    host_services_.clear_island_scene_for_suppression = [this] {
+        ClearIslandSceneForSuppression();
+    };
+    host_services_.settle_deferred_scene_apply = [this] { SettleDeferredSceneApply(); };
+    host_services_.queue_preferences_save = [this] { QueuePreferencesSave(); };
+    host_services_.preload_pinned_icons = [this] { PreloadPinnedIcons(); };
+    host_services_.schedule_display_configuration_check = [this] {
+        ScheduleDisplayConfigurationCheck();
+    };
+}
 
 App::~App() {
     Shutdown();
@@ -43,27 +91,29 @@ int App::Run(HINSTANCE instance) {
     instance_ = instance;
     startup_phase_ = true;
     exiting_ = false;
-    scene_controller_ = std::make_unique<SceneController>(*this);
-    catalog_monitor_ = std::make_unique<CatalogMonitor>(*this);
-    tray_controller_ = std::make_unique<TrayController>(*this);
-    icon_service_ = std::make_unique<IconService>(*this);
-    library_service_ = std::make_unique<LibraryService>(*this);
-    island_coordinator_ = std::make_unique<IslandCoordinator>(*this);
-    dock_actions_ = std::make_unique<DockActions>(*this);
-    lifecycle_coordinator_ = std::make_unique<LifecycleCoordinator>(*this);
+    scene_controller_ = std::make_unique<SceneController>(host_services_);
+    catalog_monitor_ = std::make_unique<CatalogMonitor>(host_services_);
+    tray_controller_ = std::make_unique<TrayController>(host_services_);
+    icon_service_ = std::make_unique<IconService>(host_services_);
+    library_service_ = std::make_unique<LibraryService>(host_services_);
+    island_coordinator_ = std::make_unique<IslandCoordinator>(host_services_);
+    dock_actions_ = std::make_unique<DockActions>(host_services_);
+    lifecycle_coordinator_ = std::make_unique<LifecycleCoordinator>(host_services_);
     if (app_support::HasQuitArgument()) {
         // 安装器与卸载器按返回码判定本安装是否已完整退出
         return app_support::QuitMatchingInstances();
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // 日志先于 OLE 与单实例初始化：早期失败也必须在本地留下证据
+    Log::Initialize(Log::DefaultPath());
     const HRESULT ole = OleInitialize(nullptr);
     ole_initialized_ = SUCCEEDED(ole);
     if (FAILED(ole) && ole != RPC_E_CHANGED_MODE) {
+        Log::Error("OLE 初始化失败 hr=" + std::to_string(static_cast<long long>(ole)));
         return 1;
     }
     SetCurrentProcessExplicitAppUserModelID(L"Glasswing.Desktop");
 
-    Log::Initialize(Log::DefaultPath());
     const SingleInstanceState instance_state = AcquireSingleInstance(&mutex_);
     if (instance_state == SingleInstanceState::AlreadyRunning) {
         const UINT message = RegisterWindowMessageW(msg::kSingleInstanceMessage);
@@ -83,18 +133,20 @@ int App::Run(HINSTANCE instance) {
     }
 
     Log::Info("Glasswing 启动");
-    library_service_->root_ = PathJoin(GetLocalAppDataDir(), kAppName);
-    EnsureDirectory(library_service_->root_);
+    library_service_->SetRoot(PathJoin(GetLocalAppDataDir(), kAppName));
+    if (!EnsureDirectory(library_service_->root())) {
+        Log::Warn("数据目录创建失败: " + WideToUtf8(library_service_->root()));
+    }
     library_service_->Load();
     file_status_ = std::make_unique<FileStatusCache>();
+    host_services_.file_status = file_status_.get();
     ThemeKind stored_appearance = ThemeKind::Adaptive;
     if (!ParseThemePreference(preferences_.appearance, &stored_appearance)) {
         // 损坏或未知主题键回退默认，不阻断启动。
         stored_appearance = ThemeKind::Adaptive;
         preferences_.appearance = ThemePreferenceValue(stored_appearance);
     }
-    scene_controller_->appearance_ = stored_appearance;
-    scene_controller_->system_tone_ = DetectSystemTone();
+    scene_controller_->InitializeAppearance(stored_appearance, DetectSystemTone());
     single_instance_message_ = RegisterWindowMessageW(msg::kSingleInstanceMessage);
     taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
 
@@ -129,7 +181,10 @@ int App::Run(HINSTANCE instance) {
     }
     catalog_monitor_->InstallHooks();
     catalog_.Start(host_, icons_);
-    screenshots_.Start(host_, library_service_->root_);
+    // 两个存储服务的失败都在内部保留现场并降级；这里补充启动结论便于排查
+    if (!screenshots_.Start(host_, library_service_->root())) {
+        Log::Warn("截图库未启用：索引不可读或目录不可用，本次仅保留剪贴板通道");
+    }
     // 观察者运行在剪贴板工作线程：把系统截屏同步固定进截图库，
     // 普通图片复制不会进入截图库，避免把用户复制的内容误当截图保存
     clipboard_.SetImageObserver([this](const ClipImageCapture& capture) {
@@ -148,7 +203,9 @@ int App::Run(HINSTANCE instance) {
     });
     clipboard_.SetScreenshotGenerationProvider(
         [this]() { return screenshots_.Generation(); });
-    clipboard_.Start(host_, library_service_->root_);
+    if (!clipboard_.Start(host_, library_service_->root())) {
+        Log::Warn("剪贴板历史未启用：索引不可读或目录不可用，本次不影响其余功能");
+    }
     island_->OnStagingChanged();
     media_.Refresh(true);
     RebuildDock();
@@ -203,19 +260,23 @@ bool App::CreateUi() {
         return false;
     }
     tooltip_ = std::make_unique<TooltipWindow>(graphics_);
+    host_services_.tooltip = tooltip_.get();
     if (!tooltip_->CreateInstance()) {
         return false;
     }
     dock_ = std::make_unique<DockWindow>(graphics_, *this, *icons_, environment_);
+    host_services_.dock = dock_.get();
     if (!dock_->CreateInstance()) {
         return false;
     }
     dock_->AttachMenu(menu_.get());
     dock_->AttachTooltip(tooltip_.get());
 
+    host_services_.menu = menu_.get();
     island_ = std::make_unique<IslandWindow>(graphics_, media_, clipboard_, screenshots_,
-                                             library_service_->staging_, *icons_, environment_,
+                                             library_service_->staging(), *icons_, environment_,
                                              *file_status_);
+    host_services_.island = island_.get();
     if (!island_->CreateInstance()) {
         return false;
     }
@@ -582,7 +643,7 @@ void App::SetDockVisible(bool visible) {
 }
 
 void App::SetAppearance(ThemeKind kind) {
-    if (lifecycle_coordinator_->Exiting() || scene_controller_->appearance_ == kind) {
+    if (lifecycle_coordinator_->Exiting() || scene_controller_->appearance() == kind) {
         return;
     }
     scene_controller_->SetThemeKind(kind);
@@ -602,7 +663,7 @@ void App::RebuildDock() {
         return;
     }
     const auto snapshot = catalog_.Current();
-    DockModel model = BuildDockModel(library_service_->pinned_, snapshot.get(), *icons_, 96);
+    DockModel model = BuildDockModel(library_service_->pinned(), snapshot.get(), *icons_, 96);
     dock_->SetModel(std::move(model));
     // 任务栏宽度随模型变化，外沿环带需要按新矩形重新取样。
     scene_controller_->RequestSceneSample();
@@ -614,14 +675,8 @@ void App::ShowTrayMenu() {
         island_coordinator_->SetIslandVisible(!preferences_.island_visible);
     } else if (command == kTrayCommandDock) {
         SetDockVisible(!preferences_.dock_visible);
-    } else if (command == kTrayCommandThemeGlass) {
-        SetAppearance(ThemeKind::Glass);
-    } else if (command == kTrayCommandThemeFrost) {
-        SetAppearance(ThemeKind::Frost);
-    } else if (command == kTrayCommandThemeAdaptive) {
-        SetAppearance(ThemeKind::Adaptive);
-    } else if (command == kTrayCommandThemeReflection) {
-        SetAppearance(ThemeKind::Reflection);
+    } else if (command >= kThemeMenuCommandFirst && command <= kThemeMenuCommandLast) {
+        SetAppearance(ThemeKindForCommand(command));
     } else if (command == kTrayCommandAutostart) {
         if (!autostart::SetEnabled(!autostart::IsEnabled())) {
             MessageBoxW(host_, L"开机自启设置未能写入，请检查当前用户权限后重试。", kAppName,
@@ -739,11 +794,11 @@ void App::ScheduleDisplayConfigurationCheck() {
 }
 
 ThemeKind App::Appearance() const {
-    return scene_controller_ ? scene_controller_->appearance_ : ThemeKind::Adaptive;
+    return scene_controller_ ? scene_controller_->appearance() : ThemeKind::Adaptive;
 }
 
 const PinnedStore& App::Pinned() const {
-    return library_service_->pinned_;
+    return library_service_->pinned();
 }
 
 void App::DockLaunch(const DockApp& app) {

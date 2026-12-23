@@ -2,16 +2,14 @@
 
 // 沉浸场景探测器：独立工作线程采集系统通知状态与前台窗口几何，
 // 通过不可变快照向界面线程发布判定；所有系统查询与事件钩子都在工作线程执行。
+#include "platform/runtime/worker_thread.h"
+
 #include <windows.h>
 
 #include <cstdint>
 #include <memory>
-#include <thread>
 
 namespace gw {
-
-// 退出抑制后的默认保持时长：兼顾瞬态不闪烁与及时恢复。
-inline constexpr uint64_t kImmersiveExitHoldMs = 600;
 
 struct ImmersiveSnapshot {
     bool settled{false};
@@ -19,8 +17,11 @@ struct ImmersiveSnapshot {
     uint32_t reasons{0};
     uint32_t quns_raw{0};
     bool foreground_fullscreen{false};
-    // 每次采样实时判定，不受原因位冻结与演示模式影响；NOT_PRESENT 沿用上次值。
+    // 每次采样实时判定，不受原因位冻结与演示模式影响；中性证据沿用上次值。
     bool session_occluding{false};
+    // 本次快照的中性来源，仅用于边沿日志与问题定位。
+    bool switch_session{false};
+    bool session_restore{false};
     uint64_t generation{0};
     uint64_t revision{0};
 };
@@ -51,11 +52,12 @@ public:
 
 private:
     struct State;
-    static void RunWorker(std::shared_ptr<State> state);
-    static void PublishTerminal(std::shared_ptr<State> state, bool failed);
+    static void RunWorker(std::shared_ptr<State> state, std::shared_ptr<WorkerToken> token);
+    static void PublishTerminal(std::shared_ptr<State> state, bool failed,
+                                const std::shared_ptr<WorkerToken>& token = {});
 
     std::shared_ptr<State> state_;
-    std::thread thread_;
+    WorkerThread worker_;
 };
 
 }  // namespace gw

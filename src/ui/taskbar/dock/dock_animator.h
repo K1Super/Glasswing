@@ -1,20 +1,20 @@
 #pragma once
 
+#include "ui/taskbar/dock/dock_collaborator.h"
+
 namespace gw {
 
-class DockWindow;
 
 // 动画协作者：逐帧推进放大、运行指示与重排位移。
-class DockAnimator {
+class DockAnimator : public DockCollaborator {
 public:
-    explicit DockAnimator(DockWindow& owner) : owner_(owner) {}
+    DockAnimator(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers)
+        : DockCollaborator(domains, view, services, peers) {}
 
     bool UpdateMagnify(float delta_seconds);
     bool UpdateIndicators(float delta_seconds);
     bool UpdateReorderShifts(float delta_seconds);
 
-private:
-    DockWindow& owner_;
 };
 
 }  // namespace gw

@@ -113,6 +113,18 @@ bool WriteLines(const std::wstring& path, const std::vector<std::wstring>& lines
     return true;
 }
 
+bool IsSafeFileName(std::wstring_view name) {
+    if (name.empty() || name == L"." || name == L"..") {
+        return false;
+    }
+    if (name.find(L'\\') != std::wstring_view::npos ||
+        name.find(L'/') != std::wstring_view::npos ||
+        name.find(L':') != std::wstring_view::npos) {
+        return false;
+    }
+    return true;
+}
+
 ReadResult ReadLines(const std::wstring& path) {
     ReadResult result;
     HANDLE file = CreateFileW(path.c_str(),
@@ -132,13 +144,13 @@ ReadResult ReadLines(const std::wstring& path) {
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > 64 * 1024 * 1024) {
         CloseHandle(file);
-        result.status = ReadStatus::Malformed;
+        result.status = ReadStatus::Oversize;
         return result;
     }
     if (size.QuadPart == 0) {
-        // 空文件没有任何头部行，属于内容损坏而不是首次运行
+        // 0 字节属于空索引：可写，但不能据此回收任何数据
         CloseHandle(file);
-        result.status = ReadStatus::Malformed;
+        result.status = ReadStatus::Empty;
         return result;
     }
     std::string buffer(static_cast<size_t>(size.QuadPart), '\0');
@@ -178,7 +190,7 @@ ReadResult ReadLines(const std::wstring& path) {
     }
     if (result.lines.empty()) {
         // 只有空白字符同样视为内容损坏
-        result.status = ReadStatus::Malformed;
+        result.status = ReadStatus::Corrupt;
         return result;
     }
     result.status = ReadStatus::Ok;

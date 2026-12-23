@@ -1,14 +1,16 @@
 #pragma once
 
+#include "ui/taskbar/dock/dock_collaborator.h"
+
 namespace gw {
 
-class DockWindow;
 class TooltipWindow;
 
 // 提示协作者：名称提示定时与显隐。
-class DockTooltipController {
+class DockTooltipController : public DockCollaborator {
 public:
-    explicit DockTooltipController(DockWindow& owner) : owner_(owner) {}
+    DockTooltipController(DockDomains& domains, DockViewPort& view, DockServices& services, DockPeers& peers)
+        : DockCollaborator(domains, view, services, peers) {}
 
     void Attach(TooltipWindow* tooltip);
     void ArmTooltipTimer();
@@ -17,8 +19,6 @@ public:
     void HideTooltip();
     void OnHoverTimer();
 
-private:
-    DockWindow& owner_;
 };
 
 }  // namespace gw

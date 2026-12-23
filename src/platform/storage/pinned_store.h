@@ -23,6 +23,8 @@ class PinnedStore {
 public:
     store::ReadStatus Load(const std::wstring& path);
     bool Save() const;
+    // 加载阶段探测的写权限：只读或被占用时本次会话拒绝保存。
+    bool writable() const { return writable_; }
     // 序列化为行快照：持久化调度在工作线程只写快照，不读取界面线程状态
     std::vector<std::wstring> Serialize() const;
 
@@ -47,6 +49,8 @@ private:
 
     std::vector<PinnedItem> items_;
     std::wstring path_;
+    mutable bool writable_{true};
+    mutable bool index_ok_{false};
 };
 
 }  // namespace gw

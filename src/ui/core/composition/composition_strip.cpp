@@ -36,7 +36,7 @@ using winrt::Windows::Foundation::Numerics::float2;
 // D2D1Composite 的 CLSID：避免依赖 GUID 定义在哪个库中导出
 constexpr GUID kCompositeEffectId = {0x48fc9f51, 0xf6ac, 0x48f1,
                                      {0x8b, 0x58, 0x3b, 0x28, 0xac, 0x46, 0xf7, 0x6d}};
-// 效果工厂异步编译的等待上限：超时按失败处理，回退整窗逐帧轮播
+// 效果工厂异步编译的等待上限：超时按失败处理，标题静态呈现并等待退避重建
 constexpr ULONGLONG kFactoryPendingTimeoutMs = 3000;
 
 std::string HresultText(HRESULT result) {
@@ -228,7 +228,7 @@ struct CompositorStrip::Impl {
     int surface_height{0};
     bool drawing{false};
 
-    Load load{Load::Absent};
+    Load load{Load::Pending};
     ULONGLONG pending_since{0};
 
     bool visible{false};
@@ -257,11 +257,6 @@ bool CompositorStrip::Attach(composition::Compositor const& compositor,
                              composition::CompositionGraphicsDevice const& graphics_device,
                              composition::ContainerVisual const& root) {
     Reset();
-    // 诊断开关：GW_STRIP_OFF=1 强制条带后端不可用，用于回退路径实机验证
-    if (GetEnvironmentVariableW(L"GW_STRIP_OFF", nullptr, 0) != 0) {
-        Log::Info("条带轮播已被诊断开关禁用，回退整窗轮播");
-        return false;
-    }
     if (!compositor || !graphics_device || !root) {
         return false;
     }
@@ -299,7 +294,7 @@ bool CompositorStrip::Attach(composition::Compositor const& compositor,
         }
         step = "CreateEffectFactory";
         if (!CreateMaskEffectFactory(compositor, &impl->factory)) {
-            Log::Warn("条带淡出遮罩效果工厂创建失败，回退整窗轮播");
+            Log::Warn("条带淡出遮罩效果工厂创建失败，标题静态呈现");
             return false;
         }
         step = "InsertViewport";
@@ -324,6 +319,11 @@ void CompositorStrip::Reset() {
         return;
     }
     try {
+        // 根容器持有子视觉强引用：重建前必须从父容器摘除视口，
+        // 仅置空句柄会让旧视口常驻视觉树并随每次重建累积
+        if (impl_->root && impl_->viewport) {
+            impl_->root.Children().Remove(impl_->viewport);
+        }
         impl_->drawing = false;
         impl_->surface_interop = nullptr;
         impl_->effect = nullptr;
@@ -377,11 +377,11 @@ bool CompositorStrip::EnsureSurface(int width_px, int height_px, bool* created) 
         }
         return true;
     } catch (winrt::hresult_error const& error) {
-        Log::Warn("条带绘制表面创建失败 hr=" + HresultText(error.code()) + "，回退整窗轮播");
+        Log::Warn("条带绘制表面创建失败 hr=" + HresultText(error.code()) + "，标题静态呈现");
         Fail();
         return false;
     } catch (...) {
-        Log::Warn("条带绘制表面创建失败，回退整窗轮播");
+        Log::Warn("条带绘制表面创建失败，标题静态呈现");
         Fail();
         return false;
     }
@@ -448,14 +448,14 @@ CompositorStrip::Load CompositorStrip::load() {
         } else if (status != composition::CompositionEffectFactoryLoadStatus::Pending) {
             Log::Warn("条带淡出遮罩编译失败 status=" +
                       std::to_string(static_cast<int>(status)) + " hr=" +
-                      HresultText(impl_->factory.ExtendedError()) + "，回退整窗轮播");
+                      HresultText(impl_->factory.ExtendedError()) + "，标题静态呈现");
             impl_->load = Load::Failed;
         } else if (GetTickCount64() - impl_->pending_since > kFactoryPendingTimeoutMs) {
-            Log::Warn("条带淡出遮罩编译超时，回退整窗轮播");
+            Log::Warn("条带淡出遮罩编译超时，标题静态呈现");
             impl_->load = Load::Failed;
         }
     } catch (winrt::hresult_error const& error) {
-        Log::Warn("条带淡出遮罩加载异常 hr=" + HresultText(error.code()) + "，回退整窗轮播");
+        Log::Warn("条带淡出遮罩加载异常 hr=" + HresultText(error.code()) + "，标题静态呈现");
         impl_->load = Load::Failed;
     } catch (...) {
         impl_->load = Load::Failed;
@@ -463,14 +463,16 @@ CompositorStrip::Load CompositorStrip::load() {
     return impl_->load;
 }
 
-bool CompositorStrip::Apply(const Frame& frame) {
+CompositorStrip::ApplyResult CompositorStrip::Apply(const Frame& frame) {
     if (!impl_) {
-        return false;
+        return ApplyResult::Skipped;
     }
+    // 前置条件不满足不属于后端故障：只隐藏并跳过本帧，
+    // 不能让一次退化几何把整个条带层标记为失败、拖入退避重建
     if (load() != Load::Ready || !impl_->surface || !(frame.viewport_width > 0.0f) ||
         !(frame.viewport_height > 0.0f) || !(frame.cycle_dip > 0.0f)) {
         Hide();
-        return false;
+        return ApplyResult::Skipped;
     }
     try {
         if (!impl_->effect) {
@@ -528,15 +530,15 @@ bool CompositorStrip::Apply(const Frame& frame) {
             impl_->viewport.IsVisible(true);
             impl_->visible = true;
         }
-        return true;
+        return ApplyResult::Applied;
     } catch (winrt::hresult_error const& error) {
-        Log::Warn("条带合成层应用失败 hr=" + HresultText(error.code()) + "，回退整窗轮播");
+        Log::Warn("条带合成层应用失败 hr=" + HresultText(error.code()) + "，标题静态呈现");
         Fail();
-        return false;
+        return ApplyResult::Failed;
     } catch (...) {
-        Log::Warn("条带合成层应用失败，回退整窗轮播");
+        Log::Warn("条带合成层应用失败，标题静态呈现");
         Fail();
-        return false;
+        return ApplyResult::Failed;
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "platform/desktop/shell_environment.h"
 #include "ui/core/motion/frame_clock.h"
+#include "ui/taskbar/dock/dock_timers.h"
 #include "ui/taskbar/model/dock_model.h"
 
 #include <cmath>
@@ -11,8 +12,8 @@ namespace {
 
 // 驻留轮询：离开判定需要覆盖"指针停在原地点击外部窗口"等没有鼠标移动的场景，
 // 80ms 节拍只读光标与两个窗口矩形，预览关闭后立即停表。
-constexpr UINT kPreviewWatchTimer = 0x4452;
-constexpr UINT kWatchIntervalMs = 80;
+
+
 constexpr int kProbeEveryTicks = 12;
 constexpr double kOutsideGraceSeconds = 0.24;
 constexpr double kSuppressSeconds = 1.5;
@@ -186,7 +187,7 @@ void DockPreview::Dismiss(bool immediate) {
 }
 
 bool DockPreview::OnTimer(UINT timer_id) {
-    if (timer_id != kPreviewWatchTimer) {
+    if (timer_id != dock_timers::kPreviewWatch) {
         return false;
     }
     WatchTick();
@@ -218,7 +219,7 @@ void DockPreview::StartWatch() {
     if (timer_active_ || dock_window_ == nullptr) {
         return;
     }
-    SetTimer(dock_window_, kPreviewWatchTimer, kWatchIntervalMs, nullptr);
+    SetTimer(dock_window_, dock_timers::kPreviewWatch, dock_timers::kPreviewWatchIntervalMs, nullptr);
     timer_active_ = true;
 }
 
@@ -227,7 +228,7 @@ void DockPreview::StopWatch() {
         return;
     }
     if (dock_window_ != nullptr) {
-        KillTimer(dock_window_, kPreviewWatchTimer);
+        KillTimer(dock_window_, dock_timers::kPreviewWatch);
     }
     timer_active_ = false;
 }

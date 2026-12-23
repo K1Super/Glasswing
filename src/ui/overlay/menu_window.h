@@ -39,6 +39,7 @@ protected:
     bool HitTest(POINT client) const override;
     bool IsInteractive(POINT client) const override;
     void Draw(Painter& painter, float width_dip, float height_dip) override;
+    FrameSceneKind frame_scene_kind() const override { return FrameSceneKind::Menu; }
     void OnLeftButtonDown(POINT point) override;
     bool OnLeftButtonUp(POINT point) override;
     void OnRightButtonDown(POINT point) override;

@@ -22,7 +22,7 @@
 | A3 | 视觉保真 | 淡出固定于视口两端、无半字形、文字进入/离开不硬切；实机目视 |
 | A4 | 任意刷新率平滑 | 60/120/144/240Hz 下运动速度一致、无跳帧顿挫；实机目视（本机 144Hz 内屏为必测项） |
 | A5 | 形态切换无接缝 | compact↔peek↔expanded 形变期文字由整片路径接管，收敛后交回条带视觉，无重影、无闪烁；实机目视 |
-| A6 | 回退可用 | 合成器能力探测失败时整窗回落现有 IDComposition + 逐帧轮播，功能与视觉不降级；实机强制回退验证 |
+| A6 | 回退零帧 | 合成器能力不可用或条带失败时标题静态省略号，不产生整窗逐帧重绘；条带失败按 2s 起、逐次翻倍、封顶 60s 的退避重建。静态审查 + 单测（退避曲线与接管裁决） |
 | A7 | 生命周期自愈 | 设备丢失、DPI 变化、显示器切换、主题切换后条带重建且周期不变；实机验证（改缩放、切显示器） |
 | A8 | 不回归 | 现有 1814 项单测通过；吸附、拖出模态、提示接管、颜色/圆角/模糊表现与今日一致 |
 
@@ -131,6 +131,14 @@ DesktopWindowTarget（绑定灵动岛 HWND）
 
 `ICompositorDesktopInterop` / `ICompositorInterop` 任一不可用、或 `CreateDesktopWindowTarget` / `CreateGraphicsDevice` 失败 → 该窗口整体回落现有 IDComposition 路径（保留现有代码，不删）。回退只发生一次并记录日志，不做逐帧重试。
 
+条带层自身失败（效果工厂编译失败/超时、表面创建或绘制失败）不触发整窗逐帧：标题改为静态省略号，`CompositorSurface` 按指数退避重建条带层（首次 2s，逐次翻倍，封顶 60s）；诊断开关 `GW_STRIP_OFF` 禁用重建。重建成功后旧表面内容失效，工厂就绪即重新接管标题。
+
+条带契约分三层，互不混淆：
+
+- **应用结果三态**：`Applied` 已显示；`Skipped` 表示前置条件不满足（未就绪或几何退化），后端保持可用、本帧静态呈现；`Failed` 表示合成操作真失败，才标记后端失败并进入退避。退化几何不得把后端拖入重建。
+- **相位单一来源**：起播相位恒等于 `(时钟 − 标题锚点) × 速度 mod 周期`，任何中断恢复后从当前相位接续；只有换曲才重置锚点。
+- **恢复时序单点**：退避判定是纯函数 `StripRetryStep/StripRetryConsume`；渲染帧只登记退避与布防，视觉树重建只发生在定时器回调；轮询只查询加载态，仅在 `Pending→Ready` 或重建成功时补一拍重绘。
+
 平台约束（实测）：`Compositor` 激活要求调用线程存在 DispatcherQueue，缺失时激活直接返回 `E_ACCESSDENIED`（0x80070005）；与进程是否提权、是否沙箱无关，最小探针可复现。因此合成后端在首次创建前于界面线程建立 `DispatcherQueueController`（`DQTYPE_THREAD_CURRENT` + `DQTAT_COM_STA`）并常驻到进程结束；建立失败按能力不可用回退。日志按 `step=` 记录首个失败环节（Compositor / CreateDesktopWindowTarget / CreateGraphicsDevice / …），便于现场定位。
 
 ---
@@ -156,6 +164,7 @@ DesktopWindowTarget（绑定灵动岛 HWND）
 | S1 | 双后端骨架：`CompositionSurfaceBackend`（Compositor + GraphicsDevice + DesktopWindowTarget + 基面 SpriteVisual + DrawingSurface），灵动岛基面迁移；滚动仍走现有逐帧路径 | 整窗视觉与今日逐像素一致；DPI/设备丢失/形态/拖出正常；A6 回退可用 |
 | S2 | 条带化轮播：视口容器（Clip+Mask）、条带表面、无限循环动画；稳定滚动期停用逐帧路径；形变期回退 | A1–A5 达成；滚动期 0 应用帧 |
 | S3 | 清理与固化：删除轮播帧节拍/预算/累加器等已死路径，文档改写为"运动归合成器" | A8 不回归；死代码零残留 |
+| S4 | 回退逐帧删除：条带不可用时标题静态省略号，删除整窗滚动与 Painter 边缘淡出；条带失败按指数退避重建 | A1/A6 达成；回退零应用帧；单测全绿 |
 
 每阶段结束必须：Release 零警告、单测全绿、实机截图核对，未通过不得进入下一阶段。
 
@@ -231,18 +240,23 @@ S1 已实施并通过三项门禁，实机核对记录见 §10.1；S2 在首轮�
 | 项 | 内容 |
 | --- | --- |
 | 探针验证 | 独立探针以自定义 `IGraphicsEffectD2D1Interop` 描述 D2D Composite（`CLSID_D2D1Composite`、`Mode = DESTINATION_IN`），经 `Compositor.CreateEffectFactory` 生成 `CompositionEffectBrush`：`destination` 绑条带表面笔刷、`mask` 绑 `CompositionLinearGradientBrush`。实机确认工厂 `LoadStatus = Success`，内容可见、淡出固定于视口两端、条带偏移动画循环无接缝；96 DPI 与模拟 125% 缩放均正确。对照实验表明渐变使用相对坐标时会按条带视觉宽度（2×周期）而非视口宽度分布淡出，故遮罩统一采用绝对坐标 `0..视口宽` |
-| 新增 | `src/ui/core/composition/composition_strip_math.h`：周期/条带宽度/时长/遮罩停靠点纯函数；`src/ui/core/composition/composition_strip.h/.cpp`：视口容器（圆角几何裁剪）→ 条带视觉（遮罩效果笔刷）→ 条带表面与无限循环偏移动画，含效果工厂异步加载、超时失败与一次性回退；`src/ui/island/island_window_marquee.cpp`：条带接管裁决、表面栅格化、相位接续与后端回退轮询 |
+| 新增 | `src/ui/core/composition/composition_strip_math.h`：周期/条带宽度/时长/遮罩停靠点与退避曲线纯函数；`src/ui/core/composition/composition_strip.h/.cpp`：视口容器（圆角几何裁剪）→ 条带视觉（遮罩效果笔刷）→ 条带表面与无限循环偏移动画，含效果工厂异步加载、超时失败与退避重建；`src/ui/island/island_marquee.cpp`：条带接管裁决、表面栅格化、相位接续与轮询布防 |
 | 接入 | `CompositorSurface` 持有条带层并转发接口；`CompositedWindow` 增加 `DrawCompositorLayers` 钩子（基面提交后、布局同步前执行，失败进入设备丢失/退避恢复）；灵动岛在稳定胶囊/速览且标题溢出时由条带接管标题，形变/入场退场/提示/自动收起/减少动效/未溢出时由整片路径绘制静态省略号，收敛后从相位 0 接管 |
 | 相位与提示 | 条带起播/重建时把 `marquee_started_` 对齐到同一时钟基准；复制/截图提示冻结按该基准取相位，提示结束按补偿后的时钟计算接续相位，并通过三份同相条带表面从冻结相位恢复，不跳回起点 |
-| 回退 | 合成器不可用（`GW_COMPOSITOR_OFF`）或条带效果工厂失败/超时（含诊断开关 `GW_STRIP_OFF`）时整体回退整窗逐帧轮播，保留既有淡出、整循环预算与帧节拍 |
-| 构建 | Release 零警告；单测 `checks=1850 failures=0`（新增 36 项条带几何、遮罩停靠点与接管裁决用例） |
-| 实机核对 | 200Hz / 96DPI 单屏：① 常驻胶囊与速览长标题连续滚动、两端淡出无半字形、循环无接缝；② 稳定滚动 5s 内进程 CPU 增量 0ms，无帧循环与周期定时器唤醒（常驻胶囊不再布防 250ms 进度定时器）；③ 胶囊↔速览形变期间为单份静态省略号，收敛后条带从起点接管，无重影闪烁；展开与点外关闭后条带重新起播；④ 复制提示前后标题相位连续（实测恢复相位 96.7dip，与画面一致）；⑤ `GW_COMPOSITOR_OFF` 与 `GW_STRIP_OFF` 两条回退路径均正常滚动与淡出 |
+| 回退 | 合成器不可用（`GW_COMPOSITOR_OFF`）或条带失败/超时（含诊断开关 `GW_STRIP_OFF`）时标题静态省略号，不产生整窗逐帧重绘；条带失败按指数退避重建（2s 起，封顶 60s） |
+| 构建 | Release 零警告；单测 `checks=1982 failures=0`（条带几何、遮罩停靠点、接管裁决与退避曲线） |
+| 核对 | 200Hz / 96DPI 单屏：① 常驻胶囊与速览长标题连续滚动、两端淡出无半字形、循环无接缝；② 稳定滚动 5s 内进程 CPU 增量 0ms，无帧循环与周期定时器唤醒（常驻胶囊不再布防 250ms 进度定时器）；③ 胶囊↔速览形变期间为单份静态省略号，收敛后条带从起点接管，无重影闪烁；展开与点外关闭后条带重新起播；④ 复制提示前后标题相位连续（实测恢复相位 96.7dip，与画面一致）；⑤ `GW_COMPOSITOR_OFF` 与 `GW_STRIP_OFF` 回退分支静态审查：标题静态省略号、无帧循环；条带失败按退避重建，退避曲线与接管裁决由单测覆盖 |
 | 遗留 | 实机为单显示器 96 DPI：系统缩放切换、跨屏 DPI 与设备丢失强制注入未在本机覆盖；125% 映射由探针模拟与公式验证，代码路径已就位 |
 
-### 10.4 S3（清理与固化）
+### 10.4 S3/S4（清理与固化）
 
 | 项 | 内容 |
 | --- | --- |
-| 死代码审计 | 逐项检索轮播相关状态与函数：`MarqueeScrollAllowed`、`kMarqueeFrameSeconds`、`kMarqueeCycleBudget`、`marquee_next_`、`marquee_scrolling_`、`marquee_overflow_` 仍被回退路径与提示冻结路径调用，不属于死路径；本轮新增接口全部有调用点，无未引用残留 |
-| 裁决 | A6 要求回退保留整窗逐帧轮播且功能与视觉不降级，与“删除轮播帧节拍/预算/累加器”的原始条目冲突；按更严格门禁取 A6：整窗逐帧实现整体保留为回退后端，不删除；A1“体系无帧率”收敛为对合成器条带体系生效，旧帧节拍常量仅存在于回退路径 |
-| 文档 | 体系描述以“运动归合成器”为准，实施记录与回退裁决固化于本节 |
+| 死代码审计 | 删除轮播逐帧全链路：`MarqueeScrollAllowed`、`kMarqueeFrameSeconds`、`kMarqueeCycleBudget`、`marquee_next_`、`marquee_overflow_`、`marquee_scrolling_`、`MarqueeDrawState`，以及仅服务该路径的 `Painter::PushEdgeFade/PopEdgeFade` 与缓存字段；`marquee_signal_resume_` 在相位改为时钟唯一来源后一并删除；全仓检索零残留引用 |
+| 裁决 | A6 重新定义为“回退零帧”：合成器不可用或条带失败时标题静态省略号，禁止任何整窗逐帧重绘；条带失败按 2s 起、逐次翻倍、封顶 60s 退避重建。A1“体系无帧率”对整条轮播链路成立 |
+| 退避重建 | `CompositorSurface::AdvanceStripRetry` 用纯函数 `StripRetryStep / StripRetryConsume` 推进；渲染帧只登记与布防，重建只在定时器回调执行；重建前把旧视口从根容器摘除，避免视觉树累积；重建后内容缓存失效，工厂就绪即重新接管标题 |
+| 静态回落 | 条带登记后未真正呈现（失败或跳过）当帧置补绘标记，下一拍以最短间隔重绘一次，标题立即回落为静态省略号，不等待整段退避；退避等待按截止时刻单次布防，渲染帧不重复 `SetTimer` |
+| 相位 | 起播相位由“标题锚点 + 时钟”唯一决定，删除提示专用的接续开关；换曲重置锚点，其余中断一律连续，长标题不再在悬停/形变后跳回起点 |
+| 轮询 | 工厂编译期只查询 `LoadStatus`，不重绘；仅在 `Pending→Ready` 或重建成功时补一拍重绘，消除最长 3s 的整窗空转重绘 |
+| 绘制器解绑 | `Painter::EndFrame` 在每帧结束与条带绘制结束时显式解绑目标并复位偏移/裁剪深度；`BeginFrame` 同步复位轴对齐裁剪深度，杜绝跨帧悬垂目标与裁剪栈泄漏 |
+| 文档 | 常驻设计 §3.6、截图提示设计与本节回退语义统一为“条带是唯一滚动后端 + 静态降级 + 退避重建 + 相位时钟唯一来源” |

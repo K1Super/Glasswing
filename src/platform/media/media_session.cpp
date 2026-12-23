@@ -1,7 +1,9 @@
 #include "platform/media/media_session.h"
 
 #include "base/messages.h"
+#include "platform/media/async_wait.h"
 #include "platform/runtime/async_job.h"
+#include "platform/runtime/notify_target.h"
 #include "platform/imaging/image_decode.h"
 #include "base/log.h"
 #include "base/win_util.h"
@@ -30,13 +32,16 @@ constexpr uint64_t kPollIntervalMs = 900;
 // 命令下发后的一小段窗口内不再排队轮询查询，保证命令始终最先执行
 constexpr uint64_t kCommandGuardMs = 700;
 constexpr uint64_t kRetryIntervalMs = 30000;
+// 会话管理器请求超时后的短退避：避免每轮 900ms 轮询都重新等待 3 秒
+constexpr uint64_t kManagerRetryIntervalMs = 5000;
 constexpr int kArtworkMaxDimension = 320;
 
 enum class CommandKind { Toggle, Next, Previous, Seek };
 
 struct Shared {
     std::mutex mutex;
-    HWND notify{nullptr};
+    // 后台只持有通知目标：停止或窗口重建后不再向旧句柄投递
+    std::shared_ptr<NotifyTarget> target{std::make_shared<NotifyTarget>()};
     bool alive{true};
     std::shared_ptr<const MediaSnapshot> current;
     uint64_t revision{0};
@@ -71,8 +76,15 @@ bool EnsureWinrt(Worker& worker) {
 
 GlobalSystemMediaTransportControlsSession PickSession(Worker& worker) {
     if (!worker.manager) {
-        worker.manager =
-            GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+        auto request = GlobalSystemMediaTransportControlsSessionManager::RequestAsync();
+        GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
+        // 会话管理器请求同样受预算约束：服务繁忙时不得拖住媒体工作线程
+        if (!media::AwaitWithBudget(request, &manager)) {
+            // 超时后短退避：后续轮询先跳过，避免每 900ms 都重新等待 3 秒
+            worker.retry_at = GetTickCount64() + kManagerRetryIntervalMs;
+            return nullptr;
+        }
+        worker.manager = manager;
     }
     if (!worker.manager) {
         return nullptr;
@@ -193,8 +205,9 @@ ImageRef LoadArtwork(
         if (!reference) {
             return nullptr;
         }
-        const auto stream = reference.OpenReadAsync().get();
-        if (!stream) {
+        auto open = reference.OpenReadAsync();
+        winrt::Windows::Storage::Streams::IRandomAccessStreamWithContentType stream{nullptr};
+        if (!media::AwaitWithBudget(open, &stream) || !stream) {
             return nullptr;
         }
         const uint64_t size = stream.Size();
@@ -202,8 +215,9 @@ ImageRef LoadArtwork(
             return nullptr;
         }
         winrt::Windows::Storage::Streams::DataReader reader(stream);
-        const auto loaded = reader.LoadAsync(static_cast<uint32_t>(size)).get();
-        if (loaded < size) {
+        auto load = reader.LoadAsync(static_cast<uint32_t>(size));
+        std::uint32_t loaded = 0;
+        if (!media::AwaitWithBudget(load, &loaded) || loaded < size) {
             return nullptr;
         }
         const auto buffer = reader.ReadBuffer(static_cast<uint32_t>(size));
@@ -226,8 +240,10 @@ MediaSnapshot QuerySnapshot(Worker& worker) {
         ReadTransportState(session, snapshot);
         std::wstring signature;
         try {
-            const auto properties = session.TryGetMediaPropertiesAsync().get();
-            if (properties) {
+            auto request = session.TryGetMediaPropertiesAsync();
+            winrt::Windows::Media::Control::
+                GlobalSystemMediaTransportControlsSessionMediaProperties properties{nullptr};
+            if (media::AwaitWithBudget(request, &properties) && properties) {
                 snapshot.title = HStringToWide(properties.Title());
                 snapshot.artist = HStringToWide(properties.Artist());
                 signature = snapshot.title + L"\x1f" + snapshot.artist;
@@ -296,7 +312,7 @@ bool SameContent(const MediaSnapshot& left, const MediaSnapshot& right) {
 void Publish(const std::shared_ptr<Shared>& shared,
              const MediaSnapshot& snapshot,
              bool force) {
-    HWND target = nullptr;
+    std::shared_ptr<NotifyTarget> target;
     {
         std::lock_guard<std::mutex> lock(shared->mutex);
         if (!shared->alive) {
@@ -312,10 +328,10 @@ void Publish(const std::shared_ptr<Shared>& shared,
         auto published = std::make_shared<MediaSnapshot>(snapshot);
         shared->current = published;
         ++shared->revision;
-        target = shared->notify;
+        target = shared->target;
     }
     if (target != nullptr) {
-        PostMessageW(target, msg::kMediaSnapshot, 0, 0);
+        target->Post(msg::kMediaSnapshot, 0, 0, target->generation());
     }
 }
 
@@ -331,18 +347,37 @@ bool RunCommand(Worker& worker, CommandKind kind, double seconds) {
             return false;
         }
         switch (kind) {
-            case CommandKind::Toggle:
-                session.TryTogglePlayPauseAsync().get();
+            case CommandKind::Toggle: {
+                auto operation = session.TryTogglePlayPauseAsync();
+                bool acknowledged = false;
+                if (!media::AwaitWithBudget(operation, &acknowledged)) {
+                    return false;
+                }
                 break;
-            case CommandKind::Next:
-                session.TrySkipNextAsync().get();
+            }
+            case CommandKind::Next: {
+                auto operation = session.TrySkipNextAsync();
+                bool acknowledged = false;
+                if (!media::AwaitWithBudget(operation, &acknowledged)) {
+                    return false;
+                }
                 break;
-            case CommandKind::Previous:
-                session.TrySkipPreviousAsync().get();
+            }
+            case CommandKind::Previous: {
+                auto operation = session.TrySkipPreviousAsync();
+                bool acknowledged = false;
+                if (!media::AwaitWithBudget(operation, &acknowledged)) {
+                    return false;
+                }
                 break;
+            }
             case CommandKind::Seek: {
                 const int64_t ticks = static_cast<int64_t>(std::llround(seconds * 10000000.0));
-                session.TryChangePlaybackPositionAsync(ticks).get();
+                auto operation = session.TryChangePlaybackPositionAsync(ticks);
+                bool acknowledged = false;
+                if (!media::AwaitWithBudget(operation, &acknowledged)) {
+                    return false;
+                }
                 break;
             }
         }
@@ -386,7 +421,7 @@ void MediaSession::RequestStop() {
     {
         std::lock_guard<std::mutex> lock(impl_->shared->mutex);
         impl_->shared->alive = false;
-        impl_->shared->notify = nullptr;
+        impl_->shared->target->Revoke();
     }
     if (impl_->job) {
         impl_->job->RequestStop();
@@ -404,7 +439,7 @@ void MediaSession::SetNotifyWindow(HWND window) {
         return;
     }
     std::lock_guard<std::mutex> lock(impl_->shared->mutex);
-    impl_->shared->notify = window;
+    impl_->shared->target->Bind(window, NotifyTarget::NextGeneration());
 }
 
 MediaSnapshotRef MediaSession::Current() {

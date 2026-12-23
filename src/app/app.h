@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/host_services.h"
 #include "app/immersive_guard.h"
 #include "platform/clipboard/clipboard_history.h"
 #include "platform/storage/file_status.h"
@@ -62,15 +63,6 @@ public:
     void DockAddDroppedPaths(const std::vector<std::wstring>& paths, int insert_index) override;
 
 private:
-    friend class SceneController;
-    friend class CatalogMonitor;
-    friend class TrayController;
-    friend class IconService;
-    friend class LibraryService;
-    friend class IslandCoordinator;
-    friend class DockActions;
-    friend class LifecycleCoordinator;
-
     static LRESULT CALLBACK HostProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 
@@ -135,6 +127,9 @@ private:
     std::unique_ptr<TooltipWindow> tooltip_;
     std::unique_ptr<DockWindow> dock_;
     std::unique_ptr<IslandWindow> island_;
+
+    // 模块窄接口：引用与回调在构造期接线，模块不持有 App 指针
+    AppHostServices host_services_;
 
     // 模块声明在所有服务成员之后：最后声明、最先析构
     std::unique_ptr<SceneController> scene_controller_;

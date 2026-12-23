@@ -1,6 +1,7 @@
 #include "platform/clipboard/clipboard_history.h"
 
 #include "base/messages.h"
+#include "platform/runtime/notify_target.h"
 #include "platform/clipboard/clipboard_internal.h"
 #include "platform/imaging/image_decode.h"
 #include "base/log.h"
@@ -8,6 +9,7 @@
 
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
@@ -43,6 +45,17 @@ std::uint64_t Fnv1a(const void* data, size_t size, std::uint64_t seed = 14695981
 }  // namespace
 
 namespace clipboard_internal {
+
+ClipTextAdmission EvaluateClipTextAdmission(std::size_t byte_count) {
+    ClipTextAdmission admission;
+    if (byte_count > kMaxPayloadBytes) {
+        return admission;
+    }
+    admission.accept = true;
+    const std::size_t chars = byte_count / sizeof(wchar_t);
+    admission.cache_chars = std::min(chars, kTextCacheChars);
+    return admission;
+}
 
 std::uint64_t NowUnixMs() {
     FILETIME file_time{};
@@ -175,10 +188,12 @@ bool HasReadableDib() {
     if (data == nullptr) {
         return false;
     }
-    const auto* header = reinterpret_cast<const BITMAPINFOHEADER*>(data);
-    const bool readable = header->biCompression == BI_RGB &&
-                          (header->biBitCount == 24 || header->biBitCount == 32) &&
-                          header->biWidth > 0 && header->biHeight != 0;
+    // 与保存端共用同一份布局判定：BI_BITFIELDS 的标准 BGRA 掩码同样可直接落盘
+    std::size_t pixel_offset = 0;
+    unsigned bytes_per_pixel = 0;
+    bool has_alpha = false;
+    const bool readable = image::DibPixelLayout(data, size, &pixel_offset, &bytes_per_pixel,
+                                                &has_alpha);
     GlobalUnlock(handle);
     return readable;
 }
@@ -228,9 +243,10 @@ bool ClipboardHistory::CaptureImage() {
         return false;
     }
     const auto* header = reinterpret_cast<const BITMAPINFOHEADER*>(data);
-    if (header->biCompression != BI_RGB ||
-        (header->biBitCount != 24 && header->biBitCount != 32) || header->biWidth <= 0 ||
-        header->biHeight == 0) {
+    std::size_t pixel_offset = 0;
+    unsigned bytes_per_pixel = 0;
+    bool has_alpha = false;
+    if (!image::DibPixelLayout(data, size, &pixel_offset, &bytes_per_pixel, &has_alpha)) {
         GlobalUnlock(handle);
         // 无法直读的 DIB 交给 PNG 通道：截屏工具通常同时提供无损 PNG
         return CaptureImagePng();
@@ -245,7 +261,8 @@ bool ClipboardHistory::CaptureImage() {
     const std::wstring owner_class = ClipboardOwnerClassName();
 
     const std::uint64_t id = NextId();
-    const std::wstring path = root_ + L"\\img_" + std::to_wstring(id) + L".png";
+    const std::wstring name = L"img_" + std::to_wstring(id) + L".png";
+    const std::wstring path = root_ + L"\\" + name;
     const std::uint64_t captured_ms = NowUnixMs();
     const std::uint64_t generation = capture_generation_;
     const std::uint64_t screenshot_generation =
@@ -259,19 +276,20 @@ bool ClipboardHistory::CaptureImage() {
     }
     ClipImageObserver observer = image_observer_;
     auto impl = impl_;
-    HWND notify = notify_;
+    auto target = target_;
     const bool submitted = impl->job->SubmitCommand(
-        [impl, notify, id, path, payload = std::move(dib), captured_ms, generation, producer,
-         owner_class, observer, candidate, image_notice, source_width, source_height,
-         screenshot_generation]() {
+        [impl, target, id, name, path, payload = std::move(dib), captured_ms, generation,
+         producer, owner_class, observer, candidate, image_notice, source_width,
+         source_height, screenshot_generation]() {
+            if (impl->job->readonly()) {
+                return;
+            }
             if (!image::SavePngFromDib(path, payload.data(), payload.size())) {
                 Log::Warn("剪贴板图片保存失败");
                 DeleteFileW(path.c_str());
                 if (candidate) {
                     impl->PushFallback(image_notice, generation);
-                    if (notify != nullptr) {
-                        PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-                    }
+                    target->Post(msg::kClipboardChanged, 0, 0, target->generation());
                 }
                 return;
             }
@@ -281,7 +299,7 @@ bool ClipboardHistory::CaptureImage() {
             captured.captured_ms = captured_ms;
             captured.generation = generation;
             captured.kind = ClipKind::Image;
-            captured.payload_path = path;
+            captured.payload_path = name;
             captured.preview = L"图片 " + std::to_wstring(source_width) + L" × " +
                                std::to_wstring(source_height);
             captured.thumbnail = image::DecodeFile(path, kThumbnailMax);
@@ -290,9 +308,7 @@ bool ClipboardHistory::CaptureImage() {
                 DeleteFileW(path.c_str());
                 if (candidate) {
                     impl->PushFallback(image_notice, generation);
-                    if (notify != nullptr) {
-                        PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-                    }
+                    target->Post(msg::kClipboardChanged, 0, 0, target->generation());
                 }
                 return;
             }
@@ -314,14 +330,10 @@ bool ClipboardHistory::CaptureImage() {
             }
             if (candidate && !handled) {
                 impl->PushFallback(image_notice, generation);
-                if (notify != nullptr) {
-                    PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-                }
+                target->Post(msg::kClipboardChanged, 0, 0, target->generation());
             }
             impl->PushCapture(std::move(captured));
-            if (notify != nullptr) {
-                PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-            }
+            target->Post(msg::kClipboardChanged, 0, 0, target->generation());
         });
     if (!submitted) {
         Log::Warn("剪贴板图片任务被丢弃（队列已满）");
@@ -362,7 +374,8 @@ bool ClipboardHistory::CaptureImagePng() {
     const std::wstring owner_class = ClipboardOwnerClassName();
 
     const std::uint64_t id = NextId();
-    const std::wstring path = root_ + L"\\img_" + std::to_wstring(id) + L".png";
+    const std::wstring name = L"img_" + std::to_wstring(id) + L".png";
+    const std::wstring path = root_ + L"\\" + name;
     const std::uint64_t captured_ms = NowUnixMs();
     const std::uint64_t generation = capture_generation_;
     const std::uint64_t screenshot_generation =
@@ -376,19 +389,20 @@ bool ClipboardHistory::CaptureImagePng() {
     }
     ClipImageObserver observer = image_observer_;
     auto impl = impl_;
-    HWND notify = notify_;
+    auto target = target_;
     const bool submitted = impl->job->SubmitCommand(
-        [impl, notify, id, path, payload = std::move(bytes), captured_ms, generation, producer,
-         owner_class, observer, candidate, image_notice, source_width, source_height,
-         screenshot_generation]() {
+        [impl, target, id, name, path, payload = std::move(bytes), captured_ms, generation,
+         producer, owner_class, observer, candidate, image_notice, source_width,
+         source_height, screenshot_generation]() {
+            if (impl->job->readonly()) {
+                return;
+            }
             if (!WriteAllBytes(path, payload.data(), payload.size())) {
                 Log::Warn("剪贴板 PNG 保存失败");
                 DeleteFileW(path.c_str());
                 if (candidate) {
                     impl->PushFallback(image_notice, generation);
-                    if (notify != nullptr) {
-                        PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-                    }
+                    target->Post(msg::kClipboardChanged, 0, 0, target->generation());
                 }
                 return;
             }
@@ -398,9 +412,7 @@ bool ClipboardHistory::CaptureImagePng() {
                 DeleteFileW(path.c_str());
                 if (candidate) {
                     impl->PushFallback(image_notice, generation);
-                    if (notify != nullptr) {
-                        PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-                    }
+                    target->Post(msg::kClipboardChanged, 0, 0, target->generation());
                 }
                 return;
             }
@@ -410,7 +422,7 @@ bool ClipboardHistory::CaptureImagePng() {
             captured.captured_ms = captured_ms;
             captured.generation = generation;
             captured.kind = ClipKind::Image;
-            captured.payload_path = path;
+            captured.payload_path = name;
             captured.preview = L"图片 " + std::to_wstring(source_width) + L" × " +
                                std::to_wstring(source_height);
             captured.thumbnail = thumbnail;
@@ -431,14 +443,10 @@ bool ClipboardHistory::CaptureImagePng() {
             }
             if (candidate && !handled) {
                 impl->PushFallback(image_notice, generation);
-                if (notify != nullptr) {
-                    PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-                }
+                target->Post(msg::kClipboardChanged, 0, 0, target->generation());
             }
             impl->PushCapture(std::move(captured));
-            if (notify != nullptr) {
-                PostMessageW(notify, msg::kClipboardChanged, 0, 0);
-            }
+            target->Post(msg::kClipboardChanged, 0, 0, target->generation());
         });
     if (!submitted) {
         Log::Warn("剪贴板 PNG 任务被丢弃（队列已满）");

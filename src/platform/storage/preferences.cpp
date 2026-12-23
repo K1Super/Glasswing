@@ -1,7 +1,10 @@
 #include "platform/storage/preferences.h"
 
+#include "base/log.h"
 #include "platform/storage/store_format.h"
+#include "platform/storage/store_state.h"
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -20,11 +23,22 @@ std::wstring Trim(const std::wstring& value) {
 }  // namespace
 
 store::ReadStatus Preferences::Load(const std::wstring& path) {
-    const auto read = store::ReadLines(path);
-    if (read.status != store::ReadStatus::Ok) {
-        return read.status;
+    const std::wstring root = std::filesystem::path(path).parent_path().wstring();
+    const store::StoreLoad load =
+        store::LoadStore(root, path, [](const std::vector<std::wstring>& lines) {
+            for (const auto& line : lines) {
+                if (line.find(L'=') != std::wstring::npos) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    writable_ = load.writable;
+    index_ok_ = load.index_ok;
+    if (load.status != store::ReadStatus::Ok) {
+        return load.status;
     }
-    for (const auto& line : read.lines) {
+    for (const auto& line : load.lines) {
         const size_t equals = line.find(L'=');
         if (equals == std::wstring::npos) {
             continue;
@@ -47,7 +61,15 @@ store::ReadStatus Preferences::Load(const std::wstring& path) {
 }
 
 bool Preferences::Save(const std::wstring& path) const {
-    return store::WriteLines(path, Serialize());
+    if (!writable_) {
+        Log::Error("偏好存储不可写，拒绝保存");
+        return false;
+    }
+    const bool ok = store::WriteLines(path, Serialize());
+    if (ok) {
+        index_ok_ = true;
+    }
+    return ok;
 }
 
 std::vector<std::wstring> Preferences::Serialize() const {

@@ -16,7 +16,13 @@ struct Preferences {
 
     store::ReadStatus Load(const std::wstring& path);
     bool Save(const std::wstring& path) const;
+    // 加载阶段探测的写权限：只读或被占用时本次会话拒绝保存。
+    bool writable() const { return writable_; }
     std::vector<std::wstring> Serialize() const;
+
+private:
+    mutable bool writable_{true};
+    mutable bool index_ok_{false};
 };
 
 }  // namespace gw

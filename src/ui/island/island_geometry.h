@@ -1,15 +1,17 @@
 #pragma once
 
+#include "ui/island/island_collaborator.h"
+
 #include "ui/island/island_layout.h"
 
 namespace gw {
 
-class IslandWindow;
 
 // 几何协作者：几何应用、布局查询、滚动钳制与表面容量包络。
-class IslandGeometry {
+class IslandGeometry : public IslandCollaborator {
 public:
-    explicit IslandGeometry(IslandWindow& owner) : owner_(owner) {}
+    IslandGeometry(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     void ApplyGeometry();
     void ApplyEnvironmentGeometry();
@@ -26,8 +28,6 @@ public:
     void OnDisplayChange();
     void OnSettingChange();
 
-private:
-    IslandWindow& owner_;
 };
 
 }  // namespace gw

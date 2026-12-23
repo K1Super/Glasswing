@@ -151,17 +151,25 @@ void IslandImmersiveGuard::ApplyAvailability(IslandAvailability next) {
     if (next == IslandAvailability::Suppressed) {
         suppressed_since_ms_ = now;
         suppressed_reasons_ = snapshot_.reasons;
+        session_switch_seen_ = snapshot_.switch_session;
+        session_restore_seen_ = snapshot_.session_restore;
         Log::Info("灵动岛进入沉浸抑制 direction=enter reasons=" +
                   std::to_string(snapshot_.reasons) +
                   " quns=" + std::to_string(snapshot_.quns_raw) +
                   " foreground_fullscreen=" +
-                  (snapshot_.foreground_fullscreen ? "1" : "0"));
+                  (snapshot_.foreground_fullscreen ? "1" : "0") +
+                  " switch_session=" + (session_switch_seen_ ? "1" : "0") +
+                  " session_restore=" + (session_restore_seen_ ? "1" : "0"));
     } else if (from == IslandAvailability::Suppressed) {
         const uint64_t duration =
             now >= suppressed_since_ms_ ? now - suppressed_since_ms_ : 0;
         Log::Info("灵动岛退出沉浸抑制 direction=exit reason=" +
                   std::to_string(suppressed_reasons_) +
-                  " duration_ms=" + std::to_string(duration));
+                  " duration_ms=" + std::to_string(duration) +
+                  " switch_session=" + (session_switch_seen_ ? "1" : "0") +
+                  " session_restore=" + (session_restore_seen_ ? "1" : "0"));
+        session_switch_seen_ = false;
+        session_restore_seen_ = false;
         suppressed_reasons_ = 0;
         suppressed_since_ms_ = 0;
     }
@@ -173,6 +181,11 @@ void IslandImmersiveGuard::ApplyAvailability(IslandAvailability next) {
 void IslandImmersiveGuard::ApplySnapshot(const ImmersiveSnapshot& snapshot) {
     if (!actual_enabled_) {
         return;
+    }
+    // 抑制期间累计中性来源，退出边沿日志才能反映整个会话是否出现过切换或还原。
+    if (availability_ == IslandAvailability::Suppressed) {
+        session_switch_seen_ = session_switch_seen_ || snapshot.switch_session;
+        session_restore_seen_ = session_restore_seen_ || snapshot.session_restore;
     }
     const IslandAvailability next =
         ResolveIslandAvailability(actual_enabled_, snapshot.settled, snapshot.suppressed);

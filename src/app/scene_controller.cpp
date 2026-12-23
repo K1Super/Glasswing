@@ -16,7 +16,7 @@ using app_support::RingPixels;
 using app_support::SystemInputIdle;
 using app_support::UsesSceneSample;
 
-SceneController::SceneController(App& owner) : owner_(owner) {}
+SceneController::SceneController(AppHostServices& services) : services_(services) {}
 
 SceneController::~SceneController() = default;
 
@@ -43,11 +43,11 @@ void SceneController::EnterSceneFallback() {
         // 拖出模态内只更新冻结样本，收口后统一下发
         return;
     }
-    if (owner_.dock_ != nullptr) {
-        owner_.dock_->SetSceneSample(SceneSample{}, true);
+    if (services_.dock != nullptr) {
+        services_.dock->SetSceneSample(SceneSample{}, true);
     }
-    if (owner_.island_ != nullptr) {
-        owner_.island_->SetSceneSample(SceneSample{}, SceneSample{}, true);
+    if (services_.island != nullptr) {
+        services_.island->SetSceneSample(SceneSample{}, SceneSample{}, true);
     }
 }
 
@@ -67,13 +67,13 @@ void SceneController::ApplyAppearance(bool force, bool animate) {
     }
     UpdateProbeState();
     // 交给窗口的永远只有已提交样本：raw 样本不得从任何旁路进入令牌解析。
-    const bool island_clear = owner_.GuardAvailability() == IslandAvailability::Clear;
+    const bool island_clear = services_.guard_availability() == IslandAvailability::Clear;
     const SceneSample island_sample = island_clear ? island_scene_ : SceneSample{};
-    if (owner_.dock_) {
-        owner_.dock_->SetAppearance(appearance_, system_tone_, dock_scene_, animate);
+    if (services_.dock) {
+        services_.dock->SetAppearance(appearance_, system_tone_, dock_scene_, animate);
     }
-    if (owner_.island_) {
-        owner_.island_->SetAppearance(appearance_, system_tone_, island_scene_, island_sample,
+    if (services_.island) {
+        services_.island->SetAppearance(appearance_, system_tone_, island_scene_, island_sample,
                                       animate);
     }
     RequestSceneSample();
@@ -81,7 +81,7 @@ void SceneController::ApplyAppearance(bool force, bool animate) {
 
 void SceneController::SetThemeKind(ThemeKind kind) {
     appearance_ = kind;
-    owner_.preferences_.appearance = ThemePreferenceValue(kind);
+    services_.preferences->appearance = ThemePreferenceValue(kind);
     dock_scene_governor_.Reset();
     island_scene_governor_.Reset();
     scene_availability_.Reset();
@@ -90,11 +90,11 @@ void SceneController::SetThemeKind(ThemeKind kind) {
 
 void SceneController::UpdateProbeState() {
     const bool surfaces_visible =
-        (owner_.dock_ != nullptr && owner_.preferences_.dock_visible) ||
-        (owner_.island_ != nullptr && owner_.preferences_.island_visible);
+        (services_.dock != nullptr && services_.preferences->dock_visible) ||
+        (services_.island != nullptr && services_.preferences->island_visible);
     const bool needed = UsesSceneSample(appearance_) && surfaces_visible;
-    if (needed && owner_.GuardEnabled()) {
-        const ImmersiveSnapshot snapshot = owner_.GuardSnapshot();
+    if (needed && services_.guard_enabled()) {
+        const ImmersiveSnapshot snapshot = services_.guard_snapshot();
         if (!snapshot.settled || session_occluding_ || snapshot.session_occluding ||
             backdrop_paused_) {
             // 抑制确认或主屏占用期间不启动新探针；已运行探针由 SyncBackdropProbe 暂停释放资源。
@@ -106,7 +106,7 @@ void SceneController::UpdateProbeState() {
             probe_ = std::make_unique<BackdropProbe>();
         }
         if (!probe_started_) {
-            probe_->Start(owner_.host_, msg::kSceneSampleReady);
+            probe_->Start(*services_.host, msg::kSceneSampleReady);
             probe_started_ = true;
         }
         return;
@@ -119,14 +119,14 @@ void SceneController::UpdateProbeState() {
 
 void SceneController::RequestSceneSample() {
     if (!probe_ || !probe_started_ || !UsesSceneSample(appearance_) || backdrop_paused_ ||
-        owner_.host_ == nullptr) {
+        *services_.host == nullptr) {
         return;
     }
     if (scene_request_armed_) {
         return;
     }
     // 事件只置脏：同一批窗口/主题/显示事件合并成一次采样，避免事件风暴打爆采集线程。
-    if (SetTimer(owner_.host_, kSceneTimer, kSceneCoalesceMs, nullptr) != 0) {
+    if (SetTimer(*services_.host, kSceneTimer, kSceneCoalesceMs, nullptr) != 0) {
         scene_request_armed_ = true;
     } else {
         // 定时器不可用时退化为立即采样：宁可多采一次也不能丢掉这次环境变化
@@ -139,22 +139,22 @@ void SceneController::IssueSceneRequests() {
         return;
     }
     std::vector<ProbeRequest> requests;
-    if (owner_.dock_ != nullptr && owner_.preferences_.dock_visible &&
-        !owner_.dock_->ProbePaused()) {
-        const RECT rect = owner_.dock_->final_rect();
+    if (services_.dock != nullptr && services_.preferences->dock_visible &&
+        !services_.dock->ProbePaused()) {
+        const RECT rect = services_.dock->final_rect();
         if (rect.right > rect.left && rect.bottom > rect.top) {
             requests.push_back(
-                ProbeRequest{ProbeSurface::Dock, rect, RingPixels(owner_.dock_->dpi())});
+                ProbeRequest{ProbeSurface::Dock, rect, RingPixels(services_.dock->dpi())});
         }
     }
     const bool island_request_allowed =
-        owner_.GuardAvailability() == IslandAvailability::Clear;
-    if (owner_.island_ != nullptr && owner_.preferences_.island_visible &&
+        services_.guard_availability() == IslandAvailability::Clear;
+    if (services_.island != nullptr && services_.preferences->island_visible &&
         island_request_allowed && !session_occluding_) {
-        const RECT rect = owner_.island_->final_rect();
+        const RECT rect = services_.island->final_rect();
         if (rect.right > rect.left && rect.bottom > rect.top) {
             requests.push_back(
-                ProbeRequest{ProbeSurface::Island, rect, RingPixels(owner_.island_->dpi())});
+                ProbeRequest{ProbeSurface::Island, rect, RingPixels(services_.island->dpi())});
         }
     }
     if (!requests.empty()) {
@@ -173,11 +173,11 @@ void SceneController::ApplySceneSamples() {
         probe_->TakeResults();
         return;
     }
-    if (owner_.island_ != nullptr && owner_.island_->DragOutActive()) {
+    if (services_.island != nullptr && services_.island->DragOutActive()) {
         // OLE 模态循环内禁止重入绘制：提交只更新冻结样本，收口后统一下发
         scene_apply_deferred_ = true;
     }
-    const bool island_clear = owner_.GuardAvailability() == IslandAvailability::Clear;
+    const bool island_clear = services_.guard_availability() == IslandAvailability::Clear;
     const uint64_t now = GetTickCount64();
     const std::vector<ProbeResult> results = probe_->TakeResults();
     for (const ProbeResult& result : results) {
@@ -240,13 +240,13 @@ void SceneController::ApplySceneSamples() {
         }
         if (result.surface == ProbeSurface::Dock) {
             dock_scene_ = decision.sample;
-            if (owner_.dock_) {
-                owner_.dock_->SetSceneSample(dock_scene_, decision.animate);
+            if (services_.dock) {
+                services_.dock->SetSceneSample(dock_scene_, decision.animate);
             }
         } else {
             island_scene_ = decision.sample;
-            if (owner_.island_) {
-                owner_.island_->SetSceneSample(island_scene_, island_scene_, decision.animate);
+            if (services_.island) {
+                services_.island->SetSceneSample(island_scene_, island_scene_, decision.animate);
             }
         }
     }
@@ -260,21 +260,21 @@ void SceneController::SettleDeferredSceneApply() {
     // 模态结束后的首次下发直接落值：拖出期间环境可能已经变过多次，重播过渡只会显得抖动。
     // 采集已进入保守回退时没有已提交样本，仍必须把空样本下发，否则窗口一直停在旧环境材质上。
     const bool fallback = scene_availability_.fallback();
-    if (owner_.dock_ != nullptr && (dock_scene_governor_.has_committed() || fallback)) {
-        owner_.dock_->SetSceneSample(dock_scene_, false);
+    if (services_.dock != nullptr && (dock_scene_governor_.has_committed() || fallback)) {
+        services_.dock->SetSceneSample(dock_scene_, false);
     }
-    if (owner_.island_ != nullptr && (island_scene_governor_.has_committed() || fallback)) {
-        owner_.island_->SetSceneSample(island_scene_, island_scene_, false);
+    if (services_.island != nullptr && (island_scene_governor_.has_committed() || fallback)) {
+        services_.island->SetSceneSample(island_scene_, island_scene_, false);
     }
 }
 
 void SceneController::SyncBackdropProbe() {
-    if (!owner_.GuardPresent()) {
+    if (!services_.guard_present()) {
         UpdateProbeState();
         return;
     }
-    const bool guard_enabled = owner_.GuardEnabled();
-    const ImmersiveSnapshot snapshot = owner_.GuardSnapshot();
+    const bool guard_enabled = services_.guard_enabled();
+    const ImmersiveSnapshot snapshot = services_.guard_snapshot();
     const bool snapshot_occluding =
         guard_enabled && snapshot.settled && snapshot.session_occluding;
     if (session_occluding_ || snapshot_occluding) {
@@ -337,7 +337,7 @@ void SceneController::OnSystemSettingsChanged(const wchar_t* area) {
 
 void SceneController::OnDisplayChanged() {
     ResetSceneBaselines();
-    owner_.ScheduleDisplayConfigurationCheck();
+    services_.schedule_display_configuration_check();
 }
 
 void SceneController::OnResume() {
@@ -379,7 +379,7 @@ void SceneController::OnPollTick(uint64_t now) {
 }
 
 void SceneController::OnSceneTimer() {
-    KillTimer(owner_.host_, kSceneTimer);
+    KillTimer(*services_.host, kSceneTimer);
     scene_request_armed_ = false;
     IssueSceneRequests();
 }
@@ -392,8 +392,8 @@ void SceneController::ClearIslandSceneForSuppression() {
     island_scene_ = SceneSample{};
     // 抑制期整段没有采样：恢复后必须重新确认，不能把抑制前的旧结论直接当成当前环境
     island_scene_governor_.Reset();
-    if (owner_.island_ != nullptr) {
-        owner_.island_->SetSceneSample(SceneSample{}, SceneSample{}, false);
+    if (services_.island != nullptr) {
+        services_.island->SetSceneSample(SceneSample{}, SceneSample{}, false);
     }
 }
 

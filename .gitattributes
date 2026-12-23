@@ -1,7 +1,9 @@
-* text=auto
+# 行尾固定：仓库内文本统一 LF，避免 Windows 客户端按 autocrlf 反复改写
+* text=auto eol=lf
 
 *.png binary
 *.ico binary
+*.dmp binary
 
 *.rc text eol=crlf
 *.manifest text eol=crlf

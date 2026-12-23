@@ -2,6 +2,7 @@
 
 #include "base/log.h"
 #include "base/win_util.h"
+#include "ui/core/composition/composition_strip_math.h"
 #include "ui/core/render/graphics.h"
 
 // 桌面合成目标的 ABI 接口定义（interop 头只做前向声明）
@@ -63,6 +64,9 @@ struct CompositorSurface::Impl {
     winrt::com_ptr<abi::ICompositionDrawingSurfaceInterop> surface_interop;
     // 条带轮播层：与基面共用同一合成器会话与根容器
     std::unique_ptr<CompositorStrip> strip;
+    // 条带失败后的退避重建：诊断开关禁用时永久跳过
+    bool strip_disabled{false};
+    StripRetryState strip_retry{};
     int surface_width{0};
     int surface_height{0};
     // 视觉尺寸与缩放缓存：只在真正变化时写入合成属性，避免逐帧无谓提交
@@ -152,9 +156,19 @@ bool CompositorSurface::Create(Graphics& graphics, HWND hwnd, bool topmost) {
         step = "SetRoot";
         impl->target.Root(impl->root);
         step = "AttachStrip";
-        impl->strip = std::make_unique<CompositorStrip>();
-        // 条带层失败不影响基面：strip_load() 返回 Failed，灵动岛整体回退整窗轮播
-        impl->strip->Attach(impl->compositor, impl->graphics_device, impl->root);
+        // 诊断开关由合成表面单点判定：禁用时不创建条带层，标题静态呈现且不参与退避重建。
+        // 环境变量只读取一次，避免每个表面创建都查询进程环境。
+        static const bool strip_disabled_by_env =
+            GetEnvironmentVariableW(L"GW_STRIP_OFF", nullptr, 0) != 0;
+        impl->strip_disabled = strip_disabled_by_env;
+        if (impl->strip_disabled) {
+            Log::Info("条带轮播已被诊断开关禁用，标题静态呈现");
+        } else {
+            // 条带层失败不影响基面：strip_load() 返回 Failed，标题改为静态省略号，
+            // 后续由 AdvanceStripRetry 按退避重建
+            impl->strip = std::make_unique<CompositorStrip>();
+            impl->strip->Attach(impl->compositor, impl->graphics_device, impl->root);
+        }
     } catch (winrt::hresult_error const& error) {
         // 局部实现对象在此释放：窗口不会残留半成品合成目标，回退路径可以直接接管
         Log::Warn(std::string("合成器表面创建失败 step=") + step + " hr=" +
@@ -319,8 +333,9 @@ int CompositorSurface::strip_surface_height() const {
     return impl_ && impl_->strip ? impl_->strip->surface_height() : 0;
 }
 
-bool CompositorSurface::ApplyStrip(const CompositorStrip::Frame& frame) {
-    return impl_ && impl_->strip ? impl_->strip->Apply(frame) : false;
+CompositorStrip::ApplyResult CompositorSurface::ApplyStrip(const CompositorStrip::Frame& frame) {
+    return impl_ && impl_->strip ? impl_->strip->Apply(frame)
+                                 : CompositorStrip::ApplyResult::Skipped;
 }
 
 void CompositorSurface::HideStrip() {
@@ -337,6 +352,43 @@ void CompositorSurface::FailStrip() {
 
 CompositorStrip::Load CompositorSurface::strip_load() {
     return impl_ && impl_->strip ? impl_->strip->load() : CompositorStrip::Load::Failed;
+}
+
+ULONGLONG CompositorSurface::StripRetryWaitMs() const {
+    if (!impl_ || impl_->strip_disabled || impl_->strip_retry.due_ms == 0) {
+        return 0;
+    }
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG due = static_cast<ULONGLONG>(impl_->strip_retry.due_ms);
+    return due > now ? due - now : 1;
+}
+
+bool CompositorSurface::StripRetryAvailable() const {
+    return impl_ && !impl_->strip_disabled && impl_->compositor && impl_->graphics_device &&
+           impl_->root;
+}
+
+bool CompositorSurface::AdvanceStripRetry(bool allow_rebuild) {
+    if (!StripRetryAvailable()) {
+        return false;
+    }
+    const CompositorStrip::Load load = strip_load();
+    const ULONGLONG now = GetTickCount64();
+    const StripRetryDecision decision =
+        StripRetryStep(impl_->strip_retry, load == CompositorStrip::Load::Ready,
+                       load == CompositorStrip::Load::Failed, now);
+    if (!decision.rebuild || !allow_rebuild) {
+        return false;
+    }
+    StripRetryConsume(impl_->strip_retry, now);
+    impl_->strip.reset();
+    auto strip = std::make_unique<CompositorStrip>();
+    if (!strip->Attach(impl_->compositor, impl_->graphics_device, impl_->root)) {
+        return false;
+    }
+    impl_->strip = std::move(strip);
+    Log::Info("条带层已按退避重建，等待遮罩工厂就绪");
+    return true;
 }
 
 }  // namespace gw

@@ -1,20 +1,20 @@
 #pragma once
 
+#include "ui/island/island_collaborator.h"
+
 #include "ui/island/island_layout.h"
 
 namespace gw {
 
-class IslandWindow;
 
 // 状态机协作者：三态形变、入退场、自动隐藏、闲置看护与沉浸抑制。
-class IslandStateMachine {
+class IslandStateMachine : public IslandCollaborator {
 public:
-    explicit IslandStateMachine(IslandWindow& owner) : owner_(owner) {}
+    IslandStateMachine(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     // 顶部入场行程：岛屿高度加顶距，确保起点完全在屏幕之外
     static constexpr float kIslandEnterOffsetDip = 60.0f;
-    static constexpr float kIslandEnterShellSeconds = 0.45f;
-    static constexpr float kIslandExitShellSeconds = 0.32f;
 
     void ShowIsland();
     void HideIsland(float time_scale);
@@ -36,8 +36,6 @@ public:
     void RaiseAboveAll();
     void OnTimelineTimer();
 
-private:
-    IslandWindow& owner_;
 };
 
 }  // namespace gw

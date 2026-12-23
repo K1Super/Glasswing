@@ -71,6 +71,9 @@ private:
     uint64_t active_generation_{0};
     ImmersiveSnapshot snapshot_{};
     bool last_occlusion_{false};
+    // 本次抑制期间是否出现过切换会话/会话还原中性，仅用于退出边沿日志。
+    bool session_switch_seen_{false};
+    bool session_restore_seen_{false};
     uint32_t suppressed_reasons_{0};
     uint64_t suppressed_since_ms_{0};
     ChangeCallback change_callback_;

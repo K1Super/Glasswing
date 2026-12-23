@@ -11,25 +11,25 @@
 namespace gw {
 
 bool DockAnimator::UpdateMagnify(float delta_seconds) {
-    if (owner_.magnify_.size() != owner_.model_.apps.size()) {
-        owner_.magnify_.assign(owner_.model_.apps.size(), 1.0f);
-        owner_.magnify_velocity_.assign(owner_.model_.apps.size(), 0.0f);
+    if (domains_.layout.magnify_.size() != domains_.model.model_.apps.size()) {
+        domains_.layout.magnify_.assign(domains_.model.model_.apps.size(), 1.0f);
+        domains_.layout.magnify_velocity_.assign(domains_.model.model_.apps.size(), 0.0f);
     }
     if (!AnimationsEnabled()) {
-        for (size_t i = 0; i < owner_.magnify_.size(); ++i) {
-            owner_.magnify_[i] = 1.0f;
-            owner_.magnify_velocity_[i] = 0.0f;
+        for (size_t i = 0; i < domains_.layout.magnify_.size(); ++i) {
+            domains_.layout.magnify_[i] = 1.0f;
+            domains_.layout.magnify_velocity_[i] = 0.0f;
         }
         return false;
     }
     const float dt = std::clamp(delta_seconds, 0.0f, 1.0f / 30.0f);
     // 指针进入预览面板后，锚定图标保持抬起：以该格中心作为虚拟指针位置，
     // 其余图标按距离正常回落，任务栏与预览之间的归属关系不会断开。
-    const bool holding = owner_.preview_ != nullptr && owner_.preview_->holding(owner_.hover_key_);
-    const bool active = (owner_.cursor_inside_ || holding) && !owner_.dragging_ && !owner_.external_drag_;
-    float pointer_x = owner_.cursor_x_;
-    if (!owner_.cursor_inside_) {
-        const DockCell* anchor_cell = owner_.preview_coordinator_.CellForModel(owner_.hover_model_);
+    const bool holding = domains_.session.preview_ != nullptr && domains_.session.preview_->holding(domains_.interaction.hover_key_);
+    const bool active = (domains_.interaction.cursor_inside_ || holding) && !domains_.interaction.dragging_ && !domains_.interaction.external_drag_;
+    float pointer_x = domains_.interaction.cursor_x_;
+    if (!domains_.interaction.cursor_inside_) {
+        const DockCell* anchor_cell = peers_.preview->CellForModel(domains_.interaction.hover_model_);
         if (anchor_cell != nullptr) {
             pointer_x = (anchor_cell->cell.left + anchor_cell->cell.right) * 0.5f;
         }
@@ -42,15 +42,15 @@ bool DockAnimator::UpdateMagnify(float delta_seconds) {
     const float omega = 6.2831853f * 2.6f;
     constexpr float kDamping = 0.70f;
     bool busy = false;
-    for (size_t i = 0; i < owner_.magnify_.size() && i < owner_.layout_.cells.size(); ++i) {
+    for (size_t i = 0; i < domains_.layout.magnify_.size() && i < domains_.layout.layout_.cells.size(); ++i) {
         float target = 1.0f;
         if (active) {
-            const RectF& cell = owner_.layout_.cells[i].cell;
+            const RectF& cell = domains_.layout.layout_.cells[i].cell;
             const float dx = pointer_x - (cell.left + cell.right) * 0.5f;
             target = 1.0f + kAmplitude * std::exp(-(dx * dx) / (2.0f * kSigma * kSigma));
         }
-        float& value = owner_.magnify_[i];
-        float& velocity = owner_.magnify_velocity_[i];
+        float& value = domains_.layout.magnify_[i];
+        float& velocity = domains_.layout.magnify_velocity_[i];
         const float acceleration =
             omega * omega * (target - value) - 2.0f * kDamping * omega * velocity;
         velocity += acceleration * dt;
@@ -66,25 +66,25 @@ bool DockAnimator::UpdateMagnify(float delta_seconds) {
 }
 
 bool DockAnimator::UpdateIndicators(float delta_seconds) {
-    owner_.indicator_targets_.clear();
-    owner_.indicator_targets_.reserve(owner_.model_.apps.size());
-    for (size_t i = 0; i < owner_.model_.apps.size(); ++i) {
+    domains_.layout.indicator_targets_.clear();
+    domains_.layout.indicator_targets_.reserve(domains_.model.model_.apps.size());
+    for (size_t i = 0; i < domains_.model.model_.apps.size(); ++i) {
         DockIndicator::Target target;
-        target.running = owner_.model_.apps[i].running;
-        target.active = owner_.model_.apps[i].active;
-        target.hover = owner_.hover_.Alpha(static_cast<int>(i) + 1);
-        owner_.indicator_targets_.push_back(target);
+        target.running = domains_.model.model_.apps[i].running;
+        target.active = domains_.model.model_.apps[i].active;
+        target.hover = domains_.interaction.hover_.Alpha(static_cast<int>(i) + 1);
+        domains_.layout.indicator_targets_.push_back(target);
     }
-    return owner_.indicators_.Step(owner_.indicator_targets_, delta_seconds, AnimationsEnabled());
+    return domains_.layout.indicators_.Step(domains_.layout.indicator_targets_, delta_seconds, AnimationsEnabled());
 }
 
 bool DockAnimator::UpdateReorderShifts(float delta_seconds) {
-    if (owner_.shifts_.size() != owner_.model_.apps.size()) {
-        owner_.shifts_.assign(owner_.model_.apps.size(), 0.0f);
+    if (domains_.layout.shifts_.size() != domains_.model.model_.apps.size()) {
+        domains_.layout.shifts_.assign(domains_.model.model_.apps.size(), 0.0f);
     }
-    if (!owner_.dragging_) {
+    if (!domains_.interaction.dragging_) {
         bool busy = false;
-        for (float& shift : owner_.shifts_) {
+        for (float& shift : domains_.layout.shifts_) {
             if (std::abs(shift) > 0.02f) {
                 shift = motion::Approach(shift, 0.0f, delta_seconds, 0.03f);
                 busy = true;
@@ -96,31 +96,31 @@ bool DockAnimator::UpdateReorderShifts(float delta_seconds) {
     }
     // 位移距离取实际布局节拍：固定项过多时格位被压缩，动画必须跟随真实间距
     float step = metric::kAppCell + metric::kCellGap;
-    if (owner_.layout_.cells.size() > 1) {
-        const float measured = owner_.layout_.cells[1].cell.left - owner_.layout_.cells[0].cell.left;
+    if (domains_.layout.layout_.cells.size() > 1) {
+        const float measured = domains_.layout.layout_.cells[1].cell.left - domains_.layout.layout_.cells[0].cell.left;
         if (measured > 0.5f) {
             step = measured;
         }
     }
     bool busy = false;
-    for (size_t i = 0; i < owner_.shifts_.size(); ++i) {
-        const int pinned = owner_.model_.apps[i].pinned_index;
+    for (size_t i = 0; i < domains_.layout.shifts_.size(); ++i) {
+        const int pinned = domains_.model.model_.apps[i].pinned_index;
         float target = 0.0f;
-        if (pinned >= 0 && owner_.model_.apps[i].pinned && pinned != owner_.drag_from_pinned_ &&
-            owner_.drag_insert_ >= 0) {
-            if (owner_.drag_from_pinned_ < owner_.drag_insert_ && pinned > owner_.drag_from_pinned_ &&
-                pinned < owner_.drag_insert_) {
+        if (pinned >= 0 && domains_.model.model_.apps[i].pinned && pinned != domains_.interaction.drag_from_pinned_ &&
+            domains_.interaction.drag_insert_ >= 0) {
+            if (domains_.interaction.drag_from_pinned_ < domains_.interaction.drag_insert_ && pinned > domains_.interaction.drag_from_pinned_ &&
+                pinned < domains_.interaction.drag_insert_) {
                 target = -step;
-            } else if (owner_.drag_insert_ < owner_.drag_from_pinned_ && pinned >= owner_.drag_insert_ &&
-                       pinned < owner_.drag_from_pinned_) {
+            } else if (domains_.interaction.drag_insert_ < domains_.interaction.drag_from_pinned_ && pinned >= domains_.interaction.drag_insert_ &&
+                       pinned < domains_.interaction.drag_from_pinned_) {
                 target = step;
             }
         }
-        const float next = motion::Approach(owner_.shifts_[i], target, delta_seconds, 0.026f);
-        if (std::abs(next - owner_.shifts_[i]) > 0.0005f) {
+        const float next = motion::Approach(domains_.layout.shifts_[i], target, delta_seconds, 0.026f);
+        if (std::abs(next - domains_.layout.shifts_[i]) > 0.0005f) {
             busy = true;
         }
-        owner_.shifts_[i] = std::abs(next - target) < 0.002f ? target : next;
+        domains_.layout.shifts_[i] = std::abs(next - target) < 0.002f ? target : next;
     }
     return busy;
 }

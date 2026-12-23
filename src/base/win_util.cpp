@@ -67,6 +67,7 @@ bool IsShellUiWindowClass(const std::wstring& class_name) {
            class_name == L"TaskListThumbnailWnd" || class_name == L"TaskListOverlayWnd" ||
            class_name == L"ForegroundStaging" || class_name == L"MultitaskingViewFrame" ||
            class_name == L"XamlExplorerHostIslandWindow" ||
+           class_name == L"TopLevelWindowForOverflowXamlIsland" ||
            class_name == L"Shell_InputSwitchTopLevelWindow";
 }
 

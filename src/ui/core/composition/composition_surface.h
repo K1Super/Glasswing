@@ -14,8 +14,8 @@ class Graphics;
 // 合成器表面后端：把窗口内容托管给 Windows.UI.Composition 的视觉树。
 // 视觉树只有三层：DesktopWindowTarget → 根容器 → 基面 SpriteVisual，
 // 基面内容来自 CompositionDrawingSurface，由现有 D2D 设备直接绘制。
-// 后续阶段的条带视觉与视口遮罩挂到同一根容器下，运动交给合成器，
-// 应用只在内容变化时绘制，稳定滚动期不再产生任何应用帧。
+// 条带视觉与视口遮罩挂到同一根容器下，运动交给合成器，
+// 应用只在内容变化时绘制，稳定滚动期不产生任何应用帧。
 class CompositorSurface {
 public:
     CompositorSurface();
@@ -55,13 +55,20 @@ public:
     HRESULT EndStripDraw();
     int strip_surface_width() const;
     int strip_surface_height() const;
-    // 显示条带并应用视口/遮罩/动画；返回 false 表示条带后端当前不可用
-    bool ApplyStrip(const CompositorStrip::Frame& frame);
+    // 显示条带并应用视口/遮罩/动画
+    CompositorStrip::ApplyResult ApplyStrip(const CompositorStrip::Frame& frame);
     void HideStrip();
-    // 运行期条带失败：标记条带后端不可用并隐藏，调用方回退整窗逐帧轮播
+    // 运行期条带失败：标记条带后端不可用并隐藏，标题改为静态省略号
     void FailStrip();
-    // 效果工厂加载状态：Failed 时调用方整体回退整窗逐帧轮播
+    // 效果工厂加载状态：Failed 时标题静态呈现，并按退避重建条带层
     CompositorStrip::Load strip_load();
+    // 推进条带退避判定并登记首次等待；allow_rebuild 为真且到点时才真正重建。
+    // 返回 true 表示条带层已重建、加载态回到 Pending。
+    bool AdvanceStripRetry(bool allow_rebuild);
+    // 距离下一次条带重建的毫秒数；0 表示没有待执行的退避重建
+    ULONGLONG StripRetryWaitMs() const;
+    // 退避重建是否可用：诊断开关禁用或合成会话缺失时为假，调用方应停止轮询
+    bool StripRetryAvailable() const;
 
 private:
     struct Impl;

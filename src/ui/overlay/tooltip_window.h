@@ -19,6 +19,7 @@ public:
 protected:
     bool HitTest(POINT) const override { return false; }
     void Draw(Painter& painter, float width_dip, float height_dip) override;
+    FrameSceneKind frame_scene_kind() const override { return FrameSceneKind::Tooltip; }
     void OnThemeApplied(const ThemeTokens& tokens) override;
 
 private:

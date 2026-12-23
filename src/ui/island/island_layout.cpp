@@ -377,27 +377,6 @@ float PeekTitleFadeDip(float title_span) {
     return std::min(kFadeMax, title_span * kFadeRatio);
 }
 
-bool MarqueeScrollAllowed(bool overflow,
-                          bool media_playing,
-                          double elapsed_seconds,
-                          float cycle_dip,
-                          int budget_cycles) {
-    if (!overflow) {
-        return false;
-    }
-    // 播放期：常驻滚动是产品要求，不设循环预算
-    if (media_playing) {
-        return true;
-    }
-    if (!(cycle_dip > 0.0f) || budget_cycles <= 0) {
-        return false;
-    }
-    const double budget_seconds = static_cast<double>(cycle_dip) *
-                                  static_cast<double>(budget_cycles) /
-                                  static_cast<double>(island_timing::kMarqueeSpeedDipPerSecond);
-    return elapsed_seconds < budget_seconds;
-}
-
 bool MarqueeStripOwnsTitle(bool overflow,
                            bool animations_enabled,
                            bool stable_presentation,
@@ -475,7 +454,7 @@ bool ShellBlankContains(const IslandLayout& layout, float radius, float x, float
 }
 
 IslandHit HitTestIsland(const IslandHitInput& input) {
-    const IslandMetrics metrics = MetricsFor(input.state);
+    const IslandMetrics metrics = input.metrics_valid ? input.metrics : MetricsFor(input.state);
     const IslandLayout layout = ComputeLayout(input.state, input.tab, metrics.width,
                                               metrics.height, input.file_count);
     if (!RoundedRectContains(layout.content, metrics.radius, input.x, input.y)) {
@@ -575,17 +554,17 @@ RowDragIntent ClassifyRowDrag(float dx,
         // 滚动中把指针拖出面板并继续外移：外拖意图成立，转入拖出；
         // 面板内始终继续滚动，纵向摆动手腕不会劫持成 OLE 拖拽
         return pointer_outside &&
-                       outside_extra > island_timing::kDragOutOutsideExtraDip
+                       outside_extra > metric::kIslandDragOutOutsideExtraDip
                    ? RowDragIntent::DragOut
                    : RowDragIntent::Scroll;
     }
     if (pointer_outside) {
         const float travel = std::sqrt(dx * dx + dy * dy);
-        if (travel > island_timing::kDragOutTravelDip) {
+        if (travel > metric::kIslandDragOutTravelDip) {
             return RowDragIntent::DragOut;
         }
     }
-    if (std::abs(dy) > island_timing::kDragThresholdDip) {
+    if (std::abs(dy) > metric::kIslandDragThresholdDip) {
         return RowDragIntent::Scroll;
     }
     return RowDragIntent::None;

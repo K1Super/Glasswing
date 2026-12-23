@@ -34,6 +34,8 @@ public:
     void SetBackground(const D2D1_COLOR_F& color);
     // 预先测量各源真实尺寸：注册并 Prime 后查询，宿主保持隐藏，供自适应布局使用
     std::vector<SIZE> Measure(const std::vector<HWND>& sources);
+    // 非注册尺寸源：只查询已缓存的最近一次可信尺寸，不建立缩略图关系
+    bool KnownSize(HWND source, SIZE* out) const;
     // requests 与可见卡片一一对应；数量减少时多余宿主立即隐藏并注销
     void Sync(const std::vector<Request>& requests);
     // 把可见宿主抬到置顶带最上层，确保缩略图始终盖在玻璃面板之上

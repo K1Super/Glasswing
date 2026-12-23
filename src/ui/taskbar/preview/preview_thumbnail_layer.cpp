@@ -347,6 +347,18 @@ std::vector<SIZE> PreviewThumbnailLayer::Measure(const std::vector<HWND>& source
     return sizes;
 }
 
+bool PreviewThumbnailLayer::KnownSize(HWND source, SIZE* out) const {
+    if (source == nullptr || out == nullptr) {
+        return false;
+    }
+    const auto found = last_sizes_.find(source);
+    if (found == last_sizes_.end() || found->second.cx <= 0 || found->second.cy <= 0) {
+        return false;
+    }
+    *out = found->second;
+    return true;
+}
+
 void PreviewThumbnailLayer::Sync(const std::vector<Request>& requests) {
     BOOL composition = FALSE;
     if (FAILED(DwmIsCompositionEnabled(&composition)) || composition == FALSE) {

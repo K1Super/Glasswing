@@ -1,10 +1,12 @@
 #include "ui/core/motion/frame_clock.h"
 
 #include "base/messages.h"
+#include "platform/runtime/notify_target.h"
 
 #include <dwmapi.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace gw {
 namespace {
@@ -48,34 +50,68 @@ double AnimationClockSeconds() {
     return static_cast<double>(now.QuadPart) / frequency;
 }
 
+FrameClock::Subscription::Subscription(FrameClock* clock, unsigned id)
+    : clock_(clock), id_(id) {}
+
+FrameClock::Subscription::Subscription(Subscription&& other) noexcept
+    : clock_(other.clock_), id_(other.id_) {
+    other.clock_ = nullptr;
+    other.id_ = 0;
+}
+
+FrameClock::Subscription& FrameClock::Subscription::operator=(Subscription&& other) noexcept {
+    if (this != &other) {
+        Reset();
+        clock_ = other.clock_;
+        id_ = other.id_;
+        other.clock_ = nullptr;
+        other.id_ = 0;
+    }
+    return *this;
+}
+
+FrameClock::Subscription::~Subscription() {
+    Reset();
+}
+
+void FrameClock::Subscription::Reset() {
+    if (clock_ != nullptr) {
+        clock_->Unsubscribe(id_);
+        clock_ = nullptr;
+        id_ = 0;
+    }
+}
+
 FrameClock& FrameClock::Instance() {
     // 进程生命周期对象：进程退出时节拍线程可能仍在等待合成器，析构顺序无法保证，因此有意不析构
     static FrameClock* const instance = new FrameClock();
     return *instance;
 }
 
-bool FrameClock::Attach(HWND window) {
+FrameClock::Subscription FrameClock::Subscribe(HWND window) {
     std::lock_guard<std::mutex> guard(mutex_);
-    if (unavailable_) {
-        return false;
+    if (unavailable_ || window == nullptr) {
+        return Subscription();
     }
-    if (std::find(windows_.begin(), windows_.end(), window) == windows_.end()) {
-        windows_.push_back(window);
-    }
+    auto target = std::make_shared<NotifyTarget>();
+    const unsigned generation = NotifyTarget::NextGeneration();
+    target->Bind(window, generation);
+    const unsigned id = ++next_id_;
+    subscribers_.push_back(Subscriber{id, target, generation});
     if (!started_) {
         wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (wake_ == nullptr) {
-            windows_.pop_back();
+            subscribers_.clear();
             unavailable_ = true;
-            return false;
+            return Subscription();
         }
         const HANDLE thread = CreateThread(nullptr, 0, &FrameClock::Run, this, 0, nullptr);
         if (thread == nullptr) {
             CloseHandle(wake_);
             wake_ = nullptr;
-            windows_.pop_back();
+            subscribers_.clear();
             unavailable_ = true;
-            return false;
+            return Subscription();
         }
         CloseHandle(thread);
         started_ = true;
@@ -83,29 +119,39 @@ bool FrameClock::Attach(HWND window) {
         // 唤醒可能在挂起等待的节拍线程
         SetEvent(wake_);
     }
-    return true;
+    return Subscription(this, id);
 }
 
-void FrameClock::Detach(HWND window) {
+void FrameClock::Unsubscribe(unsigned id) {
     std::lock_guard<std::mutex> guard(mutex_);
-    windows_.erase(std::remove(windows_.begin(), windows_.end(), window), windows_.end());
+    const auto found = std::find_if(subscribers_.begin(), subscribers_.end(),
+                                    [id](const Subscriber& item) { return item.id == id; });
+    if (found == subscribers_.end()) {
+        return;
+    }
+    // 先撤销通知目标再移除：并行中的投递在锁内判定为失效
+    found->target->Revoke();
+    subscribers_.erase(found);
+    if (started_ && wake_ != nullptr) {
+        SetEvent(wake_);
+    }
 }
 
 DWORD WINAPI FrameClock::Run(void* context) {
     auto* clock = static_cast<FrameClock*>(context);
     for (;;) {
-        std::vector<HWND> targets;
+        std::vector<Subscriber> targets;
         {
             std::lock_guard<std::mutex> guard(clock->mutex_);
-            targets = clock->windows_;
+            targets = clock->subscribers_;
         }
         if (targets.empty()) {
             // 没有动画在跑时挂起，下一次订阅会唤醒
             WaitForSingleObject(clock->wake_, INFINITE);
             continue;
         }
-        for (HWND window : targets) {
-            PostMessageW(window, msg::kFrameTick, 0, 0);
+        for (const Subscriber& subscriber : targets) {
+            subscriber.target->Post(msg::kFrameTick, 0, 0, subscriber.generation);
         }
         WaitCompositorTick();
     }

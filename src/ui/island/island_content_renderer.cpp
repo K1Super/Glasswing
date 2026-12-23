@@ -82,30 +82,30 @@ std::wstring ScreenshotClock(std::uint64_t unix_ms) {
 }
 
 void IslandContentRenderer::DrawClipboard(Painter& painter, const IslandLayout& layout) {
-    const auto& entries = owner_.clipboard_.entries();
+    const auto& entries = services_.clipboard.entries();
     const RectF header{layout.list.left, layout.list.top - 26.0f, layout.list.right,
                        layout.list.top - 4.0f};
-    painter.DrawText(L"最近复制", TextStyle::Caption, owner_.island_.text_tertiary, header,
+    painter.DrawText(L"最近复制", TextStyle::Caption, domains_.appearance.island_.text_tertiary, header,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
     if (entries.empty()) {
         const float cx = (layout.list.left + layout.list.right) * 0.5f;
         const float cy = (layout.list.top + layout.list.bottom) * 0.5f;
         const RectF outline{cx - 12.0f, cy - 44.0f, cx + 12.0f, cy - 16.0f};
-        painter.DrawRoundedHairline(outline, 3.0f, WithAlpha(owner_.island_.text_tertiary, 0.6f));
+        painter.DrawRoundedHairline(outline, 3.0f, WithAlpha(domains_.appearance.island_.text_tertiary, 0.6f));
         painter.FillRounded({cx - 5.0f, cy - 48.0f, cx + 5.0f, cy - 42.0f}, 1.5f,
-                            WithAlpha(owner_.island_.text_tertiary, 0.6f));
-        painter.DrawText(L"复制的内容会出现在这里", TextStyle::Body, owner_.island_.text_secondary,
+                            WithAlpha(domains_.appearance.island_.text_tertiary, 0.6f));
+        painter.DrawText(L"复制的内容会出现在这里", TextStyle::Body, domains_.appearance.island_.text_secondary,
                          {layout.list.left, cy - 2.0f, layout.list.right, cy + 22.0f},
                          DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        painter.DrawText(L"支持文本、图片与文件", TextStyle::Micro, owner_.island_.text_tertiary,
+        painter.DrawText(L"支持文本、图片与文件", TextStyle::Micro, domains_.appearance.island_.text_tertiary,
                          {layout.list.left, cy + 22.0f, layout.list.right, cy + 40.0f},
                          DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         return;
     }
 
     painter.PushRoundedClip(layout.list, 10.0f);
-    const float scroll = owner_.scroll_[static_cast<int>(IslandTab::Clipboard)];
+    const float scroll = domains_.content.scroll_[static_cast<int>(IslandTab::Clipboard)];
     const float step = layout.row_height + layout.row_gap;
     const int first = std::max(0, static_cast<int>(scroll / step) - 1);
     const int last = std::min(static_cast<int>(entries.size()),
@@ -116,16 +116,17 @@ void IslandContentRenderer::DrawClipboard(Painter& painter, const IslandLayout& 
         if (row.bottom < layout.list.top || row.top > layout.list.bottom) {
             continue;
         }
-        const bool hovered = owner_.hover_row_ == index;
+        const bool hovered = domains_.gesture.hover_row_ == index;
         const bool pressed =
-            owner_.input_.IsPressed(IslandHit{IslandHit::Kind::ClipboardRow, index, true});
-        const float hover_alpha = owner_.hover_.Alpha(100 + index);
+            peers_.input->IsPressed(IslandHit{IslandHit::Kind::ClipboardRow, index, true});
+        const float hover_alpha = domains_.gesture.hover_.Alpha(100 + index);
         if (pressed) {
-            painter.FillRounded(row, 8.0f, owner_.island_.fill_strong);
+            painter.FillGlassChip(row, 8.0f, domains_.appearance.island_.fill_strong, domains_.appearance.island_.chip);
         } else if (hovered) {
-            painter.FillRounded(row, 8.0f, ScaleAlpha(owner_.island_.fill, 0.8f));
+            painter.FillGlassChip(row, 8.0f, domains_.appearance.island_.fill, domains_.appearance.island_.chip, 0.8f);
         } else if (hover_alpha > 0.01f) {
-            painter.FillRounded(row, 8.0f, ScaleAlpha(owner_.island_.fill, hover_alpha));
+            painter.FillGlassChip(row, 8.0f, domains_.appearance.island_.fill, domains_.appearance.island_.chip,
+                                  hover_alpha);
         }
 
         const bool image_row = entry.kind == ClipKind::Image && entry.thumbnail;
@@ -134,7 +135,7 @@ void IslandContentRenderer::DrawClipboard(Painter& painter, const IslandLayout& 
         if (image_row) {
             const RectF thumb{row.left + 8.0f, row.top + 8.0f, row.left + 64.0f,
                               row.bottom - 8.0f};
-            painter.FillRounded(thumb, 8.0f, owner_.island_.fill);
+            painter.FillRounded(thumb, 8.0f, domains_.appearance.island_.fill);
             painter.DrawImage(entry.thumbnail, thumb, 1.0f, 8.0f);
             text_left = row.left + 72.0f;
         }
@@ -156,20 +157,20 @@ void IslandContentRenderer::DrawClipboard(Painter& painter, const IslandLayout& 
         // 时间并入副行，整张卡片都是复制目标，文字铺满行宽
         meta += L" · " + FormatClock(entry.timestamp_ms);
 
-        const bool copied = entry.id == owner_.copied_id_;
+        const bool copied = entry.id == domains_.feedback.copied_id_;
         // 行尾固定留出反馈宽度：复制态不改变正文宽度，文字不会横向跳动
         const float text_right = row.right - 74.0f;
-        painter.DrawText(entry.preview, TextStyle::Body, owner_.island_.text_primary,
+        painter.DrawText(entry.preview, TextStyle::Body, domains_.appearance.island_.text_primary,
                          {text_left, row.top + 6.0f, text_right, row.top + 30.0f},
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                          true);
-        painter.DrawText(meta, TextStyle::Micro, owner_.island_.text_tertiary,
+        painter.DrawText(meta, TextStyle::Micro, domains_.appearance.island_.text_tertiary,
                          {text_left, row.top + 30.0f, text_right, row.bottom - 6.0f},
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         if (copied) {
             const RectF feedback{row.right - 68.0f, row.top + 8.0f, row.right - 12.0f,
                                  row.top + 32.0f};
-            painter.DrawText(L"已复制", TextStyle::MicroStrong, owner_.island_.success, feedback,
+            painter.DrawText(L"已复制", TextStyle::MicroStrong, domains_.appearance.island_.success, feedback,
                              DWRITE_TEXT_ALIGNMENT_TRAILING,
                              DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
@@ -181,15 +182,15 @@ void IslandContentRenderer::DrawFileIcon(Painter& painter,
                                 const std::wstring& path,
                                 const RectF& rect,
                                 float opacity) {
-    const ImageRef icon = owner_.icons_.Peek(IconKey(path, L"", owner_.geometry_.FileIconPixelSize()));
+    const ImageRef icon = services_.icons.Peek(IconKey(path, L"", peers_.geometry->FileIconPixelSize()));
     if (icon) {
         painter.DrawImage(icon, rect, opacity, 0.0f);
         return;
     }
     // 绘制只读后台缓存：文件系统查询绝不在界面线程执行。
     // 占位图形按框尺寸等比缩放，缩放显示器与大图标格子里都不会变成小图形
-    const bool folder = owner_.file_status_.Peek(path) == FileStatusCache::State::Folder;
-    const D2D1_COLOR_F color = WithAlpha(owner_.island_.text_tertiary, 0.9f * opacity);
+    const bool folder = services_.file_status.Peek(path) == FileStatusCache::State::Folder;
+    const D2D1_COLOR_F color = WithAlpha(domains_.appearance.island_.text_tertiary, 0.9f * opacity);
     const float scale = std::min(rect.width(), rect.height()) / 26.0f;
     const float cx = (rect.left + rect.right) * 0.5f;
     const float cy = (rect.top + rect.bottom) * 0.5f;
@@ -212,37 +213,37 @@ void IslandContentRenderer::DrawFileIcon(Painter& painter,
 }
 
 void IslandContentRenderer::DrawFiles(Painter& painter, const IslandLayout& layout) {
-    const auto& files = owner_.staging_.items();
+    const auto& files = services_.staging.items();
     // 与「最近复制」同款行头：只有标题；网格左内边与标题对齐
     const RectF header{layout.list.left + 4.0f, layout.list.top - 26.0f, layout.list.right,
                        layout.list.top - 4.0f};
-    if (owner_.drop_active_ && owner_.drop_acceptable_) {
+    if (domains_.drop.drop_active_ && domains_.drop.drop_acceptable_) {
         painter.DrawText(
-            L"松开以暂存 " + std::to_wstring(owner_.drop_paths_.size()) + L" 个项目",
-            TextStyle::CaptionStrong, owner_.island_.text_primary, header,
+            L"松开以暂存 " + std::to_wstring(domains_.drop.drop_paths_.size()) + L" 个项目",
+            TextStyle::CaptionStrong, domains_.appearance.island_.text_primary, header,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
     } else {
-        painter.DrawText(L"暂存文件", TextStyle::Caption, owner_.island_.text_tertiary, header,
+        painter.DrawText(L"暂存文件", TextStyle::Caption, domains_.appearance.island_.text_tertiary, header,
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 
     if (files.empty()) {
         // 空态与剪贴板/截图一致：纯笔画加两行字，不铺底色与描边
         const RectF zone = layout.drop_zone;
-        const bool dropping = owner_.drop_active_ && owner_.drop_acceptable_;
+        const bool dropping = domains_.drop.drop_active_ && domains_.drop.drop_acceptable_;
         const float cx = (zone.left + zone.right) * 0.5f;
         const float cy = (zone.top + zone.bottom) * 0.5f;
         const D2D1_COLOR_F glyph =
-            WithAlpha(owner_.island_.text_secondary, dropping ? 1.0f : 0.85f);
+            WithAlpha(domains_.appearance.island_.text_secondary, dropping ? 1.0f : 0.85f);
         painter.DrawLine(cx, cy - 38.0f, cx, cy - 18.0f, glyph, 1.2f);
         painter.DrawLine(cx - 6.0f, cy - 24.0f, cx, cy - 18.0f, glyph, 1.2f);
         painter.DrawLine(cx + 6.0f, cy - 24.0f, cx, cy - 18.0f, glyph, 1.2f);
         painter.DrawLine(cx - 12.0f, cy - 14.0f, cx + 12.0f, cy - 14.0f, glyph, 1.2f);
-        painter.DrawText(L"拖入文件暂存", TextStyle::Body, owner_.island_.text_secondary,
+        painter.DrawText(L"拖入文件暂存", TextStyle::Body, domains_.appearance.island_.text_secondary,
                          {zone.left, cy - 2.0f, zone.right, cy + 22.0f},
                          DWRITE_TEXT_ALIGNMENT_CENTER,
                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        painter.DrawText(L"仅记录路径，不复制文件", TextStyle::Micro, owner_.island_.text_tertiary,
+        painter.DrawText(L"仅记录路径，不复制文件", TextStyle::Micro, domains_.appearance.island_.text_tertiary,
                          {zone.left, cy + 22.0f, zone.right, cy + 40.0f},
                          DWRITE_TEXT_ALIGNMENT_CENTER,
                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -250,7 +251,7 @@ void IslandContentRenderer::DrawFiles(Painter& painter, const IslandLayout& layo
     }
 
     painter.PushRoundedClip(layout.list, 10.0f);
-    const float scroll = owner_.scroll_[static_cast<int>(IslandTab::Files)];
+    const float scroll = domains_.content.scroll_[static_cast<int>(IslandTab::Files)];
     const float step = layout.row_height + layout.row_gap;
     const int rows = GridRowCount(static_cast<int>(files.size()), layout.columns);
     const int first_row = std::max(0, static_cast<int>(scroll / step) - 1);
@@ -266,30 +267,31 @@ void IslandContentRenderer::DrawFiles(Painter& painter, const IslandLayout& layo
             if (cell.bottom < layout.list.top || cell.top > layout.list.bottom) {
                 continue;
             }
-            const bool hovered = owner_.hover_row_ == index;
-            const bool cell_pressed = owner_.input_.IsPressed(IslandHit{IslandHit::Kind::FileCell, index, true});
+            const bool hovered = domains_.gesture.hover_row_ == index;
+            const bool cell_pressed = peers_.input->IsPressed(IslandHit{IslandHit::Kind::FileCell, index, true});
             // 背景块固定包住图标与单行文件名：宽度吃掉格子内边，文件名可读性优先；
             // 悬停与按下共用同一种颜色，悬停即时生效，不做淡出；单击不保留选中态
             const RectF block{cell.left + 4.0f, cell.top + 2.0f, cell.right - 4.0f,
                               cell.top + 76.0f};
             if (hovered || cell_pressed) {
-                painter.FillRounded(block, 8.0f, owner_.island_.fill_strong);
+                painter.FillGlassChip(block, 8.0f, domains_.appearance.island_.fill_strong,
+                                      domains_.appearance.island_.chip);
             }
 
-            const FileStatusCache::State state = owner_.file_status_.Peek(path);
+            const FileStatusCache::State state = services_.file_status.Peek(path);
             const bool missing = state == FileStatusCache::State::Missing;
             const float icon_left = cell.left + (cell.width() - 48.0f) * 0.5f;
             const RectF icon_rect{icon_left, cell.top + 4.0f, icon_left + 48.0f,
                                   cell.top + 52.0f};
             // 按下反馈落在图标明度上：不改背景、不改几何、不引入第二种颜色
-            owner_.content_renderer_.DrawFileIcon(painter, path, icon_rect,
+            peers_.content_renderer->DrawFileIcon(painter, path, icon_rect,
                          cell_pressed ? 0.90f : (missing ? 0.30f : 1.0f));
 
             // 文件名显示完整名称与后缀（去掉目录路径）。
             // 单行省略 + 轴向裁剪兜底，文字宽由块决定，绝不溢出背景
             const D2D1_COLOR_F name_color =
-                missing ? owner_.island_.danger
-                        : (hovered ? owner_.island_.text_primary : owner_.island_.text_secondary);
+                missing ? domains_.appearance.island_.danger
+                        : (hovered ? domains_.appearance.island_.text_primary : domains_.appearance.island_.text_secondary);
             // 字重恒定：悬停只改颜色，不改变字体
             const TextStyle name_style = TextStyle::Caption;
             const RectF label{block.left + 4.0f, cell.top + 56.0f, block.right - 4.0f,
@@ -305,29 +307,29 @@ void IslandContentRenderer::DrawFiles(Painter& painter, const IslandLayout& layo
 }
 
 void IslandContentRenderer::DrawScreenshots(Painter& painter, const IslandLayout& layout) {
-    const auto& entries = owner_.screenshots_.entries();
+    const auto& entries = services_.screenshots.entries();
     const RectF header{layout.list.left, layout.list.top - 26.0f, layout.list.right,
                        layout.list.top - 4.0f};
-    painter.DrawText(L"最近截图", TextStyle::Caption, owner_.island_.text_tertiary, header,
+    painter.DrawText(L"最近截图", TextStyle::Caption, domains_.appearance.island_.text_tertiary, header,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
     if (entries.empty()) {
         const float cx = (layout.list.left + layout.list.right) * 0.5f;
         const float cy = (layout.list.top + layout.list.bottom) * 0.5f;
         DrawCaptureGlyph(painter, {cx - 26.0f, cy - 46.0f, cx + 26.0f, cy - 20.0f},
-                         WithAlpha(owner_.island_.text_tertiary, 0.6f));
-        painter.DrawText(L"截图会出现在这里", TextStyle::Body, owner_.island_.text_secondary,
+                         WithAlpha(domains_.appearance.island_.text_tertiary, 0.6f));
+        painter.DrawText(L"截图会出现在这里", TextStyle::Body, domains_.appearance.island_.text_secondary,
                          {layout.list.left, cy - 2.0f, layout.list.right, cy + 22.0f},
                          DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         painter.DrawText(L"Win + Shift + S 或 PrtScn 自动保存", TextStyle::Micro,
-                         owner_.island_.text_tertiary,
+                         domains_.appearance.island_.text_tertiary,
                          {layout.list.left, cy + 22.0f, layout.list.right, cy + 40.0f},
                          DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         return;
     }
 
     painter.PushRoundedClip(layout.list, 10.0f);
-    const float scroll = owner_.scroll_[static_cast<int>(IslandTab::Screenshots)];
+    const float scroll = domains_.content.scroll_[static_cast<int>(IslandTab::Screenshots)];
     const float step = layout.row_height + layout.row_gap;
     const int first = std::max(0, static_cast<int>(scroll / step) - 1);
     const int last = std::min(static_cast<int>(entries.size()),
@@ -338,22 +340,23 @@ void IslandContentRenderer::DrawScreenshots(Painter& painter, const IslandLayout
         if (row.bottom < layout.list.top || row.top > layout.list.bottom) {
             continue;
         }
-        const bool hovered = owner_.hover_row_ == index;
+        const bool hovered = domains_.gesture.hover_row_ == index;
         const bool row_pressed =
-            owner_.input_.IsPressed(IslandHit{IslandHit::Kind::ScreenshotRow, index, true});
+            peers_.input->IsPressed(IslandHit{IslandHit::Kind::ScreenshotRow, index, true});
         const bool image_pressed =
-            owner_.input_.IsPressed(IslandHit{IslandHit::Kind::ScreenshotImage, index, true});
-        const float hover_alpha = owner_.hover_.Alpha(800 + index);
+            peers_.input->IsPressed(IslandHit{IslandHit::Kind::ScreenshotImage, index, true});
+        const float hover_alpha = domains_.gesture.hover_.Alpha(800 + index);
         if (row_pressed || image_pressed) {
-            painter.FillRounded(row, 8.0f, owner_.island_.fill_strong);
+            painter.FillGlassChip(row, 8.0f, domains_.appearance.island_.fill_strong, domains_.appearance.island_.chip);
         } else if (hovered) {
-            painter.FillRounded(row, 8.0f, ScaleAlpha(owner_.island_.fill, 0.8f));
+            painter.FillGlassChip(row, 8.0f, domains_.appearance.island_.fill, domains_.appearance.island_.chip, 0.8f);
         } else if (hover_alpha > 0.01f) {
-            painter.FillRounded(row, 8.0f, ScaleAlpha(owner_.island_.fill, hover_alpha));
+            painter.FillGlassChip(row, 8.0f, domains_.appearance.island_.fill, domains_.appearance.island_.chip,
+                                  hover_alpha);
         }
 
         const RectF thumb_box = ScreenshotThumbRect(row);
-        painter.FillRounded(thumb_box, 7.0f, owner_.island_.fill);
+        painter.FillRounded(thumb_box, 7.0f, domains_.appearance.island_.fill);
         if (entry.thumbnail) {
             const RectF fitted = FitImageRect(entry.thumbnail, Inset(thumb_box, 1.0f));
             painter.PushRoundedClip(fitted, 6.0f);
@@ -361,25 +364,25 @@ void IslandContentRenderer::DrawScreenshots(Painter& painter, const IslandLayout
             painter.PopRoundedClip();
         } else {
             DrawCaptureGlyph(painter, Inset(thumb_box, 12.0f),
-                             WithAlpha(owner_.island_.text_tertiary, 0.55f));
+                             WithAlpha(domains_.appearance.island_.text_tertiary, 0.55f));
         }
 
-        const bool copied = owner_.copied_shot_id_ == entry.meta.id;
+        const bool copied = domains_.feedback.copied_shot_id_ == entry.meta.id;
         // 缩略图负责用默认照片查看器打开原图，卡片其余位置直接复制；行尾固定留出反馈宽度
         const float text_right = row.right - 74.0f;
         painter.DrawText(ScreenshotClock(entry.meta.captured_ms), TextStyle::Body,
-                         owner_.island_.text_primary,
+                         domains_.appearance.island_.text_primary,
                          {row.left + 104.0f, row.top + 8.0f, text_right, row.top + 32.0f},
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                          true);
-        painter.DrawText(ScreenshotMetaText(entry), TextStyle::Micro, owner_.island_.text_tertiary,
+        painter.DrawText(ScreenshotMetaText(entry), TextStyle::Micro, domains_.appearance.island_.text_tertiary,
                          {row.left + 104.0f, row.top + 30.0f, text_right, row.bottom - 6.0f},
                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                          true);
         if (copied) {
             const RectF feedback{row.right - 68.0f, row.top + 8.0f, row.right - 12.0f,
                                  row.top + 32.0f};
-            painter.DrawText(L"已复制", TextStyle::MicroStrong, owner_.island_.success, feedback,
+            painter.DrawText(L"已复制", TextStyle::MicroStrong, domains_.appearance.island_.success, feedback,
                              DWRITE_TEXT_ALIGNMENT_TRAILING,
                              DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
@@ -396,7 +399,7 @@ void IslandContentRenderer::DrawArtworkNote(Painter& painter, const RectF& rect,
     const float note = side * 0.42f;
     const float left = (rect.left + rect.right) * 0.5f - note * 0.5f;
     const float top = (rect.top + rect.bottom) * 0.5f - note * 0.5f;
-    const D2D1_COLOR_F ink = WithAlpha(owner_.island_.text_tertiary, 0.55f * alpha);
+    const D2D1_COLOR_F ink = WithAlpha(domains_.appearance.island_.text_tertiary, 0.55f * alpha);
     const float stroke = std::max(1.2f, note * 0.055f);
     const float head_rx = note * 0.155f;
     const float head_ry = head_rx * 0.78f;
@@ -415,57 +418,57 @@ void IslandContentRenderer::DrawArtworkNote(Painter& painter, const RectF& rect,
 }
 
 void IslandContentRenderer::DrawMedia(Painter& painter, const IslandLayout& layout) {
-    const MediaSnapshot* snapshot = owner_.content_controller_.MediaNow();
+    const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
     if (snapshot == nullptr || !snapshot->available) {
-        owner_.renderer_.DrawEmptyMedia(painter, layout);
+        peers_.renderer->DrawEmptyMedia(painter, layout);
         return;
     }
 
     if (snapshot->artwork) {
         painter.DrawImage(snapshot->artwork, layout.art, 1.0f, 14.0f);
     } else {
-        painter.FillRounded(layout.art, 14.0f, owner_.island_.fill);
-        owner_.content_renderer_.DrawArtworkNote(painter, layout.art, 1.0f);
+        painter.FillRounded(layout.art, 14.0f, domains_.appearance.island_.fill);
+        peers_.content_renderer->DrawArtworkNote(painter, layout.art, 1.0f);
     }
 
     painter.DrawText(snapshot->title.empty() ? L"未知曲目" : snapshot->title,
-                     TextStyle::Title2, owner_.island_.text_primary, layout.title,
+                     TextStyle::Title2, domains_.appearance.island_.text_primary, layout.title,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     painter.DrawText(MediaSecondaryLabel(snapshot->artist, snapshot->source_app),
-                     TextStyle::Body, owner_.island_.text_secondary, layout.artist,
+                     TextStyle::Body, domains_.appearance.island_.text_secondary, layout.artist,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    painter.DrawText(owner_.content_controller_.DisplayPlaying() ? L"正在播放" : L"已暂停", TextStyle::Caption,
-                     owner_.island_.text_tertiary, layout.meta, DWRITE_TEXT_ALIGNMENT_LEADING,
+    painter.DrawText(peers_.content_controller->DisplayPlaying() ? L"正在播放" : L"已暂停", TextStyle::Caption,
+                     domains_.appearance.island_.text_tertiary, layout.meta, DWRITE_TEXT_ALIGNMENT_LEADING,
                      DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
     const double duration = snapshot->duration_seconds;
-    const double position = owner_.content_controller_.DisplayPosition();
+    const double position = peers_.content_controller->DisplayPosition();
     const float fraction =
         duration > 0.0 ? static_cast<float>(std::clamp(position / duration, 0.0, 1.0)) : 0.0f;
-    const bool active = owner_.seeking_ || owner_.hover_.Alpha(13) > 0.05f;
+    const bool active = domains_.gesture.seeking_ || domains_.gesture.hover_.Alpha(13) > 0.05f;
     // 极简进度条：固定 3dip 中性细条，填充为纯白，不使用渐变与装饰
     constexpr float kTrackThickness = 3.0f;
     const float center_y = (layout.progress_track.top + layout.progress_track.bottom) * 0.5f;
     const RectF track{layout.progress_track.left, center_y - kTrackThickness * 0.5f,
                       layout.progress_track.right, center_y + kTrackThickness * 0.5f};
     painter.FillRounded(track, kTrackThickness * 0.5f,
-                        WithAlpha(owner_.island_.text_primary, 0.14f));
+                        WithAlpha(domains_.appearance.island_.text_primary, 0.14f));
     if (fraction > 0.0f) {
         const float fill_right = track.left + track.width() * fraction;
         if (fill_right - track.left > 0.75f) {
             painter.FillRounded({track.left, track.top, fill_right, track.bottom},
                                 kTrackThickness * 0.5f,
-                                WithAlpha(owner_.island_.text_primary, 0.88f));
+                                WithAlpha(domains_.appearance.island_.text_primary, 0.88f));
         }
     }
     if (active) {
         const float thumb_x = track.left + track.width() * fraction;
-        painter.FillEllipse(thumb_x, center_y, 3.5f, 3.5f, owner_.island_.text_primary);
+        painter.FillEllipse(thumb_x, center_y, 3.5f, 3.5f, domains_.appearance.island_.text_primary);
     }
 
     const float label_top = layout.progress_track.bottom + 4.0f;
     const D2D1_COLOR_F time_color =
-        active ? owner_.island_.text_secondary : owner_.island_.text_tertiary;
+        active ? domains_.appearance.island_.text_secondary : domains_.appearance.island_.text_tertiary;
     painter.DrawText(FormatDuration(position), TextStyle::Micro, time_color,
                      {layout.progress_track.left, label_top, layout.progress_track.right,
                       label_top + 16.0f},
@@ -478,50 +481,52 @@ void IslandContentRenderer::DrawMedia(Painter& painter, const IslandLayout& layo
 
     const float play_center_x = (layout.play.left + layout.play.right) * 0.5f;
     const float play_center_y = (layout.play.top + layout.play.bottom) * 0.5f;
-    const bool play_pressed = owner_.input_.IsPressed(IslandHit{IslandHit::Kind::Play, -1, true});
-    const float play_hover = owner_.hover_.Alpha(11);
-    D2D1_COLOR_F play_fill = owner_.island_.fill;
+    const bool play_pressed = peers_.input->IsPressed(IslandHit{IslandHit::Kind::Play, -1, true});
+    const float play_hover = domains_.gesture.hover_.Alpha(11);
+    D2D1_COLOR_F play_fill = domains_.appearance.island_.fill;
     if (play_pressed) {
-        play_fill = owner_.island_.fill_strong;
+        play_fill = domains_.appearance.island_.fill_strong;
     } else if (play_hover > 0.05f) {
-        play_fill = MixColor(owner_.island_.fill, owner_.island_.fill_strong, play_hover);
+        play_fill = MixColor(domains_.appearance.island_.fill, domains_.appearance.island_.fill_strong, play_hover);
     }
-    painter.FillEllipse(play_center_x, play_center_y, 21.0f, 21.0f, play_fill);
-    owner_.renderer_.DrawPlayGlyph(painter, layout.play, owner_.content_controller_.DisplayPlaying(),
-                  snapshot->can_toggle ? owner_.island_.text_primary
-                                       : WithAlpha(owner_.island_.text_tertiary, 0.5f),
+    painter.FillGlassEllipse(play_center_x, play_center_y, 21.0f, 21.0f, play_fill,
+                             domains_.appearance.island_.chip);
+    peers_.renderer->DrawPlayGlyph(painter, layout.play, peers_.content_controller->DisplayPlaying(),
+                  snapshot->can_toggle ? domains_.appearance.island_.text_primary
+                                       : WithAlpha(domains_.appearance.island_.text_tertiary, 0.5f),
                   1.0f);
 
     const bool previous_pressed =
-        owner_.input_.IsPressed(IslandHit{IslandHit::Kind::Previous, -1, true});
-    const float previous_hover = owner_.hover_.Alpha(10);
+        peers_.input->IsPressed(IslandHit{IslandHit::Kind::Previous, -1, true});
+    const float previous_hover = domains_.gesture.hover_.Alpha(10);
     if (previous_pressed) {
-        painter.FillEllipse((layout.previous.left + layout.previous.right) * 0.5f,
-                            (layout.previous.top + layout.previous.bottom) * 0.5f, 18.0f,
-                            18.0f, owner_.island_.fill_strong);
+        painter.FillGlassEllipse((layout.previous.left + layout.previous.right) * 0.5f,
+                                 (layout.previous.top + layout.previous.bottom) * 0.5f, 18.0f,
+                                 18.0f, domains_.appearance.island_.fill_strong, domains_.appearance.island_.chip);
     } else if (previous_hover > 0.02f) {
-        painter.FillEllipse((layout.previous.left + layout.previous.right) * 0.5f,
-                            (layout.previous.top + layout.previous.bottom) * 0.5f, 18.0f,
-                            18.0f, ScaleAlpha(owner_.island_.fill, previous_hover));
+        painter.FillGlassEllipse((layout.previous.left + layout.previous.right) * 0.5f,
+                                 (layout.previous.top + layout.previous.bottom) * 0.5f, 18.0f,
+                                 18.0f, domains_.appearance.island_.fill, domains_.appearance.island_.chip,
+                                 previous_hover);
     }
-    owner_.renderer_.DrawSkipGlyph(painter, layout.previous, false,
-                  snapshot->can_previous ? owner_.island_.text_primary
-                                         : WithAlpha(owner_.island_.text_tertiary, 0.4f));
+    peers_.renderer->DrawSkipGlyph(painter, layout.previous, false,
+                  snapshot->can_previous ? domains_.appearance.island_.text_primary
+                                         : WithAlpha(domains_.appearance.island_.text_tertiary, 0.4f));
 
-    const bool next_pressed = owner_.input_.IsPressed(IslandHit{IslandHit::Kind::Next, -1, true});
-    const float next_hover = owner_.hover_.Alpha(12);
+    const bool next_pressed = peers_.input->IsPressed(IslandHit{IslandHit::Kind::Next, -1, true});
+    const float next_hover = domains_.gesture.hover_.Alpha(12);
     if (next_pressed) {
-        painter.FillEllipse((layout.next.left + layout.next.right) * 0.5f,
-                            (layout.next.top + layout.next.bottom) * 0.5f, 18.0f, 18.0f,
-                            owner_.island_.fill_strong);
+        painter.FillGlassEllipse((layout.next.left + layout.next.right) * 0.5f,
+                                 (layout.next.top + layout.next.bottom) * 0.5f, 18.0f, 18.0f,
+                                 domains_.appearance.island_.fill_strong, domains_.appearance.island_.chip);
     } else if (next_hover > 0.02f) {
-        painter.FillEllipse((layout.next.left + layout.next.right) * 0.5f,
-                            (layout.next.top + layout.next.bottom) * 0.5f, 18.0f, 18.0f,
-                            ScaleAlpha(owner_.island_.fill, next_hover));
+        painter.FillGlassEllipse((layout.next.left + layout.next.right) * 0.5f,
+                                 (layout.next.top + layout.next.bottom) * 0.5f, 18.0f, 18.0f,
+                                 domains_.appearance.island_.fill, domains_.appearance.island_.chip, next_hover);
     }
-    owner_.renderer_.DrawSkipGlyph(painter, layout.next, true,
-                  snapshot->can_next ? owner_.island_.text_primary
-                                     : WithAlpha(owner_.island_.text_tertiary, 0.4f));
+    peers_.renderer->DrawSkipGlyph(painter, layout.next, true,
+                  snapshot->can_next ? domains_.appearance.island_.text_primary
+                                     : WithAlpha(domains_.appearance.island_.text_tertiary, 0.4f));
 }
 
 }  // namespace gw

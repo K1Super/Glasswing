@@ -1,5 +1,6 @@
 #include "platform/shell/shortcut.h"
 
+#include "platform/runtime/async_job.h"
 #include "platform/shell/app_identity.h"
 #include "base/log.h"
 #include "base/win_util.h"
@@ -15,7 +16,6 @@
 #include <cwctype>
 #include <memory>
 #include <new>
-#include <thread>
 
 namespace gw {
 namespace {
@@ -98,13 +98,13 @@ struct ShellRequest {
     ShellAction action{ShellAction::Open};
 };
 
-void RunShellAction(std::unique_ptr<ShellRequest> request) noexcept {
+void RunShellAction(const ShellRequest& request) noexcept {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     try {
-        if (request->action == ShellAction::Open) {
-            OpenPath(request->path);
+        if (request.action == ShellAction::Open) {
+            OpenPath(request.path);
         } else {
-            RevealPath(request->path);
+            RevealPath(request.path);
         }
     } catch (...) {
         Log::Error("外壳动作出现未知异常");
@@ -114,21 +114,24 @@ void RunShellAction(std::unique_ptr<ShellRequest> request) noexcept {
     }
 }
 
+// 外壳动作共用一条串行工作线程：线程生命周期由 AsyncJob/WorkerThread 托管，
+// 不再为每次点击创建并分离线程。
+AsyncJob& ShellActionJob() {
+    static AsyncJob job;
+    return job;
+}
+
 bool SubmitShellAction(std::wstring path, ShellAction action) {
     if (path.empty()) {
         return false;
     }
     try {
-        auto request =
-            std::make_unique<ShellRequest>(ShellRequest{std::move(path), action});
-        // 每个交互动作独立成线程：不进入共享串行动作队列，先前的慢动作不会堵住后续点击
-        std::thread([request = std::move(request)]() mutable {
-            RunShellAction(std::move(request));
-        }).detach();
+        ShellRequest request{std::move(path), action};
+        return ShellActionJob().SubmitCommand(
+            [request = std::move(request)]() { RunShellAction(request); });
     } catch (...) {
         return false;
     }
-    return true;
 }
 
 }  // namespace

@@ -6,23 +6,19 @@
 namespace gw {
 
 void DockTooltipController::Attach(TooltipWindow* tooltip) {
-    owner_.tooltip_ = tooltip;
+    domains_.session.tooltip_ = tooltip;
 }
 
 void DockTooltipController::ArmTooltipTimer() {
-    if (owner_.tooltip_armed_ || !owner_.cursor_inside_ || owner_.pressed_ || owner_.dragging_ || owner_.external_drag_) {
+    if (domains_.interaction.tooltip_armed_ || !domains_.interaction.cursor_inside_ || domains_.interaction.pressed_ || domains_.interaction.dragging_ || domains_.interaction.external_drag_) {
         return;
     }
-    if (owner_.menu_ != nullptr && owner_.menu_->open()) {
-        return;
-    }
-    if (owner_.preview_ != nullptr && owner_.preview_->occupying()) {
-        return;
-    }
-    if (owner_.hover_model_ < 0) {
-        return;
-    }
-    if (owner_.tooltip_ != nullptr && owner_.tooltip_->presented()) {
+    // 浮层仲裁：菜单独占、预览期间与提示自身已显示时都不再布防
+    const DockOverlay active = ResolveDockOverlay(
+        domains_.session.menu_ != nullptr && domains_.session.menu_->open(),
+        domains_.session.preview_ != nullptr && domains_.session.preview_->occupying(),
+        domains_.session.tooltip_ != nullptr && domains_.session.tooltip_->presented());
+    if (active == DockOverlay::Tooltip || !DockOverlayAllows(DockOverlay::Tooltip, active)) {
         return;
     }
     // 触摸抬起后光标可能已不在任务栏上，布防前以真实光标位置复核，
@@ -30,40 +26,44 @@ void DockTooltipController::ArmTooltipTimer() {
     POINT cursor{};
     GetCursorPos(&cursor);
     RECT window{};
-    GetWindowRect(owner_.hwnd(), &window);
+    GetWindowRect(view_.window_handle(), &window);
     if (PtInRect(&window, cursor) == FALSE) {
         return;
     }
-    SetTimer(owner_.hwnd(), DockWindow::kHoverTimer, 420, nullptr);
-    owner_.tooltip_armed_ = true;
+    SetTimer(view_.window_handle(), dock_timers::kHover, 420, nullptr);
+    domains_.interaction.tooltip_armed_ = true;
 }
 
 void DockTooltipController::DisarmTooltipTimer() {
-    if (!owner_.tooltip_armed_) {
+    if (!domains_.interaction.tooltip_armed_) {
         return;
     }
-    KillTimer(owner_.hwnd(), DockWindow::kHoverTimer);
-    owner_.tooltip_armed_ = false;
+    KillTimer(view_.window_handle(), dock_timers::kHover);
+    domains_.interaction.tooltip_armed_ = false;
 }
 
 void DockTooltipController::ShowTooltipForHover() {
-    if (!owner_.cursor_inside_ || owner_.dragging_ || owner_.external_drag_ ||
-        (owner_.menu_ != nullptr && owner_.menu_->open()) || owner_.tooltip_ == nullptr) {
+    if (!domains_.interaction.cursor_inside_ || domains_.interaction.dragging_ || domains_.interaction.external_drag_ ||
+        domains_.session.tooltip_ == nullptr) {
         return;
     }
-    if (owner_.preview_ != nullptr && owner_.preview_->occupying()) {
+    const DockOverlay active = ResolveDockOverlay(
+        domains_.session.menu_ != nullptr && domains_.session.menu_->open(),
+        domains_.session.preview_ != nullptr && domains_.session.preview_->occupying(),
+        domains_.session.tooltip_->presented());
+    if (!DockOverlayAllows(DockOverlay::Tooltip, active)) {
         return;
     }
-    if (owner_.hover_model_ < 0) {
+    if (domains_.interaction.hover_model_ < 0) {
         return;
     }
-    const DockApp* app = owner_.AppAt(owner_.hover_model_);
+    const DockApp* app = view_.app_at(domains_.interaction.hover_model_);
     if (app == nullptr) {
         return;
     }
     const DockCell* cell = nullptr;
-    for (const auto& candidate : owner_.layout_.cells) {
-        if (candidate.model_index == owner_.hover_model_) {
+    for (const auto& candidate : domains_.layout.layout_.cells) {
+        if (candidate.model_index == domains_.interaction.hover_model_) {
             cell = &candidate;
             break;
         }
@@ -71,25 +71,25 @@ void DockTooltipController::ShowTooltipForHover() {
     if (cell == nullptr) {
         return;
     }
-    owner_.tooltip_model_ = owner_.hover_model_;
-    const RECT anchor = owner_.IconScreenRect(*cell);
+    domains_.interaction.tooltip_model_ = domains_.interaction.hover_model_;
+    const RECT anchor = view_.icon_screen_rect(*cell);
     HMONITOR monitor = MonitorFromPoint(POINT{(anchor.left + anchor.right) / 2, anchor.top},
                                         MONITOR_DEFAULTTONEAREST);
-    owner_.tooltip_->ShowTip(app->name, anchor, monitor);
+    domains_.session.tooltip_->ShowTip(app->name, anchor, monitor);
 }
 
 void DockTooltipController::HideTooltip() {
-    owner_.tooltip_model_ = -1;
+    domains_.interaction.tooltip_model_ = -1;
     DisarmTooltipTimer();
-    if (owner_.tooltip_ != nullptr) {
-        owner_.tooltip_->HideTip();
+    if (domains_.session.tooltip_ != nullptr) {
+        domains_.session.tooltip_->HideTip();
     }
 }
 
 void DockTooltipController::OnHoverTimer() {
-    KillTimer(owner_.hwnd(), DockWindow::kHoverTimer);
-    owner_.tooltip_armed_ = false;
-    owner_.preview_coordinator_.ShowHoverContent();
+    KillTimer(view_.window_handle(), dock_timers::kHover);
+    domains_.interaction.tooltip_armed_ = false;
+    peers_.preview->ShowHoverContent();
 }
 
 }  // namespace gw

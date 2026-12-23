@@ -7,6 +7,7 @@
 #include "base/win_util.h"
 #include "platform/dragdrop/drag_source.h"
 #include "platform/runtime/async_job.h"
+#include "platform/runtime/notify_target.h"
 #include "platform/shell/shortcut.h"
 #include "platform/storage/persistence.h"
 #include "ui/island/island_window.h"
@@ -29,46 +30,27 @@ struct LibraryService::PinDropResult {
 struct LibraryService::PinDropState {
     std::mutex mutex;
     std::vector<std::unique_ptr<PinDropResult>> results;
-    std::atomic<HWND> notify{nullptr};
+    // 后台只持有通知目标：失效后不再向旧窗口投递
+    std::shared_ptr<NotifyTarget> target{std::make_shared<NotifyTarget>()};
     std::atomic<bool> alive{true};
 };
 
-namespace {
-
-// 无法解析的存储文件先备份再继续：宁可让用户恢复旧数据，也不能被后续保存静默覆盖
-void PreserveUnreadableStore(const std::wstring& path) {
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        return;
-    }
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    wchar_t suffix[64]{};
-    swprintf_s(suffix, L".corrupt-%04u%02u%02u-%02u%02u%02u", now.wYear, now.wMonth, now.wDay,
-               now.wHour, now.wMinute, now.wSecond);
-    const std::wstring backup = path + suffix;
-    if (MoveFileExW(path.c_str(), backup.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE) {
-        Log::Warn("存储文件无法解析，已备份: " + WideToUtf8(backup));
-    } else {
-        Log::Warn("存储文件无法解析且备份失败: " + WideToUtf8(path));
-    }
-}
-
-}  // namespace
-
-LibraryService::LibraryService(App& owner) : owner_(owner) {}
+LibraryService::LibraryService(AppHostServices& services) : services_(services) {}
 
 LibraryService::~LibraryService() = default;
 
 void LibraryService::Load() {
-    // 只有格式损坏才备份重建；文件缺失是首次运行，读取失败是环境问题
+    // 六态闸门已在 LoadStore 中完成备份与写权限探测，这里只记录结果
     const auto report_store = [](store::ReadStatus status, const std::wstring& path) {
-        if (status == store::ReadStatus::Malformed) {
-            PreserveUnreadableStore(path);
+        if (status == store::ReadStatus::Empty || status == store::ReadStatus::Oversize) {
+            Log::Warn("存储内容为空或超限，已保留副本并重建: " + WideToUtf8(path));
+        } else if (status == store::ReadStatus::Corrupt) {
+            Log::Warn("存储内容损坏，已备份并重建: " + WideToUtf8(path));
         } else if (status == store::ReadStatus::Unreadable) {
-            Log::Warn("存储读取失败，暂以默认值运行: " + WideToUtf8(path));
+            Log::Error("存储只读或被占用，本次会话拒绝保存: " + WideToUtf8(path));
         }
     };
-    report_store(owner_.preferences_.Load(SettingsPath()), SettingsPath());
+    report_store(services_.preferences->Load(SettingsPath()), SettingsPath());
     report_store(pinned_.Load(PinnedPath()), PinnedPath());
     report_store(staging_.Load(StagingPath()), StagingPath());
     persistence_ = std::make_unique<Persistence>();
@@ -77,20 +59,24 @@ void LibraryService::Load() {
 void LibraryService::InitializePinDrop(HWND host) {
     // 拖入固定的共享状态在窗口就绪后建立：工作线程只依赖它，不依赖 App 自身
     pin_drop_ = std::make_shared<PinDropState>();
-    pin_drop_->notify = host;
+    pin_drop_->target->Bind(host, NotifyTarget::NextGeneration());
 }
 
 void LibraryService::CreateJobs(HWND host) {
     pin_job_ = std::make_unique<AsyncJob>();
     // 拖出移动收尾独立成线：外壳删除可能落在网络路径上，
     // 与图标提取共用队列会让一次慢删除拖住全部图标管线
-    drag_move_job_ = std::make_unique<AsyncJob>(
-        [host]() { PostMessageW(host, msg::kStagingMoveDone, 0, 0); });
+    drag_target_ = std::make_shared<NotifyTarget>();
+    drag_target_->Bind(host, NotifyTarget::NextGeneration());
+    auto target = drag_target_;
+    drag_move_job_ = std::make_unique<AsyncJob>([target]() {
+        target->Post(msg::kStagingMoveDone, 0, 0, target->generation());
+    });
 }
 
 void LibraryService::ApplyPinDropResult(PinDropResult& result) {
     // 目标应用可能正以另一种身份形式运行：采用运行中的身份键，杜绝同应用并存两个格子
-    const auto snapshot = owner_.catalog_.Current();
+    const auto snapshot = services_.catalog->Current();
     int index = result.insert_index;
     for (const auto& entry : result.entries) {
         PinnedItem item;
@@ -110,8 +96,8 @@ void LibraryService::ApplyPinDropResult(PinDropResult& result) {
         ++index;
     }
     QueuePinnedSave();
-    owner_.RebuildDock();
-    owner_.PreloadPinnedIcons();
+    services_.rebuild_dock();
+    services_.preload_pinned_icons();
 }
 
 void LibraryService::AddStagedFiles(const std::vector<std::wstring>& paths) {
@@ -125,9 +111,9 @@ void LibraryService::AddStagedFiles(const std::vector<std::wstring>& paths) {
         return;
     }
     QueueStagingSave();
-    if (owner_.island_) {
+    if (services_.island) {
         // 图标请求由灵动岛按当前 DPI 发起：暂存页可见时立即提取新条目
-        owner_.island_->OnStagingChanged();
+        services_.island->OnStagingChanged();
     }
 }
 
@@ -146,16 +132,24 @@ void LibraryService::FinalizeStagingMove(const std::wstring& path, bool source_d
     }
     const std::wstring target = path;
     const bool delete_required = source_delete_required;
-    const HWND host = owner_.host_;
     std::shared_ptr<StagingMoveQueue> queue = drag_move_queue_;
-    if (!drag_move_job_->SubmitCommand([queue, host, target, delete_required]() {
+    auto notify = drag_target_;
+    const auto token = drag_move_job_->token();
+    if (!drag_move_job_->SubmitCommand([queue, notify, target, delete_required, token]() {
+            if (token->readonly.load()) {
+                return;
+            }
             // 跨进程确认与外壳删除全部在工作线程执行：
             // 存在性查询与 SHFileOperation 在网络路径上都可能是秒级阻塞
             SourceMoveOps ops;
             ops.presence = [](const std::wstring& item) {
                 return QueryPathPresence(item);
             };
-            ops.remove = [](const std::wstring& item) {
+            ops.remove = [token](const std::wstring& item) {
+                // 删除前复查只读：线程已分离时放弃删除并保留源文件
+                if (token->readonly.load()) {
+                    return false;
+                }
                 return RemovePathViaShell(item);
             };
             const bool moved = ConfirmSourceMoved({target}, delete_required, ops);
@@ -163,11 +157,11 @@ void LibraryService::FinalizeStagingMove(const std::wstring& path, bool source_d
                 std::lock_guard<std::mutex> lock(queue->mutex);
                 queue->results.emplace_back(target, moved);
             }
-            PostMessageW(host, msg::kStagingMoveDone, 0, 0);
+            notify->Post(msg::kStagingMoveDone, 0, 0, notify->generation());
         })) {
         // 队列已满：保留条目并给出真实反馈，绝不静默吞掉失败
-        if (owner_.island_) {
-            owner_.island_->NotifyMoveFinalized(false);
+        if (services_.island) {
+            services_.island->NotifyMoveFinalized(false);
         }
     }
 }
@@ -184,8 +178,8 @@ void LibraryService::TakeStagingMoveResults() {
     for (const auto& [path, moved] : results) {
         if (!moved) {
             // 未能确认原数据已移走：保留条目与持久化，只反馈失败
-            if (owner_.island_) {
-                owner_.island_->NotifyMoveFinalized(false);
+            if (services_.island) {
+                services_.island->NotifyMoveFinalized(false);
             }
             continue;
         }
@@ -193,55 +187,70 @@ void LibraryService::TakeStagingMoveResults() {
             // 条目已被用户提前移除或清空：数据一致，无需反馈
             continue;
         }
-        if (owner_.file_status_) {
-            owner_.file_status_->Forget(path);
+        if (services_.file_status) {
+            services_.file_status->Forget(path);
         }
         QueueStagingSave();
-        if (owner_.island_) {
-            owner_.island_->NotifyMoveFinalized(true);
+        if (services_.island) {
+            services_.island->NotifyMoveFinalized(true);
         }
     }
 }
 
 bool LibraryService::RemoveStagedFile(const std::wstring& path) {
     if (staging_.Remove(path)) {
-        if (owner_.file_status_) {
-            owner_.file_status_->Forget(path);
+        if (services_.file_status) {
+            services_.file_status->Forget(path);
         }
         QueueStagingSave();
-        owner_.island_->OnStagingChanged();
+        services_.island->OnStagingChanged();
         return true;
     }
     return false;
 }
 
 void LibraryService::ClearStagedFiles() {
-    if (owner_.file_status_) {
+    if (services_.file_status) {
         for (const auto& path : staging_.items()) {
-            owner_.file_status_->Forget(path);
+            services_.file_status->Forget(path);
         }
     }
     staging_.Clear();
     QueueStagingSave();
-    owner_.island_->OnStagingChanged();
+    services_.island->OnStagingChanged();
 }
 
 void LibraryService::QueuePinnedSave() {
-    if (persistence_) {
-        persistence_->Queue(PinnedPath(), pinned_.Serialize());
+    if (!persistence_) {
+        return;
     }
+    if (!pinned_.writable()) {
+        Log::Error("固定项存储不可写，跳过保存");
+        return;
+    }
+    persistence_->Queue(PinnedPath(), pinned_.Serialize());
 }
 
 void LibraryService::QueueStagingSave() {
-    if (persistence_) {
-        persistence_->Queue(StagingPath(), staging_.Serialize());
+    if (!persistence_) {
+        return;
     }
+    if (!staging_.writable()) {
+        Log::Error("暂存存储不可写，跳过保存");
+        return;
+    }
+    persistence_->Queue(StagingPath(), staging_.Serialize());
 }
 
 void LibraryService::QueuePreferencesSave() {
-    if (persistence_) {
-        persistence_->Queue(SettingsPath(), owner_.preferences_.Serialize());
+    if (!persistence_) {
+        return;
     }
+    if (!services_.preferences->writable()) {
+        Log::Error("偏好存储不可写，跳过保存");
+        return;
+    }
+    persistence_->Queue(SettingsPath(), services_.preferences->Serialize());
 }
 
 void LibraryService::DockPin(const DockApp& app) {
@@ -256,8 +265,8 @@ void LibraryService::DockPin(const DockApp& app) {
     }
     pinned_.Add(item);
     QueuePinnedSave();
-    owner_.RebuildDock();
-    owner_.PreloadPinnedIcons();
+    services_.rebuild_dock();
+    services_.preload_pinned_icons();
 }
 
 void LibraryService::DockUnpin(const std::wstring& key) {
@@ -265,7 +274,7 @@ void LibraryService::DockUnpin(const std::wstring& key) {
         return;
     }
     QueuePinnedSave();
-    owner_.RebuildDock();
+    services_.rebuild_dock();
 }
 
 void LibraryService::DockMovePinned(int from, int to) {
@@ -273,7 +282,7 @@ void LibraryService::DockMovePinned(int from, int to) {
         return;
     }
     QueuePinnedSave();
-    owner_.RebuildDock();
+    services_.rebuild_dock();
 }
 
 void LibraryService::DockAddDroppedPaths(const std::vector<std::wstring>& paths, int insert_index) {
@@ -283,8 +292,10 @@ void LibraryService::DockAddDroppedPaths(const std::vector<std::wstring>& paths,
     const std::vector<std::wstring> copy = paths;
     const int index = std::max(0, insert_index);
     const std::shared_ptr<PinDropState> state = pin_drop_;
-    if (!pin_job_->SubmitCommand([state, copy, index]() {
-            if (!state->alive.load()) {
+    auto notify = pin_drop_->target;
+    const auto token = pin_job_->token();
+    if (!pin_job_->SubmitCommand([state, notify, copy, index, token]() {
+            if (token->readonly.load() || !state->alive.load()) {
                 return;
             }
             auto result = std::make_unique<PinDropResult>();
@@ -300,8 +311,7 @@ void LibraryService::DockAddDroppedPaths(const std::vector<std::wstring>& paths,
                 }
                 state->results.push_back(std::move(result));
             }
-            const HWND host = state->notify.load();
-            if (host == nullptr || !PostMessageW(host, msg::kPinDropReady, 0, 0)) {
+            if (!notify->Post(msg::kPinDropReady, 0, 0, notify->generation())) {
                 // 通知无法送达：结果永远不会被消费，立即回收避免泄漏
                 std::lock_guard<std::mutex> lock(state->mutex);
                 state->results.clear();
@@ -340,6 +350,12 @@ std::wstring LibraryService::StagingPath() const {
 }
 
 void LibraryService::RequestStop() {
+    if (pin_drop_) {
+        pin_drop_->target->Revoke();
+    }
+    if (drag_target_) {
+        drag_target_->Revoke();
+    }
     if (pin_job_) {
         pin_job_->RequestStop();
     }
@@ -360,12 +376,21 @@ void LibraryService::JoinFor(uint64_t deadline) {
 void LibraryService::Flush() {
     if (persistence_) {
         persistence_->Flush();
+        if (persistence_->failure_count() > 0 || persistence_->dirty()) {
+            // 失败经结果通道可见：退出日志带上未落盘计数
+            Log::Error("退出时仍有快照未落盘: failures=" +
+                       std::to_string(persistence_->failure_count()));
+        }
     }
 }
 
 void LibraryService::ResetJobs() {
+    if (drag_target_) {
+        drag_target_->Revoke();
+    }
     pin_job_.reset();
     drag_move_job_.reset();
+    drag_target_.reset();
 }
 
 void LibraryService::InvalidatePinDrop() {
@@ -373,7 +398,7 @@ void LibraryService::InvalidatePinDrop() {
         // 共享状态与 App 解耦：置为不可用后，被分离的线程不会再投递结果
         std::lock_guard<std::mutex> lock(pin_drop_->mutex);
         pin_drop_->alive = false;
-        pin_drop_->notify = nullptr;
+        pin_drop_->target->Revoke();
         pin_drop_->results.clear();
     }
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "base/lifetime_token.h"
+#include "ui/island/island_collaborator.h"
 #include "ui/island/island_layout.h"
 
 #include <windows.h>
@@ -9,13 +11,13 @@
 
 namespace gw {
 
-class IslandWindow;
 class MenuWindow;
 
 // 菜单协作者：右键菜单挂接、打开/关闭与命令应用。
-class IslandMenuController {
+class IslandMenuController : public IslandCollaborator {
 public:
-    explicit IslandMenuController(IslandWindow& owner) : owner_(owner) {}
+    IslandMenuController(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     void AttachMenu(MenuWindow* menu);
     bool ContextMenuOpen() const;
@@ -25,7 +27,8 @@ public:
                           const std::wstring& path);
 
 private:
-    IslandWindow& owner_;
+    // 菜单可能被系统异步派发命令：回调只持有弱令牌，控制器销毁后自动失效。
+    LifetimeGuard lifetime_;
 };
 
 }  // namespace gw

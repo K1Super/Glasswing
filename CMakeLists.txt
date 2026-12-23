@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Glasswing VERSION 1.2.8 LANGUAGES CXX RC)
+project(Glasswing VERSION 1.3.6 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,7 +68,11 @@ function(gw_common target)
     target_compile_definitions(${target} PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
         WINVER=0x0A00 _WIN32_WINNT=0x0A00)
-    target_compile_options(${target} PRIVATE /utf-8 /W4 /permissive- /Zc:__cplusplus)
+    # 警告即错误：发布前任何新增警告都必须按根因修复，不得放宽等级（A1/R22）。
+    # SDK 与 cppwinrt 头属于外部依赖，统一按外部头零警告处理，避免清单噪音。
+    target_compile_options(${target} PRIVATE
+        /utf-8 /W4 /WX /permissive- /Zc:__cplusplus
+        /external:W0 /external:env:INCLUDE)
 endfunction()
 
 include(cmake/layer_gate.cmake)
@@ -78,9 +82,12 @@ set(SYS_ALL
     d2d1 d3d11 dxgi dwrite windowscodecs dcomp dwmapi shlwapi shell32 ole32 oleaut32 propsys
     user32 gdi32 shcore WindowsApp gdiplus version uuid advapi32 wtsapi32 coremessaging)
 
-gw_add_target(gw_base RANK 0 DIR base PUBLIC_SYSTEM_LIBS ${SYS_COMMON})
+gw_add_target(gw_base RANK 0 DIR base PUBLIC_SYSTEM_LIBS ${SYS_COMMON}
+    SYSTEM_LIBS dbghelp)
 target_include_directories(gw_base PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# cppwinrt 属于外部依赖：以 SYSTEM 注入，配合 /external:W0 不计入本项目警告
+target_include_directories(gw_base SYSTEM PUBLIC
     "${GW_CPPWINRT_INCLUDE}")
 
 # 平台层：11 个领域目标，按共享契约归属保持单向依赖
@@ -88,13 +95,13 @@ gw_add_target(gw_platform_runtime RANK 1 DIR platform/runtime DEPS gw_base)
 gw_add_target(gw_platform_imaging RANK 1 DIR platform/imaging DEPS gw_base
     SYSTEM_LIBS windowscodecs)
 gw_add_target(gw_platform_dragdrop RANK 1 DIR platform/dragdrop DEPS gw_base)
-gw_add_target(gw_platform_backdrop RANK 1 DIR platform/backdrop DEPS gw_base
+gw_add_target(gw_platform_backdrop RANK 2 DIR platform/backdrop DEPS gw_base gw_platform_runtime
     SYSTEM_LIBS dxgi d3d11)
 gw_add_target(gw_platform_media RANK 2 DIR platform/media
     DEPS gw_base gw_platform_runtime gw_platform_imaging
     SYSTEM_LIBS WindowsApp)
 gw_add_target(gw_platform_shell RANK 2 DIR platform/shell
-    DEPS gw_base gw_platform_imaging
+    DEPS gw_base gw_platform_runtime gw_platform_imaging
     SYSTEM_LIBS version)
 gw_add_target(gw_platform_storage RANK 3 DIR platform/storage
     DEPS gw_base gw_platform_runtime gw_platform_shell)
@@ -106,14 +113,16 @@ gw_add_target(gw_platform_capture RANK 4 DIR platform/capture
 gw_add_target(gw_platform_clipboard RANK 5 DIR platform/clipboard
     DEPS gw_base gw_platform_runtime gw_platform_imaging gw_platform_dragdrop gw_platform_storage gw_platform_capture)
 gw_add_target(gw_platform_immersive RANK 5 DIR platform/immersive
-    DEPS gw_base gw_platform_capture
+    DEPS gw_base gw_platform_capture gw_platform_desktop
     SYSTEM_LIBS dwmapi)
 
 # 界面核心层：6 个领域目标
 gw_add_target(gw_ui_core_geometry RANK 6 DIR ui/core/geometry DEPS gw_base)
-gw_add_target(gw_ui_core_motion RANK 6 DIR ui/core/motion DEPS gw_base
+gw_add_target(gw_ui_core_motion RANK 6 DIR ui/core/motion DEPS gw_base gw_platform_runtime
     SYSTEM_LIBS dwmapi)
-gw_add_target(gw_ui_core_theme RANK 6 DIR ui/core/theme DEPS gw_base)
+# 布局度量单一来源：低于 theme 的层号，供主题与所有界面目标共享常量
+gw_add_target(gw_ui_core_metrics RANK 5 DIR ui/core/metrics DEPS gw_base)
+gw_add_target(gw_ui_core_theme RANK 6 DIR ui/core/theme DEPS gw_base gw_ui_core_metrics)
 gw_add_target(gw_ui_core_render RANK 7 DIR ui/core/render
     DEPS gw_base gw_ui_core_geometry gw_ui_core_theme
     SYSTEM_LIBS d2d1 d3d11 dxgi dwrite dcomp windowscodecs)
@@ -169,8 +178,22 @@ gw_verify_layers()
 
 enable_testing()
 add_test(NAME glasswing_tests COMMAND GlasswingTests)
-add_test(NAME gw_layer_gate_negative
-    COMMAND ${CMAKE_COMMAND} -DGW_GATE_SRC=${CMAKE_CURRENT_SOURCE_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gate_negative.cmake)
-set_tests_properties(gw_layer_gate_negative PROPERTIES
-    PASS_REGULAR_EXPRESSION "layer violation")
+add_test(NAME gw_gate_real
+    COMMAND ${CMAKE_COMMAND}
+            -DGW_GATE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/src
+            -DGW_GATE_MIN_FILES=200
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gate_check.cmake)
+foreach(_kind closure unresolved rank dup unowned nonroot thread)
+    add_test(NAME gw_gate_neg_${_kind}
+        COMMAND ${CMAKE_COMMAND}
+                -DGW_NEGATIVE_KIND=${_kind}
+                -DGW_NEGATIVE_TMP=${CMAKE_CURRENT_BINARY_DIR}/gw_gate_neg_${_kind}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gate_negatives.cmake)
+endforeach()
+
+# 布局度量常量门禁：主题目录外禁止布局 constexpr，作为 ctest 一等项执行。
+find_program(GW_PWSH_EXECUTABLE NAMES pwsh powershell)
+if(GW_PWSH_EXECUTABLE)
+    add_test(NAME gw_metrics
+        COMMAND ${GW_PWSH_EXECUTABLE} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-metrics.ps1)
+endif()

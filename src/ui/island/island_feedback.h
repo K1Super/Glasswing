@@ -1,17 +1,19 @@
 #pragma once
 
+#include "ui/island/island_collaborator.h"
+
 #include <windows.h>
 
 #include <string>
 
 namespace gw {
 
-class IslandWindow;
 
 // 反馈协作者：toast、复制反馈与统一反馈定时器。
-class IslandFeedback {
+class IslandFeedback : public IslandCollaborator {
 public:
-    explicit IslandFeedback(IslandWindow& owner) : owner_(owner) {}
+    IslandFeedback(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     void ShowToast(std::wstring text, bool success);
     void ClearToast();
@@ -21,8 +23,6 @@ public:
     void OnCopyCompleted();
     void OnFeedbackTimer();
 
-private:
-    IslandWindow& owner_;
 };
 
 }  // namespace gw

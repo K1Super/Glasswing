@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/host_services.h"
+
 // 灵动岛协调：可见性仲裁、沉浸抑制协调器、单实例打开、拖出收尾与延迟恢复。
 // 仅持有抑制协调器与打开/恢复状态，场景动作经 App 转发到场景控制器。
 #include "platform/immersive/immersive_probe.h"
@@ -11,12 +13,11 @@
 
 namespace gw {
 
-class App;
 class IslandImmersiveGuard;
 
 class IslandCoordinator {
 public:
-    explicit IslandCoordinator(App& owner);
+    explicit IslandCoordinator(AppHostServices& services);
     ~IslandCoordinator();
 
     IslandCoordinator(const IslandCoordinator&) = delete;
@@ -45,9 +46,7 @@ public:
     void Reset();
 
 private:
-    friend class App;
-
-    App& owner_;
+    AppHostServices& services_;
     std::unique_ptr<IslandImmersiveGuard> guard_;
     bool pending_open_{false};
     bool sync_guard_after_drag_out_{false};

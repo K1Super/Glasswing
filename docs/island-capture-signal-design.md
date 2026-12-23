@@ -397,7 +397,7 @@ else if (morph_from_signal_ && morphing_)            // 仅首段交接形变
     │                   brand_alpha = 1, draw_brand = true,
     │                   base_width = snapshot.layout_width,
     │                   layout_width = metrics_.width,        // 实时宽度参与形变
-    │                   freeze_marquee = true, frozen_clock)
+    │                   freeze_marquee = true)
     │      + DrawSignalTextOverlay(snapshot, alpha = SignalHandoffOverlayAlpha(handoff_elapsed))
     └─ B. 非阶梯（信号 → Expanded）
            DrawSignalSnapshot(snapshot, alpha = ContentOutAlpha(morph_t), include_brand = true)
@@ -433,7 +433,7 @@ else 既有分派
 **B 路径（信号 → Expanded）与冻结 layout_width**：
 
 - `SignalSnapshot` 冻结 `layout_width = metrics_from_.width`；`DrawSignalSnapshot(snapshot, alpha, include_brand)` 绘制：
-  - 常驻层：`snapshot.resident_alpha > 0.004` 时 `DrawPeekMorph(painter, 0, 0, content_alpha = snapshot.resident_alpha * alpha, draw_brand = false, base_width = snapshot.layout_width, layout_width = snapshot.layout_width, freeze_marquee = true, frozen_clock)`；
+  - 常驻层：`snapshot.resident_alpha > 0.004` 时 `DrawPeekMorph(painter, 0, 0, content_alpha = snapshot.resident_alpha * alpha, draw_brand = false, base_width = snapshot.layout_width, layout_width = snapshot.layout_width, freeze_marquee = true)`；
   - 徽记：`include_brand` 为真时按 `alpha` 绘制（`brand_alpha = alpha`）；
   - 旧 / 新文案：各 alpha 与位移均乘以 `alpha`。
 - outgoing 以 `alpha = ContentOutAlpha(morph_t)`（morph_t 0–0.34 内）淡出，**冻结 `layout_width` 不随实时窗口变宽而横移**，全程画面保持在取消瞬间位置；incoming `DrawState(Expanded, ContentInAlpha(morph_t), true)`（0.40–0.96）淡入，零重叠。首帧 `morph_t=0` 时 `ContentOutAlpha=1`，与取消瞬间屏幕逐项相等（含常驻层、徽记、旧/新文案）。
@@ -441,7 +441,7 @@ else 既有分派
 
 **轮播冻结跨交接**：
 
-- 轮播冻结从进入 Entering 开始，**持续到交接形变收敛**（`morph_from_signal_` 清除时）或硬清；`CancelActiveSignal` **不提前补偿 / 不解除冻结**。交接形变收敛时统一 `marquee_started_ += now - marquee_freeze_started_`、清冻结并恢复；A 路径 / B 路径 / 快照绘制均传 `freeze_marquee = true, frozen_clock = marquee_freeze_started_`（与 6.5 一致）。
+- 轮播冻结从进入 Entering 开始，**持续到交接形变收敛**（`morph_from_signal_` 清除时）或硬清；`CancelActiveSignal` **不提前补偿 / 不解除冻结**。交接形变收敛时统一 `marquee_started_ += now - marquee_freeze_started_`、清冻结并恢复；A 路径 / B 路径 / 快照绘制均传 `freeze_marquee = true`（与 6.5 一致）。
 
 **改写顺序与签名**：
 
@@ -459,7 +459,7 @@ else 既有分派
 | 主题令牌 | 始终 `SurfaceRole::IslandCapsule`；宽度变化不触发额外环境光采样；主题切换立即重绘 |
 | DPI / 显示变化 | 全 DIP 表达；`WM_DISPLAYCHANGE` 刷新剪贴板显示器快照，提示不中断 |
 | 减少动效 | 禁止自动隐藏；入场 / 退场瞬时；`hold_until_ = now + 1.50`；`kFeedbackTimer` 回调同步收尾；不调度手势 |
-| 媒体轮播 | 进入 Entering 时记录冻结时刻并传 `freeze_marquee=true / frozen_clock`；停留期不推进不重绘；**冻结贯穿接管交接**，在 `FinishSignal` 或交接形变收敛时统一将暂停时长补入 `marquee_started_` 并恢复；`Draw()` 顶部置 `marquee_overflow_ = false` 防 90fps |
+| 媒体轮播 | 进入 Entering 时记录冻结时刻并传 `freeze_marquee=true`；停留期不推进条带也不重绘；**冻结贯穿接管交接**，在 `FinishSignal` 或交接形变收敛时统一将暂停时长补入 `marquee_started_` 并恢复；条带请求每帧重新登记，未登记即隐藏条带、标题静态呈现 |
 | 媒体时间线 | `SignalCoversResidentContent()` 为真时 `UpdateTimelineTimer` 不布防、`OnTimer(kTimelineTimer)` 不重绘；Entering 进入 / 取消 / 收尾后主动 `UpdateTimelineTimer()` |
 | 无媒体空闲 | 覆盖徽记 + 右侧刻度；退场恢复原位，锚点不跳 |
 | 系统级操作 | 保持 `WS_EX_NOACTIVATE`，不抢焦点、不阻断快捷键 |
@@ -661,7 +661,7 @@ inline bool ShouldQuickRetract(bool woke_for_signal, bool interacted, bool curso
 | `island_window.cpp` `PeekFormT` | 改用 `PeekFormProgress(metrics_.width, peek_morph_base_w_, peek.width)` |
 | `island_window_input.cpp` `OnMouseMove` | 进入胶囊且信号阶段非 Idle 时置 `signal_interacted_ = true`（约 +3 行） |
 | `island_window_drag_out.cpp` 收尾 | `StartFrames()` 后 `PumpSignal(now)` |
-| `island_window_draw.cpp` | 分派见 5.6 / 6.5；`DrawSignal`、`DrawSignalTextOverlay`、`DrawSignalSnapshot`、`DrawPeekMorph` 新增参数（`content_alpha / brand_alpha / draw_brand / base_width / layout_width / freeze_marquee / frozen_clock`，默认值保持现状） |
+| `island_window_draw.cpp` | 分派见 5.6 / 6.5；`DrawSignal`、`DrawSignalTextOverlay`、`DrawSignalSnapshot`、`DrawPeekMorph` 新增参数（`content_alpha / brand_alpha / draw_brand / base_width / layout_width / freeze_marquee`，默认值保持现状） |
 | `island_layout.h/.cpp` | `IslandHitInput` 表面覆盖字段与逐字段回退 |
 | `logo_motion.h/.cpp` | 包络 bell 槽与 `Gesture / Repeat / Step / Reset` 扩展；`Pulse` 语义不变 |
 | `theme.h` | `metric::kIslandSignalW = 176.0f` |
@@ -680,14 +680,14 @@ inline bool ShouldQuickRetract(bool woke_for_signal, bool interacted, bool curso
 - **不透明度安全**：信号 / 快照仅在 `entrance_.content >= 0.999` 时绘制（仲裁已保证入场期不呈现，此处显式防御）；一切交叉淡化使用逐元素颜色透明度与位移，不调用 `PushOpacity`。
 - **`DrawSignal`**：
   1. 由阶段与时间组装 `SignalFrame`（Entering / Holding → `SampleSignalActive`；Exiting → `SampleSignalExit`）；
-  2. 常驻层：`resident_alpha > 0.004` 时 `DrawPeekMorph(painter, 0, 0, resident_alpha, draw_brand=false, brand_alpha=1, base_width=metrics_.width, layout_width=metrics_.width, freeze_marquee=true, frozen_clock)`（紧凑端左锚定，宽度 156→176 任意时刻均与接管瞬间同源）；
+  2. 常驻层：`resident_alpha > 0.004` 时 `DrawPeekMorph(painter, 0, 0, resident_alpha, draw_brand=false, brand_alpha=1, base_width=metrics_.width, layout_width=metrics_.width, freeze_marquee=true)`（紧凑端左锚定，宽度 156→176 任意时刻均与接管瞬间同源）；
   3. 徽记：在 `MediaPresent() ? pad+14 : pad+12` 绘制一次 `DrawLogo(..., logo_motion_.energy())`；
   4. 旧文案：`prev_title / prev_detail` 按 `prev_title_alpha` / `prev_detail_alpha` 与 `prev_title_shift` / `prev_detail_shift` 绘制；
   5. 新文案：主文 `BodyStrong` 成功色（`title_alpha`、`title_shift`）；辅文 `Micro` 三级色（`detail_alpha`、`detail_shift`、右对齐、`ellipsis=true`）；位移经矩形偏移施加并恢复。
 - **`DrawSignalTextOverlay(snapshot, alpha)`**：只绘制快照的旧/新文案（不含徽记、不含常驻层），用于 A 路径叠在 `DrawPeekMorph` 之上；alpha 为 `SignalHandoffOverlayAlpha`。
-- **`DrawSignalSnapshot(snapshot, alpha, include_brand)`**：按冻结 `layout_width` 绘制完整静止信号帧：常驻层（`snapshot.resident_alpha > 0.004` 时 `DrawPeekMorph(painter, 0, 0, content_alpha = snapshot.resident_alpha * alpha, draw_brand=false, base_width=snapshot.layout_width, layout_width=snapshot.layout_width, freeze_marquee=true, frozen_clock)`）+ 徽记（`include_brand` 为真时按 `brand_alpha = alpha` 绘制实时 `logo_motion_.energy()`）+ 旧/新文案（alpha 均乘以 `alpha`）；用于 B 路径 outgoing（`include_brand=true, alpha=ContentOutAlpha(morph_t)`），冻结宽度不随实时窗口横移。
-- **`DrawPeekMorph` 扩展**：新增可选参数 `content_alpha = 1.0f`（除徽记外全部内容）、`brand_alpha = 1.0f`（徽记不透明度，出向合成传 `alpha` 以便徽记同步淡出）、`draw_brand = true`、`base_width = MetricsFor(Compact).width`（仅紧凑端品牌起点与三点刻度）、`layout_width = metrics_.width`（`x_offset`、媒体 `text_right` 及其他宽度布局；默认取实时宽度保持原实现逐像素等价）、`freeze_marquee = false`、`frozen_clock = 0.0`。`t` 由调用方传入 `PeekFormProgress(...)`；`freeze_marquee` 时不更新 `marquee_title_ / marquee_started_ / marquee_overflow_`，滚动相位按 `frozen_clock` 计算。
-- **轮播冻结**：进入 Entering 时记录 `signal_marquee_frozen_ = true`、`marquee_freeze_started_ = now`（若此前无冻结）；**冻结贯穿提示与接管交接**，`CancelActiveSignal` 保留冻结；在 `FinishSignal` 或交接形变收敛（清除 `morph_from_signal_`）时统一执行 `marquee_started_ += now - marquee_freeze_started_`、清冻结并恢复；`Draw()` 顶部仍置 `marquee_overflow_ = false`；提示 / 交接期间所有绘制分支传 `freeze_marquee = true, frozen_clock = marquee_freeze_started_`。
+- **`DrawSignalSnapshot(snapshot, alpha, include_brand)`**：按冻结 `layout_width` 绘制完整静止信号帧：常驻层（`snapshot.resident_alpha > 0.004` 时 `DrawPeekMorph(painter, 0, 0, content_alpha = snapshot.resident_alpha * alpha, draw_brand=false, base_width=snapshot.layout_width, layout_width=snapshot.layout_width, freeze_marquee=true)`）+ 徽记（`include_brand` 为真时按 `brand_alpha = alpha` 绘制实时 `logo_motion_.energy()`）+ 旧/新文案（alpha 均乘以 `alpha`）；用于 B 路径 outgoing（`include_brand=true, alpha=ContentOutAlpha(morph_t)`），冻结宽度不随实时窗口横移。
+- **`DrawPeekMorph` 扩展**：新增可选参数 `content_alpha = 1.0f`（除徽记外全部内容）、`brand_alpha = 1.0f`（徽记不透明度，出向合成传 `alpha` 以便徽记同步淡出）、`draw_brand = true`、`base_width = MetricsFor(Compact).width`（仅紧凑端品牌起点与三点刻度）、`layout_width = metrics_.width`（`x_offset`、媒体 `text_right` 及其他宽度布局；默认取实时宽度保持原实现逐像素等价）、`freeze_marquee = false`。`t` 由调用方传入 `PeekFormProgress(...)`；`freeze_marquee` 时不更新 `marquee_title_ / marquee_started_`，不登记条带请求，标题静态呈现。
+- **轮播冻结**：进入 Entering 时记录 `signal_marquee_frozen_ = true`、`marquee_freeze_started_ = now`（若此前无冻结）；**冻结贯穿提示与接管交接**，`CancelActiveSignal` 保留冻结；在 `FinishSignal` 或交接形变收敛（清除 `morph_from_signal_`）时统一执行 `marquee_started_ += now - marquee_freeze_started_`、清冻结并恢复；条带请求每帧重新登记，未登记即隐藏条带；提示 / 交接期间所有绘制分支传 `freeze_marquee = true`。
 
 ---
 
@@ -781,7 +781,7 @@ inline bool ShouldQuickRetract(bool woke_for_signal, bool interacted, bool curso
 | S5 | `drag_out` / `OnTimer` | 拖出期间定时器早退；收尾 `PumpSignal` |
 | S6 | `island_window_draw.cpp` | 分派仅 `signal_phase_ != Idle && state_ == Compact && !morphing_` 与 `morph_from_signal_ && morphing_`（A 路径 `IsPeekLadder()` / B 路径非阶梯），不使用 `from_state_`；信号仅 `entrance_.content >= 0.999` 绘制；不使用 `PushOpacity`；`DrawSignal` 常驻层传 `draw_brand=false, freeze_marquee=true, base_width=layout_width=metrics_.width`，徽记只画一次；`DrawPeekMorph` 的 `base_width` 仅作用于无媒体品牌起点与 `dots_x`，`layout_width` 作用于 `x_offset` 与媒体 `text_right`，两者默认值下逐像素等价；`DrawSignalSnapshot` 的常驻层 alpha 乘 `alpha` 并使用冻结 `layout_width`、徽记用 `brand_alpha = alpha`、文案 alpha 均乘 `alpha`；A 路径 overlay 用 `SignalHandoffOverlayAlpha` 与 `SignalHandoffResidentAlpha(elapsed, snapshot.resident_alpha)` |
 | S7 | `arm/onTimer` 时间线 | `SignalCoversResidentContent()` 时不布防 / 不重绘；Entering 进入 / Cancel / Finish 后恢复 `UpdateTimelineTimer()` |
-| S8 | 轮播补偿 | Entering 启动冻结；`CancelActiveSignal` 保留冻结；Finish 或交接形变收敛时统一精确补偿 `now - freeze_start` 并清冻结；提示与交接期间所有 `DrawPeekMorph` 调用传 `freeze_marquee=true` 与同一冻结时钟；`Draw()` 顶部置 `marquee_overflow_=false` |
+| S8 | 轮播补偿 | Entering 启动冻结；`CancelActiveSignal` 保留冻结；Finish 或交接形变收敛时统一精确补偿 `now - freeze_start` 并清冻结；提示与交接期间所有 `DrawPeekMorph` 调用传 `freeze_marquee=true`；条带请求每帧重新登记，未登记即隐藏条带 |
 | S9 | 手势触发条件 | `!AnimationsEnabled()` 时不调用 `Gesture / Repeat` |
 | S10 | 平台路径 | `SelectClipboardSlot` 单点决定槽位且不回落；候选回退仅限候选图；失败分支写 `fallback_notices` 后必 `PostMessage(kClipboardChanged)`；`ApplyPendingResults` 锁内按代际排水；`Start` 初始化显示器快照；`Clear` 首行无条件代际++；截图库代际在 watcher 事件/界面线程提交时捕获并在 `Clear` 同锁递增与清理，工作线程不读全局代际 |
 | S11 | 退出 / 隐藏 | `App::PlayExitAndWait` 首行调 `SetQuitting`；`HideIsland` / `ResetToCompact` 调 `ClearSignal`（含清空 `pending_state_after_handoff_`、快照、轮播冻结并补偿）；`ShowIsland` 清快照与待呈现 |

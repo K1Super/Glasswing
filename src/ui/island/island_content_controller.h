@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/island/island_collaborator.h"
+
 #include "platform/media/media_session.h"
 #include "ui/core/theme/theme.h"
 #include "ui/island/island_layout.h"
@@ -9,12 +11,12 @@
 
 namespace gw {
 
-class IslandWindow;
 
 // 内容控制协作者：列表页签、条目动作、数据变更接入、媒体展示值与状态轮询。
-class IslandContentController {
+class IslandContentController : public IslandCollaborator {
 public:
-    explicit IslandContentController(IslandWindow& owner) : owner_(owner) {}
+    IslandContentController(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers)
+        : IslandCollaborator(domains, host, services, peers) {}
 
     void HandleTab(IslandTab tab);
     int ItemCountFor(IslandTab tab) const;
@@ -47,8 +49,6 @@ public:
     void SyncArtworkSpan(bool animate);
     void OnFilePollTimer();
 
-private:
-    IslandWindow& owner_;
 };
 
 }  // namespace gw

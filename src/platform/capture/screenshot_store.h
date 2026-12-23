@@ -2,6 +2,8 @@
 
 #include "platform/capture/capture_notice.h"
 #include "platform/capture/screenshot_index.h"
+#include "platform/storage/store_format.h"
+#include "platform/storage/store_state.h"
 #include "base/image.h"
 
 #include <windows.h>
@@ -47,10 +49,12 @@ struct ScreenshotCopyResult {
 };
 
 // 截图库：把系统截屏双通道（剪贴板 / 截图文件夹）合并为一条长期保存的序列。
-// 文件以像素哈希命名，双通道天然去重；索引与缩略图异步写入，界面线程永不等待磁盘。
+// 文件以像素哈希命名，双通道天然去重；索引经 IndexWriter 单一写入，
+// 重建、写入与回收都在工作线程完成，界面线程永不等待磁盘。
 class ScreenshotStore {
 public:
-    ScreenshotStore();
+    // watch_folder 为空时使用系统截图目录；测试注入临时目录避免触碰用户数据。
+    explicit ScreenshotStore(std::wstring watch_folder = {});
     ~ScreenshotStore();
 
     ScreenshotStore(const ScreenshotStore&) = delete;
@@ -72,6 +76,8 @@ public:
     std::vector<CaptureNotice> TakeCaptureNotices();
     // 当前清空代际：供界面线程在提交异步任务时捕获
     std::uint64_t Generation() const;
+    // 两阶段回收实际删除的文件数：索引未就绪或只读终态时必须为 0
+    std::uint64_t reclaimed_files() const;
 
     const std::vector<ScreenshotEntry>& entries() const { return entries_; }
     std::uint64_t revision() const { return revision_; }
@@ -89,18 +95,22 @@ public:
 private:
     struct Impl;
 
-    enum class IndexStatus { Loaded, Missing, Unreadable, Malformed };
-
-    IndexStatus LoadIndex();
-    // 索引缺失或损坏时按文件重建：文件名携带内容哈希，尺寸从文件头读取
-    void RebuildIndexFromFiles();
+    store::StoreLoad LoadIndex();
+    // 索引缺失/为空/损坏时按文件重建：枚举与解码全部在专用工作线程执行
+    void RebuildFromFilesAsync();
+    // 两阶段回收：首次启动只登记，下一次启动仍未引用才删除
+    void ScheduleReclaim();
+    static void RebuildOnWorker(const std::shared_ptr<Impl>& impl, const std::wstring& root);
+    static void ReclaimOnWorker(const std::shared_ptr<Impl>& impl, const std::wstring& root,
+                                std::vector<std::wstring> referenced,
+                                std::uint64_t start_ms);
     ScreenshotEntry* Find(std::uint64_t id);
     void Prune();
-    void CleanupOrphanFiles();
     std::vector<std::wstring> BuildIndexLines() const;
-    void SaveIndex();
     void SaveIndexAsync();
-    void DeleteFilesAsync(std::vector<std::wstring> paths);
+    // 退出路径的同步收尾：显式 500ms 预算，禁止直接写索引文件
+    void FlushIndexNow();
+    void DeleteFilesAsync(std::vector<std::wstring> names);
 
     // 截图文件夹监听线程提交的入库任务；live 为 false 的启动补扫永不产生通知
     static void AdoptFolderScreenshot(const std::shared_ptr<Impl>& impl,
@@ -116,9 +126,13 @@ private:
     ScreenshotSignalHistory signal_history_;
     std::wstring root_;
     std::wstring index_path_;
+    // 系统截图目录：构造时注入，测试可指向临时目录
+    std::wstring watch_folder_;
     std::uint64_t revision_{0};
     std::uint64_t structure_revision_{0};
     std::uint64_t next_id_{1};
+    // 索引版本：只在界面线程递增，IndexWriter 据此拒绝旧快照
+    std::uint64_t index_version_{0};
     // 索引可用：仅在成功加载或从文件重建后置位。
     // 未就绪时退出收尾不得写盘，否则会用空索引覆盖仍可恢复的旧索引
     bool index_ready_{false};

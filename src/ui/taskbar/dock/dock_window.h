@@ -13,7 +13,9 @@
 #include "ui/taskbar/dock/dock_menu_controller.h"
 #include "ui/taskbar/dock/dock_preview_coordinator.h"
 #include "ui/taskbar/dock/dock_renderer.h"
+#include "ui/taskbar/dock/dock_timers.h"
 #include "ui/taskbar/dock/dock_tooltip_controller.h"
+#include "ui/taskbar/dock/dock_view_port.h"
 #include "ui/overlay/menu_window.h"
 #include "ui/overlay/tooltip_window.h"
 
@@ -45,7 +47,7 @@ public:
 
 // 悬浮任务栏：不接管原生任务栏；玻璃功能层、固定与运行应用、拖入固定、拖动排序、
 // 悬停放大与名称提示全部在独立顶层窗口中完成。
-class DockWindow : public CompositedWindow {
+class DockWindow : public CompositedWindow, private DockViewPort {
 public:
     DockWindow(Graphics& graphics, DockHost& host, IconCache& icons,
                ShellEnvironmentCache& environment);
@@ -78,6 +80,7 @@ public:
 protected:
     bool HitTest(POINT client) const override;
     bool IsInteractive(POINT client) const override;
+    FrameSceneKind frame_scene_kind() const override { return FrameSceneKind::Dock; }
     void DesiredSurfaceCapacity(int required_width,
                                 int required_height,
                                 int* capacity_width,
@@ -98,13 +101,32 @@ protected:
     void OnThemeApplied(const ThemeTokens& tokens) override;
 
 private:
-    friend class DockAnimator;
-    friend class DockDropController;
-    friend class DockInputController;
-    friend class DockMenuController;
-    friend class DockPreviewCoordinator;
-    friend class DockRenderer;
-    friend class DockTooltipController;
+    // DockViewPort：协作者唯一可用的宿主能力，私有继承不进入公开面
+    DockPointerState pointer_state() const override;
+    bool hovered_brand() const override;
+    const std::wstring& pressed_key() const override;
+    bool dragging() const override;
+    const std::wstring& drag_key() const override;
+    void RequestFrames() override;
+    void StopFrames() override;
+    void Invalidate() override;
+    void ApplyGeometry() override;
+    void ShowFromHost(const ShowRequest& request) override;
+    void HideFromHost(const ExitSpec& exit) override;
+    void OpenPathAsync(const std::wstring& path) override;
+    RECT window_rect() const override;
+    HWND window_handle() const override;
+    float effective_dpi() const override;
+    float dpi_scale() const override;
+    float max_width_dip() const override;
+    const DockApp* app_at(int model_index) const override;
+    int find_model_index_by_key(const std::wstring& key) const override;
+    int pinned_index_of(int model_index) const override;
+    RECT icon_screen_rect(const DockCell& cell) const override;
+    void apply_foreground_active() override;
+    void refresh_hover_from_cursor() override;
+    void send_to_desktop_layer() override;
+
 
     float DpiScale() const;
     float MaxWidthDip() const;
@@ -120,85 +142,14 @@ private:
     RECT IconScreenRect(const DockCell& cell) const;
     const DockApp* AppAt(int model_index) const;
     int PinnedIndexOf(int model_index) const;
-    static constexpr UINT kHoverTimer = 0x4451;
+    // 结算事件处理期间入队的宿主动作：手势状态已完整提交，回调不会重入半途状态
+    void DrainCommands();
 
-    DockHost& host_;
-    IconCache& icons_;
-    ShellEnvironmentCache& environment_;
-    MenuWindow* menu_{nullptr};
-    TooltipWindow* tooltip_{nullptr};
-    // 窗口预览会话：悬停延迟由本窗口的 kHoverTimer 触发，驻留轮询由编排器自理
-    std::unique_ptr<DockPreview> preview_;
-    ThemeKind kind_{ThemeKind::Adaptive};
-    Tone system_tone_{Tone::Dark};
-    Tone preferred_tone_{Tone::Dark};
-    SceneSample scene_{};
-    Palette palette_{};
-    // 品牌徽记的振翅形态：悬浮、按压与点击由同一能量状态驱动
-    LogoMotion logo_motion_;
-    DockModel model_;
-    DockLayout layout_;
-    HoverFade hover_;
-    // 每个图标格的弹簧倍率与速度：悬浮放大不屈从于悬停渐变，独立连续推进
-    std::vector<float> magnify_;
-    std::vector<float> magnify_velocity_;
-    // 运行指示：出现/消失与短横线/完整横线两组程度均按帧连续推进
-    DockIndicator indicators_;
-    // 每帧复用的指示目标，避免热路径反复分配
-    std::vector<DockIndicator::Target> indicator_targets_;
-    // 入场/退场时间线：壳体位移、内容错峰与收回共用同一时间轴
-    EntranceTimeline entrance_{DockEntranceSpec()};
-    bool entrance_pulse_done_{false};
-    bool exit_slide_pending_{false};
-    float exit_slide_scale_{1.0f};
-    // 退场帧统计：滑动卡顿需要运行时帧间隔证据，退场结束记录一条汇总
-    int exit_frame_count_{0};
-    float exit_max_delta_ms_{0.0f};
-    double exit_last_frame_{0.0};
-    static EntranceSpec DockEntranceSpec();
-    std::vector<float> shifts_;
-    // 释放瞬间每个固定项的视觉中心：模型更新后换算成位移，保证落位连续
-    std::vector<std::pair<std::wstring, float>> settle_from_;
-    // 图标列横向滚动位移：只有溢出（项数超出可用宽度）时才可能非零
-    float scroll_offset_{0.0f};
-    float brand_scale_{1.0f};
-    float width_current_{0.0f};
-    float width_from_{0.0f};
-    float width_target_{0.0f};
-    double width_started_{0.0};
-    bool width_animating_{false};
-    float cursor_x_{0.0f};
-    float cursor_y_{0.0f};
-    bool cursor_inside_{false};
-    int hover_model_{-1};
-    std::wstring hover_key_;
-    bool hover_brand_{false};
-    int pressed_model_{-1};
-    std::wstring pressed_key_;
-    bool pressed_brand_{false};
-    bool pressed_{false};
-    POINT press_screen_{};
-    bool dragging_{false};
-    bool releasing_capture_{false};
-    int drag_from_pinned_{-1};
-    std::wstring drag_key_;
-    int drag_model_{-1};
-    int drag_insert_{-1};
-    float drag_x_{0.0f};
-    bool tooltip_armed_{false};
-    // 启动跳动按稳定键定位：模型重建导致下标移动时动画不会落到别的图标
-    int launch_model_{-1};
-    std::wstring launch_key_;
-    double launch_started_{0.0};
-    bool launch_animating_{false};
-    bool external_drag_{false};
-    bool external_acceptable_{false};
-    int external_insert_{-1};
-    std::vector<std::wstring> external_paths_;
-    int tooltip_model_{-1};
-    bool shown_{false};
-    DockDropTarget* drop_target_{nullptr};
-    bool drop_registered_{false};
+    // 视图状态由协调者持有，协作者按构造注入的引用读写自己的域
+    DockServices services_;
+    DockDomains domains_;
+    DockPeers peers_;
+
     DockRenderer renderer_;
     DockAnimator animator_;
     DockInputController input_;

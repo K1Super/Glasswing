@@ -44,6 +44,13 @@ public:
         return false;
     }
 
+    // 丢弃语义：中止时清空全部待执行任务，刷新槽一并作废。
+    void Drop() {
+        refresh_ = nullptr;
+        has_refresh_ = false;
+        commands_.clear();
+    }
+
     bool empty() const { return !has_refresh_ && commands_.empty(); }
     bool has_refresh() const { return has_refresh_; }
     std::size_t pending_commands() const { return commands_.size(); }

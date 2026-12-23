@@ -38,6 +38,9 @@ void PreviewWindow::DrawGlass(Painter& painter, float width_dip, float height_di
         painter.FillGrain(content, metric::kPreviewRadius, palette_.grain_color,
                           palette_.grain_alpha);
     }
+    if (palette_.rim_glow.a > 0.0005f) {
+        painter.DrawGlassRim(content, metric::kPreviewRadius, palette_.rim_glow);
+    }
     painter.DrawRoundedHairline(content, metric::kPreviewRadius, palette_.glass_border);
     if (palette_.inner_shade.a > 0.0f) {
         painter.DrawLine(content.left + metric::kPreviewRadius, content.bottom - 0.5f,
@@ -131,8 +134,8 @@ void PreviewWindow::DrawCloseGlyph(Painter& painter, float alpha) {
     const float selected = close_hover_.Alpha(1);
     if (selected > 0.01f) {
         const float radius = metric::kPreviewCloseHit * 0.5f;
-        painter.FillEllipse(center_x, center_y, radius, radius,
-                            ScaleAlpha(palette_.selected, selected * alpha));
+        painter.FillGlassEllipse(center_x, center_y, radius, radius, palette_.selected,
+                                 palette_.chip, selected * alpha);
     }
     const D2D1_COLOR_F color = ScaleAlpha(
         hover_close_ ? palette_.danger : palette_.text_secondary, alpha);

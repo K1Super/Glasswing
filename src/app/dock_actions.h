@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/host_services.h"
+
 // 任务栏外壳动作：启动/激活/关闭窗口与定位路径，串行投递到独立动作线程。
 #include <windows.h>
 
@@ -9,14 +11,13 @@
 
 namespace gw {
 
-class App;
 class AsyncJob;
 struct DockApp;
 struct RunningWindow;
 
 class DockActions {
 public:
-    explicit DockActions(App& owner);
+    explicit DockActions(AppHostServices& services);
     ~DockActions();
 
     DockActions(const DockActions&) = delete;
@@ -33,9 +34,7 @@ public:
     void Reset();
 
 private:
-    friend class App;
-
-    App& owner_;
+    AppHostServices& services_;
     std::unique_ptr<AsyncJob> action_job_;
 };
 

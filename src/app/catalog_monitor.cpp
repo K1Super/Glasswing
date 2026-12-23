@@ -21,7 +21,7 @@ std::atomic<bool> g_catalog_lifecycle_event{false};
 
 }  // namespace
 
-CatalogMonitor::CatalogMonitor(App& owner) : owner_(owner) {}
+CatalogMonitor::CatalogMonitor(AppHostServices& services) : services_(services) {}
 
 CatalogMonitor::~CatalogMonitor() = default;
 
@@ -77,7 +77,7 @@ void CALLBACK CatalogMonitor::CatalogEventProc(HWINEVENTHOOK hook,
 
 void CatalogMonitor::InstallHooks() {
     // 前台归属改为系统事件驱动：任务栏不再以固定周期轮询窗口状态
-    g_foreground_host.store(owner_.host_);
+    g_foreground_host.store(*services_.host);
     foreground_hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
                                        nullptr, &CatalogMonitor::ForegroundEventProc, 0, 0,
                                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -86,7 +86,7 @@ void CatalogMonitor::InstallHooks() {
     }
     // 窗口生命周期改为系统事件驱动：应用启动、关闭、显示、隐藏与虚拟桌面切换
     // 不再等待轮询周期，任务栏条目与运行指示在事件到达后立即刷新
-    g_catalog_host.store(owner_.host_);
+    g_catalog_host.store(*services_.host);
     constexpr DWORD kCatalogEvents[] = {
         EVENT_OBJECT_CREATE,     EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW,
         EVENT_OBJECT_HIDE,       EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED,
@@ -118,8 +118,8 @@ void CatalogMonitor::DetachHooks() {
         UnhookWinEvent(hook);
     }
     catalog_hooks_.clear();
-    if (owner_.host_ != nullptr && catalog_settle_armed_) {
-        KillTimer(owner_.host_, kCatalogSettleTimer);
+    if (*services_.host != nullptr && catalog_settle_armed_) {
+        KillTimer(*services_.host, kCatalogSettleTimer);
         catalog_settle_armed_ = false;
     }
 }
@@ -131,43 +131,43 @@ void CatalogMonitor::OnCatalogInvalidated() {
     // 生命周期事件立即刷新，同批事件按最短间隔合并；
     // 仅标题变化时只做短延迟复核，避免浏览器切标签这类高频事件引发密集枚举
     if (lifecycle) {
-        owner_.GuardRequestProbe();
+        services_.guard_request_probe();
     }
-    if (lifecycle && owner_.preferences_.dock_visible &&
+    if (lifecycle && services_.preferences->dock_visible &&
         now - last_catalog_refresh_ms_ >= kCatalogRefreshMinGapMs) {
         last_catalog_refresh_ms_ = now;
-        owner_.catalog_.Refresh(true);
+        services_.catalog->Refresh(true);
     }
     // 事件到达时窗口状态可能尚未稳定（显示后设置标题、异步 cloak 等）：
     // 固定延迟后无条件复核一次，保证目录最终与桌面一致
-    if (owner_.preferences_.dock_visible && !catalog_settle_armed_ && owner_.host_ != nullptr) {
-        SetTimer(owner_.host_, kCatalogSettleTimer, kCatalogSettleDelayMs, nullptr);
+    if (services_.preferences->dock_visible && !catalog_settle_armed_ && *services_.host != nullptr) {
+        SetTimer(*services_.host, kCatalogSettleTimer, kCatalogSettleDelayMs, nullptr);
         catalog_settle_armed_ = true;
     }
 }
 
 void CatalogMonitor::OnSettleTimer() {
-    KillTimer(owner_.host_, kCatalogSettleTimer);
+    KillTimer(*services_.host, kCatalogSettleTimer);
     catalog_settle_armed_ = false;
-    if (owner_.preferences_.dock_visible) {
+    if (services_.preferences->dock_visible) {
         last_catalog_refresh_ms_ = GetTickCount64();
-        owner_.catalog_.Refresh(true);
+        services_.catalog->Refresh(true);
     }
 }
 
 void CatalogMonitor::OnPollTick() {
-    if (!owner_.preferences_.dock_visible) {
+    if (!services_.preferences->dock_visible) {
         return;
     }
     // 窗口事件订阅可用时只做低频兜底，事件丢失也能在数秒内自愈；
     // 订阅失败时恢复每秒刷新，保证任务栏不会永久停在旧状态
     if (catalog_hooks_.empty() || ++catalog_poll_ticks_ >= kCatalogFallbackTicks) {
         catalog_poll_ticks_ = 0;
-        owner_.catalog_.Refresh();
+        services_.catalog->Refresh();
     }
     // 事件订阅不可用时以低频轮询兜底，保证激活指示不会永久停在旧状态
-    if (foreground_hook_ == nullptr && owner_.dock_) {
-        owner_.dock_->OnForegroundChanged();
+    if (foreground_hook_ == nullptr && services_.dock) {
+        services_.dock->OnForegroundChanged();
     }
 }
 

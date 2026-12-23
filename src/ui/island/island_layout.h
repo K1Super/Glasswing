@@ -4,6 +4,7 @@
 // 该层为纯函数，不持有窗口状态，供绘制与输入共同使用。
 #include "ui/core/geometry/geometry.h"
 #include "ui/core/theme/theme.h"
+#include "ui/island/island_timers.h"
 
 #include <cstdint>
 #include <string>
@@ -86,13 +87,6 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
                                        float artwork_span);
 // 滚动字幕两端的淡出长度：不超过带宽的固定比例，保证任意带宽都有实心可读区
 float PeekTitleFadeDip(float title_span);
-// 轮播裁决：播放期常驻滚动不设预算；非播放态按整循环预算收敛，
-// 避免暂停后指针停留等场景长期逐帧重绘。预算收尾落在文字回到起点，停轮不跳字。
-bool MarqueeScrollAllowed(bool overflow,
-                          bool media_playing,
-                          double elapsed_seconds,
-                          float cycle_dip,
-                          int budget_cycles);
 // 合成器条带是否接管标题：仅在标题溢出、动效开启、形态稳定且条带就绪时
 // 由条带视觉滚动；其余时刻由整片绘制路径呈现静态省略号。
 bool MarqueeStripOwnsTitle(bool overflow,
@@ -163,6 +157,9 @@ bool ShellBlankContains(const IslandLayout& layout, float radius, float x, float
 
 struct IslandHitInput {
     IslandState state{IslandState::Compact};
+    // 形变期命中与绘制必须共用插值度量；false 时按 state 取目标度量
+    IslandMetrics metrics{};
+    bool metrics_valid{false};
     IslandTab tab{IslandTab::Media};
     float x{0.0f};
     float y{0.0f};
@@ -202,57 +199,6 @@ float MaxScrollOffset(int count, float row_height, float gap, float view_height)
 
 std::wstring FormatDuration(double seconds);
 std::wstring FormatClock(std::uint64_t unix_ms);
-
-namespace island_timing {
-
-constexpr float kExpandSeconds = 0.34f;
-constexpr float kPeekSeconds = 0.32f;
-constexpr float kCompactSeconds = 0.26f;
-constexpr float kCollapseSeconds = 0.30f;
-constexpr float kTabTransitionSeconds = 0.14f;
-constexpr float kToastSeconds = 1.8f;
-constexpr float kToastInSeconds = 0.16f;
-constexpr float kToastOutSeconds = 0.22f;
-// 按下后移动超过该距离才进入滚动，避免点击时的手抖被识别成拖动
-constexpr float kDragThresholdDip = 6.0f;
-// 拖出的出界位移门槛：格子内任意点距面板边缘至少 18dip，
-// 因此"离开面板"本身已满足该门槛，它只用于兜住几何变更后的假出界
-constexpr float kDragOutTravelDip = 12.0f;
-// 滚动中转出：离开面板后还需继续外移的径向距离；
-// 常规滚动在面板内完成，不会达到该门槛
-constexpr float kDragOutOutsideExtraDip = 24.0f;
-
-constexpr int kPeekIntentMs = 160;
-constexpr int kPeekLeaveMs = 160;
-// 指针抖动容差：意图计时内小于该位移不重置，避免持续微动饿死悬停展开
-constexpr float kHoverJitterDip = 3.0f;
-// 最长悬停兜底：持续在岛内移动超过该时长仍进入速览，避免抖动无限推迟
-constexpr int kHoverMaxDwellMs = 600;
-// 悬停巡检周期：胶囊期防止漏发离开导致抑制残留，速览期负责自愈收起
-constexpr int kHoverAuditMs = 120;
-
-// 自动隐藏：闲置后整体上移，只在屏幕顶端保留一条玻璃边缘条。
-// 媒体播放期不自动收起（正在播放的信息本身就是常驻展示目的），
-// 暂停后按同一阈值重新计时，因此不需要媒体专用的延长阈值。
-constexpr int kAutoHideMs = 5000;
-constexpr float kDockStripDip = 8.0f;
-
-// 复制成功后的提示展示时长
-constexpr float kCopiedFeedbackSeconds = 1.2f;
-
-// 封面槽出现或消失的过渡时长：标题让位/回收必须连续，不能跳字
-constexpr float kArtworkSpanSeconds = 0.18f;
-
-// 长标题轮播：横向速度、两份内容间隔与整窗回退路径的循环预算。
-// 播放期常驻滚动不设预算（产品要求）；暂停等非播放态仍按预算收敛。
-constexpr float kMarqueeSpeedDipPerSecond = 26.0f;
-// 单份文字与下一份之间的间隔：周期 = 实测文字宽 + 间隔
-constexpr float kMarqueeGapDip = 28.0f;
-// 重绘节拍锁 60fps：26dip/s 下每帧 0.43dip，肉眼仍连续，同时避开 90 帧的额外唤醒
-constexpr double kMarqueeFrameSeconds = 1.0 / 60.0;
-constexpr int kMarqueeCycleBudget = 3;
-
-}  // namespace island_timing
 
 // 闲置收起裁决：媒体播放期属于常驻展示，既不收起也不允许闲置期继续累积；
 // 界面阻断条件（展开、悬停、拖拽等）同样只复位闲置期。

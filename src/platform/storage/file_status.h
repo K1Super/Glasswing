@@ -32,7 +32,6 @@ public:
 private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
-    HWND notify_{nullptr};
 };
 
 }  // namespace gw

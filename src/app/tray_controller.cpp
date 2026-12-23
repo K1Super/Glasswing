@@ -2,6 +2,7 @@
 
 #include "app/app.h"
 #include "app/app_constants.h"
+#include "app/theme_menu.h"
 #include "base/log.h"
 #include "base/messages.h"
 #include "platform/shell/autostart.h"
@@ -86,12 +87,12 @@ HICON CreateBrandIcon(int size) {
 
 }  // namespace
 
-TrayController::TrayController(App& owner) : owner_(owner) {}
+TrayController::TrayController(AppHostServices& services) : services_(services) {}
 
 TrayController::~TrayController() = default;
 
 void TrayController::Add() {
-    if (tray_added_ || owner_.host_ == nullptr) {
+    if (tray_added_ || *services_.host == nullptr) {
         return;
     }
     if (tray_icon_ == nullptr) {
@@ -102,7 +103,7 @@ void TrayController::Add() {
     }
     NOTIFYICONDATAW data{};
     data.cbSize = sizeof(data);
-    data.hWnd = owner_.host_;
+    data.hWnd = *services_.host;
     data.uID = kTrayIconId;
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = msg::kTrayCallback;
@@ -115,10 +116,10 @@ void TrayController::Add() {
 }
 
 void TrayController::Remove() {
-    if (tray_added_ && owner_.host_ != nullptr) {
+    if (tray_added_ && *services_.host != nullptr) {
         NOTIFYICONDATAW data{};
         data.cbSize = sizeof(data);
-        data.hWnd = owner_.host_;
+        data.hWnd = *services_.host;
         data.uID = kTrayIconId;
         Shell_NotifyIconW(NIM_DELETE, &data);
         tray_added_ = false;
@@ -140,29 +141,21 @@ int TrayController::BuildMenu() {
     if (menu == nullptr) {
         return 0;
     }
-    AppendMenuW(menu, MF_STRING | (owner_.preferences_.island_visible ? MF_CHECKED : 0),
+    AppendMenuW(menu, MF_STRING | (services_.preferences->island_visible ? MF_CHECKED : 0),
                 kTrayCommandIsland, L"显示灵动岛");
-    AppendMenuW(menu, MF_STRING | (owner_.preferences_.dock_visible ? MF_CHECKED : 0),
+    AppendMenuW(menu, MF_STRING | (services_.preferences->dock_visible ? MF_CHECKED : 0),
                 kTrayCommandDock, L"显示任务栏");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     // 主题入口只保留托盘一层：用户右键托盘即可在四套主题间切换。
     HMENU themes = CreatePopupMenu();
     if (themes != nullptr) {
-        AppendMenuW(themes, MF_STRING, kTrayCommandThemeGlass, L"光感");
-        AppendMenuW(themes, MF_STRING, kTrayCommandThemeFrost, L"磨砂");
-        AppendMenuW(themes, MF_STRING, kTrayCommandThemeReflection, L"浮影");
-        AppendMenuW(themes, MF_STRING, kTrayCommandThemeAdaptive, L"自适应");
-        int selected = kTrayCommandThemeAdaptive;
-        const ThemeKind appearance = owner_.Appearance();
-        if (appearance == ThemeKind::Glass) {
-            selected = kTrayCommandThemeGlass;
-        } else if (appearance == ThemeKind::Frost) {
-            selected = kTrayCommandThemeFrost;
-        } else if (appearance == ThemeKind::Reflection) {
-            selected = kTrayCommandThemeReflection;
+        for (const ThemeMenuEntry& entry : kThemeMenuEntries) {
+            AppendMenuW(themes, MF_STRING, entry.command, entry.label);
         }
-        CheckMenuRadioItem(themes, kTrayCommandThemeGlass, kTrayCommandThemeAdaptive,
-                           selected, MF_BYCOMMAND);
+        // 主题命令 ID 连续覆盖全部主题项：单选范围直接取映射表首尾。
+        const int selected = ThemeCommandForKind(services_.appearance());
+        CheckMenuRadioItem(themes, kThemeMenuCommandFirst, kThemeMenuCommandLast, selected,
+                           MF_BYCOMMAND);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themes), L"切换主题");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
@@ -172,12 +165,12 @@ int TrayController::BuildMenu() {
     AppendMenuW(menu, MF_STRING, kTrayCommandExit, L"退出 Glasswing");
     POINT cursor{};
     GetCursorPos(&cursor);
-    SetForegroundWindow(owner_.host_);
+    SetForegroundWindow(*services_.host);
     const int command = TrackPopupMenuEx(
-        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, cursor.x, cursor.y, owner_.host_,
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, cursor.x, cursor.y, *services_.host,
         nullptr);
     DestroyMenu(menu);
-    PostMessageW(owner_.host_, WM_NULL, 0, 0);
+    PostMessageW(*services_.host, WM_NULL, 0, 0);
     return command;
 }
 

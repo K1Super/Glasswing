@@ -1,19 +1,35 @@
 #include "platform/shell/icon_cache.h"
 #include "platform/shell/app_identity.h"
+#include "platform/backdrop/backdrop_probe.h"
 #include "platform/backdrop/backdrop_stats.h"
 #include "platform/desktop/catalog_events.h"
+#include "base/bounded_map.h"
+#include "base/lifetime_token.h"
+#include "base/log.h"
+#include "base/log_internal.h"
+#include "platform/clipboard/clipboard_history.h"
 #include "platform/clipboard/clipboard_index.h"
+#include "platform/clipboard/clipboard_internal.h"
+#include "app/support/lifecycle_support.h"
+#include "app/theme_menu.h"
 #include "platform/dragdrop/drag_source.h"
 #include "platform/dragdrop/drop_files.h"
 #include "platform/dragdrop/drop_paths.h"
+#include "platform/imaging/image_decode.h"
+#include "platform/immersive/immersive_schedule.h"
+#include "platform/media/async_wait.h"
 #include "platform/media/media_source.h"
 #include "platform/media/media_timeline.h"
 #include "platform/storage/persistence.h"
 #include "platform/storage/pinned_store.h"
 #include "platform/storage/preferences.h"
+#include "platform/storage/index_writer.h"
+#include "platform/runtime/worker_thread.h"
 #include "platform/capture/screenshot_index.h"
+#include "platform/capture/screenshot_store.h"
 #include "platform/storage/staging_store.h"
 #include "platform/storage/store_format.h"
+#include "platform/storage/store_state.h"
 #include "platform/desktop/window_catalog.h"
 #include "ui/core/geometry/geometry.h"
 #include "ui/core/composition/composition_strip_math.h"
@@ -36,11 +52,19 @@
 #include <objbase.h>
 #include <objidl.h>
 #include <shlobj.h>
+#include <winrt/Windows.Foundation.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <iostream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -62,6 +86,12 @@ struct DisplayTestSummary {
 };
 DisplayTestSummary RunDisplayTests();
 
+struct RuntimeTestSummary {
+    int checks{0};
+    int failures{0};
+};
+RuntimeTestSummary RunRuntimeTests();
+
 struct SceneTestSummary {
     int checks{0};
     int failures{0};
@@ -73,6 +103,24 @@ struct GovernanceTestSummary {
     int failures{0};
 };
 GovernanceTestSummary RunGovernanceTests();
+
+struct PresenceTestSummary {
+    int checks{0};
+    int failures{0};
+};
+PresenceTestSummary RunPresenceTests();
+
+struct IslandStateTestSummary {
+    int checks{0};
+    int failures{0};
+};
+IslandStateTestSummary RunIslandStateTests();
+
+struct DockStateTestSummary {
+    int checks{0};
+    int failures{0};
+};
+DockStateTestSummary RunDockStateTests();
 
 namespace {
 
@@ -92,8 +140,18 @@ void CheckNear(float actual, float expected, float tolerance, const char* messag
 }
 
 std::filesystem::path TempRoot() {
-    const auto root = std::filesystem::temp_directory_path() /
-                      (L"GlasswingTests-" + std::to_wstring(GetCurrentProcessId()));
+    // 夹具目录使用 GUID：并发运行或上次异常退出都不会复用同一目录，
+    // 也保证测试只落在系统临时目录，不触碰真实用户数据目录。
+    GUID guid{};
+    wchar_t guid_text[64]{};
+    std::wstring suffix;
+    if (SUCCEEDED(CoCreateGuid(&guid)) && StringFromGUID2(guid, guid_text, 64) > 0) {
+        suffix.assign(guid_text);
+    }
+    if (suffix.empty()) {
+        suffix = std::to_wstring(GetCurrentProcessId());
+    }
+    const auto root = std::filesystem::temp_directory_path() / (L"GlasswingTests-" + suffix);
     std::error_code error;
     std::filesystem::create_directories(root, error);
     return root;
@@ -124,7 +182,7 @@ void TestStoreFormat(const std::filesystem::path& root) {
         }
     }
     const auto empty = gw::store::ReadLines(empty_path);
-    Check(empty.status == gw::store::ReadStatus::Malformed, "空文件判定为格式损坏");
+    Check(empty.status == gw::store::ReadStatus::Empty, "空文件判定为空索引");
     const std::wstring locked_path = (root / L"locked.txt").wstring();
     Check(gw::store::WriteLines(locked_path, {L"line"}), "锁定用例准备成功");
     HANDLE exclusive = CreateFileW(locked_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
@@ -386,6 +444,724 @@ void TestPersistence(const std::filesystem::path& root) {
           "析构收尾会写完剩余快照");
 }
 
+// 索引写入 spy：记录调用次数与最后快照，可注入失败与阻塞。
+class SpyIndexBackend final : public gw::IIndexBackend {
+public:
+    bool WriteAtomic(const std::wstring&,
+                     const std::vector<std::wstring>& lines) override {
+        entered.store(true);
+        while (block.load()) {
+            Sleep(1);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            last_lines = lines;
+        }
+        if (fail_next.exchange(false)) {
+            return false;
+        }
+        ++writes;
+        return true;
+    }
+
+    std::atomic<int> writes{0};
+    std::atomic<bool> fail_next{false};
+    std::atomic<bool> block{false};
+    std::atomic<bool> entered{false};
+    std::mutex mutex;
+    std::vector<std::wstring> last_lines;
+};
+
+void TestIndexWriter() {
+    using QueueResult = gw::IndexWriter::QueueResult;
+    using FlushResult = gw::IndexWriter::FlushResult;
+
+    auto backend = std::make_shared<SpyIndexBackend>();
+    gw::IndexWriter writer(L"mem-index", backend);
+    Check(writer.Flush(10) == FlushResult::Durable, "无待写快照时 Flush 直接完成");
+    Check(writer.Queue(5, {L"v5"}) == QueueResult::Accepted, "索引首次快照被接纳");
+    Check(writer.Queue(4, {L"v4"}) == QueueResult::RejectedStale, "旧版本快照被拒绝");
+    Check(writer.Queue(5, {L"v5b"}) == QueueResult::RejectedStale, "同版本快照被拒绝");
+    Check(writer.Flush(500) == FlushResult::Durable, "索引写入完成");
+    Check(writer.last_written_version() == 5, "写入版本前进到快照版本");
+    Check(backend->writes.load() == 1, "单一快照只写一次");
+    Check(backend->last_lines == std::vector<std::wstring>{L"v5"}, "写入内容为最新快照");
+
+    Check(writer.Queue(6, {L"v6"}) == QueueResult::Accepted, "较新快照被接纳");
+    Check(writer.Queue(7, {L"v7"}) == QueueResult::Accepted, "连续快照合并排队");
+    Check(writer.Flush(500) == FlushResult::Durable, "合并快照写入完成");
+    Check(writer.last_written_version() == 7 && backend->writes.load() == 2,
+          "排队只落盘最新快照");
+    Check(backend->last_lines == std::vector<std::wstring>{L"v7"}, "排队内容为最新版本");
+
+    writer.MarkReadOnly();
+    Check(writer.readonly(), "只读标记立即生效");
+    Check(writer.Queue(8, {L"v8"}) == QueueResult::RejectedReadOnly, "只读后拒绝新快照");
+    Check(writer.Flush(500) == FlushResult::ReadOnly, "只读后写盘请求返回只读");
+    Check(backend->writes.load() == 2, "只读后零写盘");
+
+    auto failing = std::make_shared<SpyIndexBackend>();
+    gw::IndexWriter retry(L"mem-retry", failing);
+    failing->fail_next.store(true);
+    Check(retry.Queue(1, {L"v1"}) == QueueResult::Accepted, "失败用例快照已排队");
+    Check(retry.Flush(500) == FlushResult::Abandoned, "写盘失败返回放弃");
+    Check(retry.last_written_version() == 0 && failing->writes.load() == 0,
+          "写盘失败不推进版本");
+    Check(retry.Flush(500) == FlushResult::Durable, "重试后写入成功");
+    Check(retry.last_written_version() == 1 && failing->writes.load() == 1,
+          "重试落盘并推进版本");
+    Check(failing->last_lines == std::vector<std::wstring>{L"v1"}, "重试快照内容保持");
+
+    // 租约占用：另一写者在途时，本次 Flush 在预算内有界放弃。
+    auto slow = std::make_shared<SpyIndexBackend>();
+    slow->block.store(true);
+    gw::IndexWriter busy(L"mem-busy", slow);
+    Check(busy.Queue(1, {L"v1"}) == QueueResult::Accepted, "租约用例快照已排队");
+    gw::WorkerThread writer_thread;
+    Check(writer_thread.Start([&busy](std::shared_ptr<gw::WorkerToken>) {
+              (void)busy.Flush(500);
+          }),
+          "后台写者启动");
+    for (int i = 0; i < 500 && !slow->entered.load(); ++i) {
+        Sleep(1);
+    }
+    Check(slow->entered.load(), "后台写者进入写盘");
+    Check(busy.Flush(10) == FlushResult::Abandoned, "租约被占用时有界放弃");
+    slow->block.store(false);
+    Check(writer_thread.JoinFor(2000) == gw::WorkerThread::JoinResult::Joined,
+          "后台写者完成汇合");
+    Check(busy.last_written_version() == 1, "原写者完成写入并推进版本");
+
+    // 在途写入期间请求只读：当前写完成后生效。
+    auto blocked = std::make_shared<SpyIndexBackend>();
+    blocked->block.store(true);
+    gw::IndexWriter writing(L"mem-readonly", blocked);
+    Check(writing.Queue(1, {L"v1"}) == QueueResult::Accepted, "只读用例快照已排队");
+    gw::WorkerThread writing_thread;
+    Check(writing_thread.Start([&writing](std::shared_ptr<gw::WorkerToken>) {
+              (void)writing.Flush(500);
+          }),
+          "只读用例后台写者启动");
+    for (int i = 0; i < 500 && !blocked->entered.load(); ++i) {
+        Sleep(1);
+    }
+    Check(blocked->entered.load(), "只读用例写者进入写盘");
+    writing.MarkReadOnly();
+    Check(!writing.readonly(), "写者在途时只读标记挂起");
+    blocked->block.store(false);
+    Check(writing_thread.JoinFor(2000) == gw::WorkerThread::JoinResult::Joined,
+          "只读用例写者完成汇合");
+    Check(writing.readonly(), "当前写完成后只读生效");
+    Check(writing.Queue(2, {L"v2"}) == QueueResult::RejectedReadOnly,
+          "在途写完成后拒绝新快照");
+    Check(blocked->writes.load() == 1, "在途写只发生一次");
+}
+
+// 存储可写性闸门：六态分类、备份与写权限探测必须与保存结果一致。
+void TestStoreGate(const std::filesystem::path& root) {
+    using gw::store::ReadStatus;
+    const auto valid = [](const std::vector<std::wstring>& lines) {
+        return !lines.empty() && lines.front() == L"glasswing.gate/1";
+    };
+    const auto backup_exists = [](const std::wstring& path, const wchar_t* kind) {
+        WIN32_FIND_DATAW data{};
+        HANDLE find = FindFirstFileW((path + L"." + kind + L"-*").c_str(), &data);
+        const bool found = find != INVALID_HANDLE_VALUE;
+        if (found) {
+            FindClose(find);
+        }
+        return found;
+    };
+
+    const std::wstring missing = (root / L"gate-missing.txt").wstring();
+    auto load = gw::store::LoadStore(root.wstring(), missing, valid);
+    Check(load.status == ReadStatus::Missing && load.writable && !load.index_ok,
+          "缺失存储可写但索引未就绪");
+
+    const std::wstring empty = (root / L"gate-empty.txt").wstring();
+    {
+        HANDLE file = CreateFileW(empty.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(file != INVALID_HANDLE_VALUE, "空存储用例文件创建成功");
+        if (file != INVALID_HANDLE_VALUE) {
+            CloseHandle(file);
+        }
+    }
+    load = gw::store::LoadStore(root.wstring(), empty, valid);
+    Check(load.status == ReadStatus::Empty && load.writable && !load.index_ok,
+          "空存储可写但索引未就绪");
+    Check(backup_exists(empty, L"empty"), "空存储在保存前保留副本");
+
+    // 超限文件走同目录移动备份：避免在界面线程同步复制大文件
+    const std::wstring oversize = (root / L"gate-oversize.txt").wstring();
+    {
+        HANDLE file = CreateFileW(oversize.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(file != INVALID_HANDLE_VALUE, "超限用例文件创建成功");
+        if (file != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER size{};
+            size.QuadPart = 64ll * 1024ll * 1024ll + 1ll;
+            const bool extended =
+                SetFilePointerEx(file, size, nullptr, FILE_BEGIN) != FALSE &&
+                SetEndOfFile(file) != FALSE;
+            Check(extended, "超限用例文件扩展成功");
+            CloseHandle(file);
+        }
+    }
+    load = gw::store::LoadStore(root.wstring(), oversize, valid);
+    Check(load.status == ReadStatus::Oversize && load.writable && !load.index_ok,
+          "超限存储可写但索引未就绪");
+    Check(GetFileAttributesW(oversize.c_str()) == INVALID_FILE_ATTRIBUTES,
+          "超限文件已移入备份");
+    Check(backup_exists(oversize, L"oversize"), "超限备份文件存在");
+
+    const std::wstring corrupt = (root / L"gate-corrupt.txt").wstring();
+    Check(gw::store::WriteLines(corrupt, {L"garbage"}), "损坏用例文件写入成功");
+    load = gw::store::LoadStore(root.wstring(), corrupt, valid);
+    Check(load.status == ReadStatus::Corrupt && load.writable && !load.index_ok,
+          "损坏存储备份成功后允许重建");
+    Check(GetFileAttributesW(corrupt.c_str()) == INVALID_FILE_ATTRIBUTES,
+          "损坏文件已移入备份");
+    Check(backup_exists(corrupt, L"corrupt"), "损坏备份文件存在");
+
+    const std::wstring locked_corrupt = (root / L"gate-corrupt-locked.txt").wstring();
+    Check(gw::store::WriteLines(locked_corrupt, {L"garbage"}), "备份失败用例文件写入成功");
+    HANDLE lock = CreateFileW(locked_corrupt.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(lock != INVALID_HANDLE_VALUE, "备份失败用例占用句柄打开成功");
+    load = gw::store::LoadStore(root.wstring(), locked_corrupt, valid);
+    Check(load.status == ReadStatus::Corrupt && !load.writable,
+          "损坏备份失败时进入不可写");
+    if (lock != INVALID_HANDLE_VALUE) {
+        CloseHandle(lock);
+    }
+
+    const std::wstring readonly = (root / L"gate-readonly.txt").wstring();
+    gw::PinnedStore writer;
+    writer.Add(gw::PinnedItem{L"aumid:gate", L"闸门", L"", L"Gate.App", L""});
+    writer.SetPathForTest(readonly);
+    Check(writer.Save(), "只读用例准备写入成功");
+    Check(SetFileAttributesW(readonly.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE,
+          "只读属性设置成功");
+    gw::PinnedStore reader;
+    Check(reader.Load(readonly) == ReadStatus::Ok, "只读存储仍可读取");
+    Check(!reader.writable(), "只读存储被判定为不可写");
+    const auto before = gw::store::ReadLines(readonly);
+    Check(!reader.Save(), "只读存储拒绝保存");
+    const auto after = gw::store::ReadLines(readonly);
+    Check(after.lines == before.lines, "保存被拒后原文件字节不变");
+    SetFileAttributesW(readonly.c_str(), FILE_ATTRIBUTE_NORMAL);
+
+    const std::wstring occupied = (root / L"gate-occupied.txt").wstring();
+    writer.SetPathForTest(occupied);
+    Check(writer.Save(), "占用用例准备写入成功");
+    HANDLE exclusive = CreateFileW(occupied.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(exclusive != INVALID_HANDLE_VALUE, "占用用例独占句柄打开成功");
+    gw::PinnedStore occupied_reader;
+    Check(occupied_reader.Load(occupied) == ReadStatus::Unreadable,
+          "被占用存储读取失败");
+    Check(!occupied_reader.writable(), "被占用存储判定为不可写");
+    Check(!occupied_reader.Save(), "被占用存储拒绝保存");
+    if (exclusive != INVALID_HANDLE_VALUE) {
+        CloseHandle(exclusive);
+    }
+}
+
+// 持久化失败：置脏、预算内重试、退出 drain 与失败计数。
+void TestPersistenceFailure(const std::filesystem::path& root) {
+    const std::wstring path = (root / L"persist-fail.txt").wstring();
+    Check(gw::store::WriteLines(path, {L"original"}), "失败用例原文件写入成功");
+    HANDLE exclusive = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(exclusive != INVALID_HANDLE_VALUE, "失败用例独占句柄打开成功");
+    {
+        gw::Persistence persistence;
+        persistence.Queue(path, {L"new"});
+        persistence.Flush();
+        Check(persistence.failure_count() > 0, "写失败计数经结果通道可见");
+        Check(persistence.dirty(), "写失败后快照保持待写");
+    }
+    if (exclusive != INVALID_HANDLE_VALUE) {
+        CloseHandle(exclusive);
+    }
+    const auto unchanged = gw::store::ReadLines(path);
+    Check(unchanged.status == gw::store::ReadStatus::Ok &&
+              unchanged.lines == std::vector<std::wstring>{L"original"},
+          "写失败时原文件字节不变");
+    {
+        gw::Persistence retry;
+        retry.Queue(path, {L"new"});
+        retry.Flush();
+        Check(retry.failure_count() == 0 && !retry.dirty(), "解锁后退出前 drain 完成");
+    }
+    const auto flushed = gw::store::ReadLines(path);
+    Check(flushed.status == gw::store::ReadStatus::Ok &&
+              flushed.lines == std::vector<std::wstring>{L"new"},
+          "重试快照成功落盘");
+}
+
+// 截图库回收闸门：索引不可读或为空时，两阶段回收必须保持 0 且不动负载文件。
+void TestScreenshotStoreReclaim(const std::filesystem::path& root) {
+    const auto watch = root / L"shot-watch";
+    std::filesystem::create_directories(watch);
+    {
+        const auto case_root = root / L"shot-case-unreadable";
+        const auto dir = case_root / L"screenshots";
+        std::filesystem::create_directories(dir);
+        const std::wstring index = (dir / L"index.txt").wstring();
+        Check(gw::store::WriteLines(index, {gw::kScreenshotIndexHeader}),
+              "不可读索引用例写入成功");
+        HANDLE lock = CreateFileW(index.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(lock != INVALID_HANDLE_VALUE, "不可读索引用例独占句柄打开成功");
+        gw::ScreenshotStore store(watch.wstring());
+        Check(!store.Start(nullptr, case_root.wstring()), "索引不可读时截图库不启用");
+        Check(store.reclaimed_files() == 0, "索引不可读时回收计数为 0");
+        if (lock != INVALID_HANDLE_VALUE) {
+            CloseHandle(lock);
+        }
+    }
+    {
+        const auto case_root = root / L"shot-case-empty";
+        const auto dir = case_root / L"screenshots";
+        std::filesystem::create_directories(dir);
+        const std::wstring index = (dir / L"index.txt").wstring();
+        HANDLE index_file = CreateFileW(index.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(index_file != INVALID_HANDLE_VALUE, "空索引用例创建成功");
+        if (index_file != INVALID_HANDLE_VALUE) {
+            CloseHandle(index_file);
+        }
+        const auto payload = dir / L"shot_0123456789abcdef.png";
+        HANDLE payload_file = CreateFileW(payload.c_str(), GENERIC_WRITE, 0, nullptr,
+                                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(payload_file != INVALID_HANDLE_VALUE, "孤儿负载创建成功");
+        if (payload_file != INVALID_HANDLE_VALUE) {
+            const char bytes[] = "not-a-png";
+            DWORD written = 0;
+            WriteFile(payload_file, bytes, sizeof(bytes) - 1, &written, nullptr);
+            CloseHandle(payload_file);
+        }
+        gw::ScreenshotStore store(watch.wstring());
+        Check(store.Start(nullptr, case_root.wstring()), "空索引时截图库启动");
+        store.Stop();
+        Check(store.reclaimed_files() == 0, "空索引启动后回收计数为 0");
+        Check(GetFileAttributesW(payload.c_str()) != INVALID_FILE_ATTRIBUTES,
+              "空索引启动后负载文件保持不变");
+    }
+}
+
+// 剪贴板文本策略：200MB 接纳但缓存封顶 64KB；300MB 拒绝。
+void TestClipboardTextPolicy() {
+    using gw::clipboard_internal::EvaluateClipTextAdmission;
+    const auto tiny = EvaluateClipTextAdmission(100);
+    Check(tiny.accept && tiny.cache_chars == 50, "普通文本完整缓存");
+
+    const auto large = EvaluateClipTextAdmission(200ull * 1024ull * 1024ull);
+    Check(large.accept, "200MB 文本被接纳");
+    Check(large.cache_chars * sizeof(wchar_t) <= 64ull * 1024ull,
+          "大文本内存缓存不超过 64KB");
+    Check(large.cache_chars == gw::clipboard_internal::kTextCacheChars,
+          "大文本缓存截断到上限");
+
+    const auto huge = EvaluateClipTextAdmission(300ull * 1024ull * 1024ull);
+    Check(!huge.accept && huge.cache_chars == 0, "超过 256MB 的文本被拒绝");
+}
+
+// L2：剪贴板历史按索引恢复条目，并支持单条移除与清空；只使用临时根，不触碰用户剪贴板。
+void TestClipboardHistoryLifecycle(const std::filesystem::path& root) {
+    const auto case_root = root / L"clip-lifecycle";
+    const auto dir = case_root / L"clipboard";
+    std::filesystem::create_directories(dir);
+    TouchFile(dir / L"txt_00000000000000a1.txt");
+
+    std::vector<gw::ClipIndexEntry> metas;
+    gw::ClipIndexEntry text;
+    text.id = 1;
+    text.kind = gw::ClipKind::Text;
+    text.timestamp_ms = 1700000000000ull;
+    text.content_hash = 0x1111ull;
+    text.payload_path = L"txt_00000000000000a1.txt";
+    text.preview = L"第一行预览";
+    metas.push_back(text);
+    gw::ClipIndexEntry files;
+    files.id = 2;
+    files.kind = gw::ClipKind::Files;
+    files.timestamp_ms = 1700000001000ull;
+    files.content_hash = 0x2222ull;
+    files.preview = L"两个文件";
+    files.files = {L"C:\\a.txt", L"C:\\b.txt"};
+    metas.push_back(files);
+    Check(gw::store::WriteLines((dir / L"index.txt").wstring(),
+                                gw::SerializeClipboardIndex(metas)),
+          "剪贴板用例索引写入成功");
+
+    gw::ClipboardHistory history;
+    Check(history.Start(nullptr, case_root.wstring()), "剪贴板历史按索引启动");
+    Check(history.entries().size() == 2, "剪贴板索引条目全部加载");
+    Check(history.entries()[0].preview == L"第一行预览" &&
+              history.entries()[0].payload_path == L"txt_00000000000000a1.txt",
+          "文本条目预览与相对负载名保持");
+    Check(history.entries()[1].files == metas[1].files, "文件条目路径列表保持");
+    Check(history.Remove(1), "按 id 移除剪贴板条目");
+    Check(history.entries().size() == 1 && history.entries()[0].id == 2,
+          "移除只影响目标条目");
+    Check(!history.Remove(99), "移除不存在的条目返回失败");
+    const std::uint64_t revision = history.revision();
+    history.Clear();
+    Check(history.entries().empty(), "清空后剪贴板条目集合为空");
+    Check(history.revision() > revision, "清空递增剪贴板修订号");
+    history.Stop();
+}
+
+// L2：索引被占用时剪贴板历史必须整体停用，且不得删除既有负载。
+void TestClipboardHistoryProtectsUnreadableIndex(const std::filesystem::path& root) {
+    const auto case_root = root / L"clip-unreadable";
+    const auto dir = case_root / L"clipboard";
+    std::filesystem::create_directories(dir);
+    const auto payload = dir / L"txt_00000000000000b2.txt";
+    TouchFile(payload);
+    gw::ClipIndexEntry meta;
+    meta.id = 1;
+    meta.kind = gw::ClipKind::Text;
+    meta.timestamp_ms = 1700000000000ull;
+    meta.content_hash = 0x3333ull;
+    meta.payload_path = L"txt_00000000000000b2.txt";
+    meta.preview = L"预览";
+    const auto index = dir / L"index.txt";
+    Check(gw::store::WriteLines(index.wstring(), gw::SerializeClipboardIndex({meta})),
+          "不可读剪贴板索引用例写入成功");
+    HANDLE lock = CreateFileW(index.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(lock != INVALID_HANDLE_VALUE, "不可读剪贴板索引用例独占句柄打开成功");
+    {
+        gw::ClipboardHistory history;
+        Check(!history.Start(nullptr, case_root.wstring()), "索引被占用时剪贴板历史不启用");
+        Check(GetFileAttributesW(payload.c_str()) != INVALID_FILE_ATTRIBUTES,
+              "索引被占用时不删除剪贴板负载");
+    }
+    if (lock != INVALID_HANDLE_VALUE) {
+        CloseHandle(lock);
+    }
+}
+
+// L2：截图库按索引恢复条目，移除/清空只作用于临时根内的文件。
+void TestScreenshotStoreIndexLifecycle(const std::filesystem::path& root) {
+    const auto case_root = root / L"shot-lifecycle";
+    const auto dir = case_root / L"screenshots";
+    std::filesystem::create_directories(dir);
+    TouchFile(dir / L"shot_00000000deadbeef.png");
+    gw::ScreenshotMeta meta;
+    meta.id = 7;
+    meta.captured_ms = 1700000000000ull;
+    meta.pixel_hash = 0xdeadbeefull;
+    meta.width = 1920;
+    meta.height = 1080;
+    meta.source = gw::ScreenshotSource::Clipboard;
+    meta.file_name = L"shot_00000000deadbeef.png";
+    Check(gw::store::WriteLines((dir / L"index.txt").wstring(),
+                                gw::SerializeScreenshotIndex({meta})),
+          "截图索引用例写入成功");
+
+    const auto watch = root / L"shot-watch-lifecycle";
+    std::filesystem::create_directories(watch);
+    gw::ScreenshotStore store(watch.wstring());
+    Check(store.Start(nullptr, case_root.wstring()), "截图库按索引启动");
+    Check(store.entries().size() == 1 && store.entries()[0].meta.id == 7,
+          "截图索引条目全部加载");
+    Check(store.structureRevision() == 0, "加载不改变截图结构版本");
+    Check(!store.Remove(99), "移除不存在的截图返回失败");
+    Check(store.Remove(7), "按 id 移除截图条目");
+    Check(store.entries().empty() && store.structureRevision() == 1,
+          "移除后截图结构版本前进");
+    const std::uint64_t generation = store.Generation();
+    store.Clear();
+    Check(store.Generation() == generation + 1, "清空递增截图代际");
+    store.Stop();
+}
+
+// L3 冒烟：启动辅助与 --quit 无实例返回码；不创建任何可见窗口。
+void TestStartupSmoke() {
+    Check(gw::app_support::RemainingMs(0) == 0, "过期截止时刻剩余为零");
+    const unsigned long long now = GetTickCount64();
+    const unsigned remaining = gw::app_support::RemainingMs(now + 10000);
+    Check(remaining > 0 && remaining <= 10000, "未来截止时刻返回剩余毫秒");
+    const std::wstring module = gw::app_support::CurrentModulePath();
+    Check(!module.empty(), "当前模块路径可解析");
+    const std::wstring image = gw::app_support::ProcessImagePath(GetCurrentProcessId());
+    Check(!image.empty() && gw::SameExecutablePath(image, module),
+          "进程映像路径与模块路径一致");
+    Check(gw::app_support::ProcessImagePath(0).empty(), "零进程号不查询映像路径");
+    Check(gw::app_support::QuitMatchingInstances() == 0, "--quit 无同路径实例时返回 0");
+}
+
+// T4.3：日志轮转边界、崩溃环形缓冲与转储写出；合成异常注入不终止测试进程。
+void TestLogRotationAndCrashDump(const std::filesystem::path& root) {
+    using namespace gw::log_internal;
+    Check(!ShouldRotateLog(kLogFileLimitBytes - 1), "日志未到上限不轮转");
+    Check(ShouldRotateLog(kLogFileLimitBytes), "日志到达 8MB 上限即轮转");
+    Check(RotatedLogPath(L"logs\\glasswing.log", 0) == L"logs\\glasswing.log",
+          "当前日志序号零保持原名");
+    Check(RotatedLogPath(L"logs\\glasswing.log", 2) == L"logs\\glasswing.2.log",
+          "历史日志按序号改名");
+
+    const auto rotate_dir = root / L"log-rotate";
+    std::filesystem::create_directories(rotate_dir);
+    const std::wstring current = (rotate_dir / L"glasswing.log").wstring();
+    Check(gw::store::WriteLines(current, {L"current"}), "轮转用例当前日志写入成功");
+    Check(gw::store::WriteLines((rotate_dir / L"glasswing.1.log").wstring(), {L"old1"}),
+          "轮转用例第一历史写入成功");
+    Check(gw::store::WriteLines((rotate_dir / L"glasswing.2.log").wstring(), {L"old2"}),
+          "轮转用例第二历史写入成功");
+    Check(gw::store::WriteLines((rotate_dir / L"glasswing.4.log").wstring(), {L"old4"}),
+          "轮转用例最旧历史写入成功");
+    Check(RotateLogFiles(current, kLogFileMaxCount), "按上限执行日志轮转");
+    Check(!std::filesystem::exists(rotate_dir / L"glasswing.log"), "轮转后当前文件被移走");
+    Check(gw::store::ReadLines((rotate_dir / L"glasswing.1.log").wstring()).lines ==
+              std::vector<std::wstring>{L"current"},
+          "当前日志成为第一历史");
+    Check(gw::store::ReadLines((rotate_dir / L"glasswing.2.log").wstring()).lines ==
+              std::vector<std::wstring>{L"old1"},
+          "历史日志依次后移一位");
+    Check(gw::store::ReadLines((rotate_dir / L"glasswing.3.log").wstring()).lines ==
+              std::vector<std::wstring>{L"old2"},
+          "第二历史移动到第三位");
+    Check(!std::filesystem::exists(rotate_dir / L"glasswing.4.log"), "最旧历史被丢弃");
+
+    CrashRingBuffer ring;
+    for (int i = 0; i < 205; ++i) {
+        ring.Push("line" + std::to_string(i));
+    }
+    Check(ring.size() == kCrashRingLines, "崩溃环形缓冲封顶 200 条");
+    const auto recent = ring.Snapshot();
+    Check(recent.size() == kCrashRingLines && recent.front() == "line5" &&
+              recent.back() == "line204",
+          "环形缓冲淘汰最旧并保留最新");
+    ring.Clear();
+    Check(ring.size() == 0, "环形缓冲可清空");
+
+    // 合成异常：走真实 MiniDumpWriteDump 路径，但由测试进程正常回收
+    CONTEXT context{};
+    RtlCaptureContext(&context);
+    EXCEPTION_RECORD record{};
+    record.ExceptionCode = 0xE0000001;
+    record.ExceptionAddress = nullptr;
+    EXCEPTION_POINTERS pointers{&record, &context};
+    const auto crash_dir = root / L"log-crash";
+    std::filesystem::create_directories(crash_dir);
+    const std::wstring crash_log = (crash_dir / L"glasswing.log").wstring();
+    Check(WriteCrashDump(crash_log, &pointers, recent), "合成故障写出崩溃转储");
+    const std::wstring pid = std::to_wstring(GetCurrentProcessId());
+    const auto dump_path = crash_dir / (L"crash-" + pid + L".dmp");
+    Check(std::filesystem::exists(dump_path), "转储文件按 pid 命名");
+    std::error_code size_error;
+    Check(std::filesystem::file_size(dump_path, size_error) > 0 && !size_error,
+          "转储文件非空");
+    const auto crash_text =
+        gw::store::ReadLines((crash_dir / (L"crash-" + pid + L".log")).wstring());
+    Check(crash_text.status == gw::store::ReadStatus::Ok &&
+              crash_text.lines.size() == recent.size(),
+          "转储附带最近日志文本");
+
+    // Initialize 启动前轮转：预置 8MB 文件后应移入历史并新建当前文件
+    const auto init_dir = root / L"log-init";
+    std::filesystem::create_directories(init_dir);
+    const auto init_path = init_dir / L"glasswing.log";
+    HANDLE oversized = CreateFileW(init_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(oversized != INVALID_HANDLE_VALUE, "预置超限日志创建成功");
+    if (oversized != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER size{};
+        size.QuadPart = static_cast<LONGLONG>(kLogFileLimitBytes);
+        SetFilePointerEx(oversized, size, nullptr, FILE_BEGIN);
+        SetEndOfFile(oversized);
+        CloseHandle(oversized);
+    }
+    Check(gw::Log::Initialize(init_path.wstring()), "日志器按超限文件初始化");
+    gw::Log::Info("probe");
+    gw::Log::Shutdown();
+    Check(std::filesystem::exists(init_dir / L"glasswing.1.log"),
+          "初始化时超限日志进入历史");
+    Check(std::filesystem::file_size(init_path, size_error) > 0 &&
+              std::filesystem::file_size(init_path, size_error) < kLogFileLimitBytes,
+          "初始化后当前日志从空开始");
+}
+
+// T4.6：会话缓存有界修剪与共享 WIC 工厂创建次数。
+void TestBoundedSessionCaches() {
+    std::map<int, std::uint64_t> stamps;
+    for (int i = 0; i < 10; ++i) {
+        stamps[i] = 1000 + static_cast<std::uint64_t>(i);
+    }
+    gw::TrimBoundedMap(&stamps, 4, [](std::uint64_t stamp) { return stamp; });
+    Check(stamps.size() == 4, "有界会话缓存按容量修剪");
+    Check(stamps.find(5) == stamps.end() && stamps.find(6) != stamps.end(),
+          "修剪淘汰时间戳最旧条目");
+    std::map<int, std::uint64_t> single;
+    single[1] = 1;
+    gw::TrimBoundedMap(&single, 4, [](std::uint64_t stamp) { return stamp; });
+    Check(single.size() == 1, "未越界时不修剪");
+
+    // 剪贴板 DIB 布局：BI_RGB 直读；BI_BITFIELDS 仅标准 BGRA 掩码可直读
+    {
+        std::vector<std::uint8_t> dib(sizeof(BITMAPINFOHEADER) + 12 + 16, 0);
+        auto* header = reinterpret_cast<BITMAPINFOHEADER*>(dib.data());
+        header->biSize = sizeof(BITMAPINFOHEADER);
+        header->biWidth = 2;
+        header->biHeight = 2;
+        header->biPlanes = 1;
+        header->biBitCount = 32;
+        header->biCompression = BI_RGB;
+        std::size_t dib_offset = 0;
+        unsigned dib_bpp = 0;
+        bool dib_alpha = true;
+        Check(gw::image::DibPixelLayout(dib.data(), dib.size(), &dib_offset, &dib_bpp,
+                                        &dib_alpha) &&
+                  dib_offset == sizeof(BITMAPINFOHEADER) && dib_bpp == 4 && !dib_alpha,
+              "BI_RGB 32 位 DIB 直读");
+        header->biCompression = BI_BITFIELDS;
+        auto* masks = reinterpret_cast<std::uint32_t*>(dib.data() + sizeof(BITMAPINFOHEADER));
+        masks[0] = 0x00FF0000u;
+        masks[1] = 0x0000FF00u;
+        masks[2] = 0x000000FFu;
+        Check(gw::image::DibPixelLayout(dib.data(), dib.size(), &dib_offset, &dib_bpp,
+                                        &dib_alpha) &&
+                  dib_offset == sizeof(BITMAPINFOHEADER) + 12 && dib_bpp == 4 && !dib_alpha,
+              "标准 BGRA 掩码的 BI_BITFIELDS 可直读");
+        masks[0] = 0x000000FFu;
+        Check(!gw::image::DibPixelLayout(dib.data(), dib.size(), &dib_offset, &dib_bpp,
+                                         &dib_alpha),
+              "非标准通道掩码交由 PNG 通道");
+    }
+
+    const std::wstring missing =
+        (std::filesystem::temp_directory_path() / L"gw-no-such-decode.png").wstring();
+    const unsigned before = gw::image::WicFactoryCreationCount();
+    gw::image::DecodeFile(missing, 64);
+    const unsigned after_first = gw::image::WicFactoryCreationCount();
+    gw::image::DecodeFile(missing, 64);
+    const unsigned after_second = gw::image::WicFactoryCreationCount();
+    Check(after_first == before || after_first == before + 1, "WIC 工厂按需创建");
+    Check(after_second == after_first, "重复解码复用同一 WIC 工厂");
+}
+
+// T4.7：假异步源验证媒体等待预算：超时取消、完成取值、空输出拒绝。
+struct FakeAsyncSource {
+    bool completes{false};
+    bool failed{false};
+    int waits{0};
+    int cancels{0};
+    int value{7};
+    winrt::Windows::Foundation::AsyncStatus wait_for(std::chrono::milliseconds) {
+        ++waits;
+        if (completes) {
+            return winrt::Windows::Foundation::AsyncStatus::Completed;
+        }
+        return failed ? winrt::Windows::Foundation::AsyncStatus::Error
+                      : winrt::Windows::Foundation::AsyncStatus::Started;
+    }
+    int GetResults() const { return value; }
+    void Cancel() { ++cancels; }
+};
+
+void TestMediaAsyncBudget() {
+    FakeAsyncSource timeout_source;
+    int result = -1;
+    Check(!gw::media::AwaitWithBudgetFor(timeout_source, std::chrono::milliseconds(10),
+                                         std::chrono::milliseconds(1), &result),
+          "假异步源超时返回失败");
+    Check(timeout_source.cancels == 1, "超时后取消一次异步操作");
+    Check(timeout_source.waits >= 1, "超时前至少等待一个切片");
+
+    FakeAsyncSource done_source;
+    done_source.completes = true;
+    done_source.value = 42;
+    Check(gw::media::AwaitWithBudgetFor(done_source, std::chrono::milliseconds(10),
+                                       std::chrono::milliseconds(1), &result) &&
+              result == 42,
+          "假异步源完成时取出结果");
+    Check(done_source.cancels == 0, "完成路径不取消异步操作");
+    int* no_output = nullptr;
+    Check(!gw::media::AwaitWithBudgetFor(done_source, std::chrono::milliseconds(10),
+                                         std::chrono::milliseconds(1), no_output),
+          "空输出参数被拒绝");
+
+    FakeAsyncSource failed_source;
+    failed_source.failed = true;
+    Check(!gw::media::AwaitWithBudgetFor(failed_source, std::chrono::milliseconds(10),
+                                         std::chrono::milliseconds(1), &result),
+          "异步源已失败时立即返回");
+    Check(failed_source.cancels == 0, "已失败的操作不重复取消");
+}
+
+// T4.8：假时钟推进统计兜底采样次数：状态稳定后退避到 5 秒，变化立即回到 1 秒。
+void TestImmersiveFallbackSchedule() {
+    using gw::immersive::NextFallbackIntervalMs;
+    Check(NextFallbackIntervalMs(0) == 1000, "首帧兜底间隔为 1 秒");
+    Check(NextFallbackIntervalMs(2) == 2000, "两次稳定后退避到 2 秒");
+    Check(NextFallbackIntervalMs(5) == 5000, "五次稳定后退避到 5 秒");
+    Check(NextFallbackIntervalMs(100) == 5000, "兜底间隔上限为 5 秒");
+
+    std::uint64_t now = 0;
+    std::uint64_t stable = 0;
+    int samples = 0;
+    while (now < 12000) {
+        now += NextFallbackIntervalMs(stable);
+        ++samples;
+        ++stable;
+    }
+    Check(samples == 6, "稳定场景 12 秒仅采样 6 次");
+    Check(samples < 12, "稳定场景兜底采样显著降频");
+    stable = 0;
+    Check(NextFallbackIntervalMs(stable) == 1000, "状态变化后立即恢复 1 秒兜底");
+}
+
+// T4.9：假宿主持有菜单回调，控制器销毁或令牌撤销后迟到命令必须安全丢弃。
+void TestMenuLifetimeToken() {
+    std::function<void(int)> select;
+    int applied = 0;
+    {
+        gw::LifetimeGuard guard;
+        const auto token = guard.token();
+        select = [&applied, token](int command) {
+            if (!gw::TokenAlive(token)) {
+                return;
+            }
+            applied += command;
+        };
+        select(2);
+        Check(applied == 2, "宿主存活时菜单回调生效");
+        guard.Revoke();
+        select(3);
+        Check(applied == 2, "令牌撤销后菜单回调不生效");
+    }
+    select(4);
+    Check(applied == 2, "控制器销毁后迟到回调安全忽略");
+    gw::LifetimeGuard other;
+    Check(gw::TokenAlive(other.token()), "新建生命周期令牌默认有效");
+    other.Revoke();
+    Check(!gw::TokenAlive(other.token()), "撤销后生命周期令牌失效");
+    Check(!gw::TokenAlive(std::weak_ptr<std::atomic<bool>>()), "空令牌视为失效");
+}
+
+// T4.10：主题菜单表与命令分发一一对应，单选范围连续。
+void TestThemeMenuTable() {
+    Check(std::size(gw::kThemeMenuEntries) == 5, "主题菜单表覆盖全部主题");
+    Check(gw::kThemeMenuCommandLast - gw::kThemeMenuCommandFirst + 1 ==
+              static_cast<int>(std::size(gw::kThemeMenuEntries)),
+          "主题命令连续且与表项一一对应");
+    for (const gw::ThemeMenuEntry& entry : gw::kThemeMenuEntries) {
+        Check(gw::ThemeKindForCommand(entry.command) == entry.kind, "命令反查主题一致");
+        Check(gw::ThemeCommandForKind(entry.kind) == entry.command, "主题反查命令一致");
+    }
+    Check(gw::ThemeKindForCommand(0) == gw::ThemeKind::Adaptive,
+          "未知命令回退自适应主题");
+    Check(gw::ThemeCommandForKind(gw::ThemeKind::Glass) == gw::kTrayCommandThemeGlass,
+          "玻璃主题使用固定命令");
+}
+
 void TestMediaTimeline() {
     gw::MediaSnapshot snapshot;
     snapshot.available = true;
@@ -555,24 +1331,6 @@ void TestIdleHideDecision() {
     }
 }
 
-void TestMarqueeBudget() {
-    // 播放期：只要标题溢出就常驻滚动，与预算无关
-    Check(gw::MarqueeScrollAllowed(true, true, 0.0, 208.0f, 3), "播放期从起点开始滚动");
-    Check(gw::MarqueeScrollAllowed(true, true, 3600.0, 208.0f, 3), "播放期长时间仍持续滚动");
-    Check(gw::MarqueeScrollAllowed(true, true, 3600.0, 52.0f, 0), "播放期不受预算与循环长度限制");
-    // 未溢出：任何状态都不滚动，改用静态省略号
-    Check(!gw::MarqueeScrollAllowed(false, true, 0.0, 208.0f, 3), "未溢出时不滚动");
-    Check(!gw::MarqueeScrollAllowed(false, false, 0.0, 208.0f, 3), "未溢出且非播放同样不滚动");
-    // 非播放态：按整循环预算收敛（208dip、26dip/s、3 个循环 → 24s）
-    Check(gw::MarqueeScrollAllowed(true, false, 23.9, 208.0f, 3), "非播放态预算内允许滚动");
-    Check(!gw::MarqueeScrollAllowed(true, false, 24.0, 208.0f, 3), "非播放态预算耗尽停止滚动");
-    // 短循环按整循环折算预算
-    Check(gw::MarqueeScrollAllowed(true, false, 5.9, 52.0f, 3), "短循环预算内允许滚动");
-    Check(!gw::MarqueeScrollAllowed(true, false, 6.0, 52.0f, 3), "短循环预算耗尽停止滚动");
-    Check(!gw::MarqueeScrollAllowed(true, false, 1.0, 0.0f, 3), "零循环长度不允许滚动");
-    Check(!gw::MarqueeScrollAllowed(true, false, 1.0, 208.0f, 0), "零预算不允许滚动");
-}
-
 void TestMarqueeStrip() {
     // 周期推导：周期 = 实测文字宽 + 间隔，条带容纳三份同相内容，时长由速度推导
     Check(gw::kMarqueeStripCopies == 3, "条带表面容纳三份同相内容");
@@ -622,6 +1380,41 @@ void TestMarqueeStrip() {
                                                     (mask & 4) != 0, (mask & 8) != 0);
         Check(owns == (mask == 15), "任意条件缺失都不得由条带接管标题");
     }
+
+    // 条带失败退避：首次 2s，逐次翻倍，封顶 60s，避免瞬时故障永久降级或重建风暴
+    Check(gw::StripRetryDelayMs(0) == 2000 && gw::StripRetryDelayMs(1) == 2000,
+          "退避首次等待两秒");
+    Check(gw::StripRetryDelayMs(2) == 4000 && gw::StripRetryDelayMs(3) == 8000,
+          "退避按指数增长");
+    Check(gw::StripRetryDelayMs(5) == 32000, "退避继续翻倍");
+    Check(gw::StripRetryDelayMs(6) == 60000 && gw::StripRetryDelayMs(99) == 60000,
+          "退避封顶一分钟");
+
+    // 退避状态机：失败登记等待、到点才允许重建、重建后档位递增、就绪即清零
+    gw::StripRetryState state;
+    gw::StripRetryDecision decision = gw::StripRetryStep(state, false, false, 1000);
+    Check(!decision.rebuild && decision.wait_ms == 0 && state.due_ms == 0,
+          "编译中不登记退避");
+    decision = gw::StripRetryStep(state, false, true, 1000);
+    Check(!decision.rebuild && decision.wait_ms == 2000 && state.due_ms == 3000,
+          "首次失败登记两秒等待");
+    decision = gw::StripRetryStep(state, false, true, 2999);
+    Check(!decision.rebuild && decision.wait_ms == 1, "等待期内不重建");
+    decision = gw::StripRetryStep(state, false, true, 3000);
+    Check(decision.rebuild, "等待到点才允许重建");
+    Check(gw::StripRetryConsume(state, 3000) == 4000 && state.attempt == 2 &&
+              state.due_ms == 7000,
+          "首次重建推进到四秒档");
+    decision = gw::StripRetryStep(state, false, true, 6000);
+    Check(!decision.rebuild && decision.wait_ms == 1000, "第二档等待期内不重建");
+    decision = gw::StripRetryStep(state, false, true, 7000);
+    Check(decision.rebuild, "第二档到点允许重建");
+    Check(gw::StripRetryConsume(state, 7000) == 8000 && state.attempt == 3,
+          "第二次重建推进到八秒档");
+    decision = gw::StripRetryStep(state, true, false, 6000);
+    Check(!decision.rebuild && decision.wait_ms == 0 && state.attempt == 0 &&
+              state.due_ms == 0,
+          "工厂就绪立即清零退避");
 }
 
 void TestIslandInteractions() {
@@ -1538,6 +2331,76 @@ void TestReflectionTheme() {
               "浮影倒影强度必须参与主题过渡");
 }
 
+void TestPrismTheme() {
+    // 棱镜主题材质恒为深色玻璃配浅墨：即使系统为浅色或调用方指定浅色也不翻转。
+    const gw::ThemeTokens dock = gw::ResolveTheme(
+        gw::ThemeKind::Prism, gw::Tone::Light, gw::SurfaceRole::Dock,
+        gw::SceneSample{}, gw::Tone::Light);
+    Check(dock.tone == gw::Tone::Dark, "棱镜主题始终为深色玻璃配浅墨");
+    CheckNear(dock.surface.glass.a, 0.10f, 0.002f, "棱镜底栏玻璃密度对齐既定基线");
+    Check(dock.surface.glass.r == dock.surface.glass.g &&
+              dock.surface.glass.g == dock.surface.glass.b,
+          "棱镜玻璃必须无色中性");
+    Check(dock.surface.blur, "棱镜底栏必须启用背板模糊");
+    Check(dock.surface.grain_alpha < 0.001f, "棱镜材质不使用颗粒");
+    Check(dock.surface.border.a > 0.25f, "棱镜边缘必须保留亮色发丝边");
+    Check(dock.surface.rim_glow.a > 0.15f, "棱镜表面必须携带内沿柔光");
+    Check(Luminance(dock.ink.primary) > 0.8f, "棱镜文字保持浅墨层级");
+    Check(dock.interaction.hover.a < dock.interaction.selected.a &&
+              dock.interaction.selected.a < dock.interaction.pressed.a,
+          "棱镜悬停、选中与按压反馈逐级增强");
+    Check(dock.interaction.chip.lead.a > dock.interaction.hover.a,
+          "棱镜胶囊渐变起点高光必须强于底色");
+    Check(dock.interaction.chip.tail.a > 0.03f &&
+              dock.interaction.chip.tail.g > dock.interaction.chip.tail.r,
+          "棱镜胶囊渐变终点必须带青色染色");
+    Check(dock.interaction.chip.rim_top.a > dock.interaction.chip.rim_bottom.a &&
+              dock.interaction.chip.rim_bottom.a > 0.0f,
+          "棱镜胶囊内沿高光必须上亮下弱");
+
+    const gw::ThemeTokens capsule = gw::ResolveTheme(
+        gw::ThemeKind::Prism, gw::Tone::Dark, gw::SurfaceRole::IslandCapsule,
+        gw::SceneSample{}, gw::Tone::Dark);
+    const gw::ThemeTokens panel = gw::ResolveTheme(
+        gw::ThemeKind::Prism, gw::Tone::Dark, gw::SurfaceRole::IslandPanel,
+        gw::SceneSample{}, gw::Tone::Dark);
+    const gw::ThemeTokens menu = gw::ResolveTheme(
+        gw::ThemeKind::Prism, gw::Tone::Dark, gw::SurfaceRole::Menu,
+        gw::SceneSample{}, gw::Tone::Dark);
+    Check(capsule.island.surface.a > dock.surface.glass.a &&
+              panel.island.surface.a > capsule.island.surface.a &&
+              menu.surface.glass.a > panel.island.surface.a,
+          "棱镜材质按底栏、胶囊、面板、浮层层层加密");
+    Check(capsule.island.fill.a > 0.0f && capsule.island.fill_strong.a > 0.0f,
+          "棱镜灵动岛填充令牌必须可见");
+
+    // 其余主题保持平色胶囊：渐变端点与内沿高光全透明，绘制层退化为原平色填充。
+    const gw::ThemeTokens glass = gw::ResolveTheme(
+        gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Dock,
+        gw::SceneSample{}, gw::Tone::Dark);
+    Check(glass.interaction.chip.lead.a < 0.001f && glass.surface.rim_glow.a < 0.001f,
+          "非棱镜主题不得启用玻璃胶囊装饰");
+
+    gw::ThemeKind parsed = gw::ThemeKind::Adaptive;
+    Check(gw::ParseThemePreference(L"prism", &parsed) && parsed == gw::ThemeKind::Prism,
+          "棱镜主题偏好键必须可解析");
+    Check(std::wstring(gw::ThemePreferenceValue(gw::ThemeKind::Prism)) == L"prism",
+          "棱镜主题偏好键必须稳定");
+    Check(std::wstring(gw::ThemeDisplayName(gw::ThemeKind::Prism)) == L"棱镜",
+          "棱镜主题显示名必须正确");
+
+    const gw::ThemeTokens matte = gw::MatteFallback(dock);
+    Check(!matte.surface.blur && matte.surface.glass.a > dock.surface.glass.a,
+          "棱镜哑光回退必须关闭模糊并提高密度");
+
+    const gw::ThemeTokens midway = gw::MixTokens(dock, glass, 0.5f);
+    CheckNear(midway.interaction.chip.lead.a, 0.08f, 0.002f,
+              "棱镜胶囊高光必须参与主题过渡");
+    CheckNear(midway.surface.rim_glow.a, 0.15f, 0.002f,
+              "棱镜内沿柔光必须参与主题过渡");
+    Check(!gw::SameTokens(dock, midway), "过渡状态必须与端点令牌可区分");
+}
+
 void TestThemeTransition() {
     const gw::ThemeTokens glass =
         gw::ResolveTheme(gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Menu,
@@ -1647,6 +2510,15 @@ void TestBackdropStats() {
                                                       8, true, {}, 1);
     Check(fp16_stats.valid, "FP16 缓冲统计有效");
     CheckNear(fp16_stats.p50, 1.0f, 0.01f, "FP16 纯白亮度正确");
+}
+
+// 环境光探针构造即持有共享状态：暂停、取结果与析构都不得访问空指针。
+void TestBackdropProbeLifetime() {
+    gw::BackdropProbe probe;
+    probe.SetPaused(true);
+    Check(probe.TakeResults().empty(), "探针暂停后无残留结果");
+    probe.SetPaused(false);
+    Check(probe.TakeResults().empty(), "探针恢复后仍无结果");
 }
 
 void TestDropFilesBuffer() {
@@ -1859,17 +2731,23 @@ void TestStoredStreamMediumOwnership() {
     STGMEDIUM second{};
     Check(data->GetData(&etc, &second) == S_OK && second.pstm != nullptr,
           "副本释放后存储流仍可再次取回");
-    if (second.pstm != nullptr) {
+    IStream* probe = second.pstm;
+    if (probe != nullptr) {
         LARGE_INTEGER zero{};
         zero.QuadPart = 0;
-        Check(SUCCEEDED(second.pstm->Seek(zero, STREAM_SEEK_SET, nullptr)),
+        Check(SUCCEEDED(probe->Seek(zero, STREAM_SEEK_SET, nullptr)),
               "存储流在副本释放后仍存活可寻址");
+        // 自行持有一个引用作为独立探针：stored_ 原始引用 + 副本引用 = 2
+        Check(probe->AddRef() == 3, "探针取得存储流的额外引用");
     }
     ReleaseStgMedium(&second);
-
-    // 数据对象析构释放 stored_：所有权平衡时不应访问已释放的流
+    // 数据对象析构只释放 stored_ 的那一份引用，不得多释放或泄漏
     data.Reset();
-    Check(true, "数据对象销毁时平衡释放 IStream 存储介质");
+    if (probe != nullptr) {
+        Check(probe->AddRef() == 2, "数据对象销毁后仅探针持有存储流引用");
+        probe->Release();
+        probe->Release();
+    }
 }
 
 void TestClassifyDropResult() {
@@ -2168,9 +3046,23 @@ int main() {
     TestMediaTimeline();
     TestMediaSource();
     TestIdleHideDecision();
-    TestMarqueeBudget();
     TestMarqueeStrip();
     TestPersistence(root);
+    TestIndexWriter();
+    TestStoreGate(root);
+    TestPersistenceFailure(root);
+    TestScreenshotStoreReclaim(root);
+    TestClipboardTextPolicy();
+    TestClipboardHistoryLifecycle(root);
+    TestClipboardHistoryProtectsUnreadableIndex(root);
+    TestScreenshotStoreIndexLifecycle(root);
+    TestStartupSmoke();
+    TestLogRotationAndCrashDump(root);
+    TestBoundedSessionCaches();
+    TestMediaAsyncBudget();
+    TestImmersiveFallbackSchedule();
+    TestMenuLifetimeToken();
+    TestThemeMenuTable();
     TestIslandLayout();
     TestIslandInteractions();
     TestIslandClickAway();
@@ -2195,12 +3087,17 @@ int main() {
     TestLogoMotion();
     TestThemeTransition();
     TestReflectionTheme();
+    TestPrismTheme();
     TestPreferencesAppearance(root);
     TestBackdropStats();
+    TestBackdropProbeLifetime();
     TestMatteFallback();
     const DisplayTestSummary display_summary = RunDisplayTests();
     g_checks += display_summary.checks;
     g_failures += display_summary.failures;
+    const RuntimeTestSummary runtime_summary = RunRuntimeTests();
+    g_checks += runtime_summary.checks;
+    g_failures += runtime_summary.failures;
     const SignalTestSummary signal_summary = RunSignalTests();
     g_checks += signal_summary.checks;
     g_failures += signal_summary.failures;
@@ -2213,6 +3110,15 @@ int main() {
     const GovernanceTestSummary governance_summary = RunGovernanceTests();
     g_checks += governance_summary.checks;
     g_failures += governance_summary.failures;
+    const PresenceTestSummary presence_summary = RunPresenceTests();
+    g_checks += presence_summary.checks;
+    g_failures += presence_summary.failures;
+    const IslandStateTestSummary island_state_summary = RunIslandStateTests();
+    g_checks += island_state_summary.checks;
+    g_failures += island_state_summary.failures;
+    const DockStateTestSummary dock_state_summary = RunDockStateTests();
+    g_checks += dock_state_summary.checks;
+    g_failures += dock_state_summary.failures;
     std::error_code error;
     std::filesystem::remove_all(root, error);
     if (SUCCEEDED(ole)) {

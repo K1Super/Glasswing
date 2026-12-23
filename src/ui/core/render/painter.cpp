@@ -9,14 +9,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 namespace gw {
 namespace {
 
 constexpr size_t kMaxBrushes = 256;
 constexpr size_t kMaxImages = 64;
-constexpr size_t kMaxLayouts = 128;
-constexpr wchar_t kKeySeparator = L'\x1f';
+constexpr size_t kMaxChipBrushes = 32;
 
 // 最近使用淘汰：容量触顶时保留最新的约 7/8 条目，其余按使用时间从旧到新释放。
 // 相比整体清空，命中率不会在每次触顶时归零，也不会在同一帧重建全部资源。
@@ -57,6 +57,31 @@ D2D1_RECT_F ToD2D(const RectF& rect, float ox, float oy) {
 
 D2D1_COLOR_F Rgba(float r, float g, float b, float a = 1.0f) {
     return D2D1::ColorF(r, g, b, a);
+}
+
+D2D1_COLOR_F ScaleColorAlpha(const D2D1_COLOR_F& color, float factor) {
+    return D2D1::ColorF(color.r, color.g, color.b,
+                        std::clamp(color.a * factor, 0.0f, 1.0f));
+}
+
+bool ChipHasDecor(const ChipTokens& chip) {
+    return chip.lead.a > 0.0005f || chip.tail.a > 0.0005f ||
+           chip.rim_top.a > 0.0005f || chip.rim_bottom.a > 0.0005f;
+}
+
+// 145° 线性渐变：渐变线过中心指向屏幕坐标的右下偏下，
+// 长度取盒体在方向上的投影，使三段色带在角落处的落点与设计稿一致。
+void SetCssGradientPoints(ID2D1LinearGradientBrush* brush, const RectF& bounds) {
+    constexpr float kRadians = 145.0f * 3.14159265358979f / 180.0f;
+    const float dx = std::sin(kRadians);
+    const float dy = -std::cos(kRadians);
+    const float length = std::abs(bounds.width() * dx) + std::abs(bounds.height() * dy);
+    const float center_x = (bounds.left + bounds.right) * 0.5f;
+    const float center_y = (bounds.top + bounds.bottom) * 0.5f;
+    brush->SetStartPoint(
+        D2D1::Point2F(center_x - dx * length * 0.5f, center_y - dy * length * 0.5f));
+    brush->SetEndPoint(
+        D2D1::Point2F(center_x + dx * length * 0.5f, center_y + dy * length * 0.5f));
 }
 
 void AddMirroredWing(ID2D1GeometrySink* sink, bool upper, bool mirrored) {
@@ -124,6 +149,10 @@ bool Painter::BeginFrame(ID2D1RenderTarget* target, std::uint64_t device_generat
         ClearCaches();
         device_generation_ = device_generation;
     }
+    // 层栈由 EndFrame 断言并复位；BeginFrame 不再静默清零，遗留不平衡必须可观测
+    if (!layers_.Balanced()) {
+        Log::Error("BeginFrame 检测到上一帧层栈未平衡，已按帧末复位状态继续");
+    }
     target_ = target;
     bound_ = true;
     context_.Reset();
@@ -133,34 +162,86 @@ bool Painter::BeginFrame(ID2D1RenderTarget* target, std::uint64_t device_generat
     }
     offset_x_ = 0.0f;
     offset_y_ = 0.0f;
-    clip_depth_ = 0;
     target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     return true;
 }
 
+void Painter::EndFrame() {
+    // 帧末断言：圆角裁剪、轴对齐裁剪与不透明度层必须成对归零。
+    // 释放目标后再弹层属于未定义行为，因此这里只记录并复位计数，由调用方修复配对。
+    if (!layers_.Balanced()) {
+        Log::Error("绘制层栈不平衡 rounded=" + std::to_string(layers_.rounded_depth()) +
+                   " axis=" + std::to_string(layers_.axis_depth()) +
+                   " opacity=" + (layers_.opacity_active() ? "1" : "0"));
+    }
+    layers_.Reset();
+    // 只解绑本帧目标，不清 bound_/设备代际/缓存：同一设备资源可跨目标复用，
+    // 清 bound_ 会让下一帧误判为首次绑定并整表重建
+    target_ = nullptr;
+    context_.Reset();
+    offset_x_ = 0.0f;
+    offset_y_ = 0.0f;
+}
+
+bool Painter::BeginSubsurfaceFrame(ID2D1RenderTarget* target,
+                                   std::uint64_t device_generation) {
+    if (target == nullptr || !bound_) {
+        return false;
+    }
+    if (!SubsurfaceFrameAllowed(layers_.rounded_depth(), layers_.axis_depth(),
+                                layers_.opacity_active(), device_generation_,
+                                device_generation)) {
+        Log::Error("子表面绘制前置条件不满足 rounded=" +
+                   std::to_string(layers_.rounded_depth()) +
+                   " axis=" + std::to_string(layers_.axis_depth()) +
+                   " opacity=" + (layers_.opacity_active() ? "1" : "0"));
+        return false;
+    }
+    // 只切换绘制目标，保留全部缓存与设备代际；子层绘制不得看到基面的裁剪状态
+    target_ = target;
+    context_.Reset();
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> context;
+    if (SUCCEEDED(target_->QueryInterface(IID_PPV_ARGS(&context)))) {
+        context_ = context;
+    }
+    offset_x_ = 0.0f;
+    offset_y_ = 0.0f;
+    target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    return true;
+}
+
+void Painter::EndSubsurfaceFrame() {
+    if (!layers_.Balanced()) {
+        Log::Error("子表面绘制结束时层栈不平衡 rounded=" +
+                   std::to_string(layers_.rounded_depth()) +
+                   " axis=" + std::to_string(layers_.axis_depth()));
+        layers_.Reset();
+    }
+    // 只解绑上下文，不清缓存：条带等子表面下一帧仍复用同一批资源
+    target_ = nullptr;
+    context_.Reset();
+    offset_x_ = 0.0f;
+    offset_y_ = 0.0f;
+}
+
 void Painter::ClearCaches() {
     brushes_.clear();
-    layouts_.clear();
+    chip_fill_brushes_.clear();
+    chip_rim_brushes_.clear();
+    layouts_.Clear();
     images_.clear();
     use_clock_ = 0;
     fade_layer_.Reset();
     fade_width_ = 0.0f;
     fade_height_ = 0.0f;
     clip_layers_.clear();
-    clip_depth_ = 0;
+    layers_.Reset();
     rounded_geometries_.clear();
     opacity_layer_.Reset();
     opacity_width_ = 0.0f;
     opacity_height_ = 0.0f;
-    opacity_active_ = false;
-    edge_fade_layer_.Reset();
-    edge_fade_width_ = 0.0f;
-    edge_fade_height_ = 0.0f;
-    edge_fade_active_ = false;
-    edge_fade_stops_.Reset();
-    edge_fade_brush_.Reset();
-    edge_fade_key_ = {};
     brand_geometry_.Reset();
     brand_attempted_ = false;
     brand_stops_.Reset();
@@ -227,6 +308,186 @@ void Painter::DrawRoundedHairline(const RectF& rect, float radius, const D2D1_CO
     // 1px 发丝线落在像素中心，避免高 DPI 下被放大成两像素灰边。
     RectF inset{rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f};
     StrokeRounded(inset, std::max(0.0f, radius - 0.5f), color, stroke_width);
+}
+
+void Painter::DrawGlassRim(const RectF& rect, float radius, const D2D1_COLOR_F& glow) {
+    if (target_ == nullptr || glow.a <= 0.0005f) {
+        return;
+    }
+    // 贴近外沿的高亮带 + 更靠内的一圈柔光带，模拟内阴影式玻璃边缘的渐弱过渡。
+    const float near_inset = 1.25f;
+    StrokeRounded({rect.left + near_inset, rect.top + near_inset, rect.right - near_inset,
+                   rect.bottom - near_inset},
+                  std::max(0.0f, radius - near_inset), glow, 1.5f);
+    const float soft_inset = 2.5f;
+    StrokeRounded({rect.left + soft_inset, rect.top + soft_inset, rect.right - soft_inset,
+                   rect.bottom - soft_inset},
+                  std::max(0.0f, radius - soft_inset), ScaleColorAlpha(glow, 0.35f), 3.0f);
+}
+
+ID2D1LinearGradientBrush* Painter::ChipFillBrush(const D2D1_COLOR_F& lead,
+                                                const D2D1_COLOR_F& base,
+                                                const D2D1_COLOR_F& tail) {
+    if (target_ == nullptr) {
+        return nullptr;
+    }
+    ChipFillKey key;
+    const std::array<D2D1_COLOR_F, 3> colors{lead, base, tail};
+    std::memcpy(key.bits.data(), colors.data(), sizeof(colors));
+    const auto found = chip_fill_brushes_.find(key);
+    if (found != chip_fill_brushes_.end()) {
+        found->second.used = ++use_clock_;
+        return found->second.brush.Get();
+    }
+    const D2D1_GRADIENT_STOP stops[3] = {
+        {0.0f, lead},
+        {0.44f, base},
+        {1.0f, tail},
+    };
+    GradientBrushEntry entry;
+    if (FAILED(target_->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_1_0,
+                                                     D2D1_EXTEND_MODE_CLAMP, &entry.stops)) ||
+        !entry.stops) {
+        return nullptr;
+    }
+    if (FAILED(target_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                D2D1::Point2F(0.0f, 1.0f)),
+            entry.stops.Get(), &entry.brush)) ||
+        !entry.brush) {
+        return nullptr;
+    }
+    entry.used = ++use_clock_;
+    auto inserted = chip_fill_brushes_.emplace(key, std::move(entry));
+    TrimCache(chip_fill_brushes_, kMaxChipBrushes);
+    return inserted.first->second.brush.Get();
+}
+
+ID2D1LinearGradientBrush* Painter::ChipRimBrush(const D2D1_COLOR_F& top,
+                                                const D2D1_COLOR_F& bottom) {
+    if (target_ == nullptr) {
+        return nullptr;
+    }
+    ChipRimKey key;
+    const std::array<D2D1_COLOR_F, 2> colors{top, bottom};
+    std::memcpy(key.bits.data(), colors.data(), sizeof(colors));
+    const auto found = chip_rim_brushes_.find(key);
+    if (found != chip_rim_brushes_.end()) {
+        found->second.used = ++use_clock_;
+        return found->second.brush.Get();
+    }
+    const D2D1_GRADIENT_STOP stops[2] = {
+        {0.0f, top},
+        {1.0f, bottom},
+    };
+    GradientBrushEntry entry;
+    if (FAILED(target_->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_1_0,
+                                                     D2D1_EXTEND_MODE_CLAMP, &entry.stops)) ||
+        !entry.stops) {
+        return nullptr;
+    }
+    if (FAILED(target_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                D2D1::Point2F(0.0f, 1.0f)),
+            entry.stops.Get(), &entry.brush)) ||
+        !entry.brush) {
+        return nullptr;
+    }
+    entry.used = ++use_clock_;
+    auto inserted = chip_rim_brushes_.emplace(key, std::move(entry));
+    TrimCache(chip_rim_brushes_, kMaxChipBrushes);
+    return inserted.first->second.brush.Get();
+}
+
+void Painter::FillGlassChip(const RectF& rect, float radius, const D2D1_COLOR_F& base,
+                            const ChipTokens& chip, float alpha) {
+    if (target_ == nullptr) {
+        return;
+    }
+    const float unit = std::clamp(alpha, 0.0f, 1.0f);
+    if (unit <= 0.004f) {
+        return;
+    }
+    const D2D1_COLOR_F base_color = ScaleColorAlpha(base, unit);
+    if (!ChipHasDecor(chip)) {
+        FillRounded(rect, radius, base_color);
+        return;
+    }
+    const D2D1_COLOR_F lead = ScaleColorAlpha(chip.lead, unit);
+    const D2D1_COLOR_F tail = ScaleColorAlpha(chip.tail, unit);
+    ID2D1LinearGradientBrush* fill = nullptr;
+    if (lead.a > 0.0005f || tail.a > 0.0005f) {
+        fill = ChipFillBrush(lead, base_color, tail);
+    }
+    if (fill != nullptr) {
+        const RectF bounds{rect.left + offset_x_, rect.top + offset_y_,
+                           rect.right + offset_x_, rect.bottom + offset_y_};
+        SetCssGradientPoints(fill, bounds);
+        target_->FillRoundedRectangle(
+            D2D1::RoundedRect(ToD2D(rect, offset_x_, offset_y_), radius, radius), fill);
+    } else {
+        FillRounded(rect, radius, base_color);
+    }
+    const D2D1_COLOR_F rim_top = ScaleColorAlpha(chip.rim_top, unit);
+    const D2D1_COLOR_F rim_bottom = ScaleColorAlpha(chip.rim_bottom, unit);
+    if (rim_top.a <= 0.0005f && rim_bottom.a <= 0.0005f) {
+        return;
+    }
+    ID2D1LinearGradientBrush* rim = ChipRimBrush(rim_top, rim_bottom);
+    if (rim == nullptr) {
+        return;
+    }
+    const RectF inset{rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f};
+    rim->SetStartPoint(D2D1::Point2F(0.0f, inset.top + offset_y_));
+    rim->SetEndPoint(D2D1::Point2F(0.0f, inset.bottom + offset_y_));
+    const float rim_radius = std::max(0.0f, radius - 0.5f);
+    target_->DrawRoundedRectangle(
+        D2D1::RoundedRect(ToD2D(inset, offset_x_, offset_y_), rim_radius, rim_radius), rim, 1.0f);
+}
+
+void Painter::FillGlassEllipse(float center_x, float center_y, float radius_x, float radius_y,
+                               const D2D1_COLOR_F& base, const ChipTokens& chip, float alpha) {
+    if (target_ == nullptr) {
+        return;
+    }
+    const float unit = std::clamp(alpha, 0.0f, 1.0f);
+    if (unit <= 0.004f) {
+        return;
+    }
+    const D2D1_COLOR_F base_color = ScaleColorAlpha(base, unit);
+    if (!ChipHasDecor(chip)) {
+        FillEllipse(center_x, center_y, radius_x, radius_y, base_color);
+        return;
+    }
+    const D2D1_POINT_2F center = D2D1::Point2F(center_x + offset_x_, center_y + offset_y_);
+    const D2D1_COLOR_F lead = ScaleColorAlpha(chip.lead, unit);
+    const D2D1_COLOR_F tail = ScaleColorAlpha(chip.tail, unit);
+    ID2D1LinearGradientBrush* fill = nullptr;
+    if (lead.a > 0.0005f || tail.a > 0.0005f) {
+        fill = ChipFillBrush(lead, base_color, tail);
+    }
+    if (fill != nullptr) {
+        const RectF bounds{center.x - radius_x, center.y - radius_y, center.x + radius_x,
+                           center.y + radius_y};
+        SetCssGradientPoints(fill, bounds);
+        target_->FillEllipse(D2D1::Ellipse(center, radius_x, radius_y), fill);
+    } else {
+        FillEllipse(center_x, center_y, radius_x, radius_y, base_color);
+    }
+    const D2D1_COLOR_F rim_top = ScaleColorAlpha(chip.rim_top, unit);
+    const D2D1_COLOR_F rim_bottom = ScaleColorAlpha(chip.rim_bottom, unit);
+    if (rim_top.a <= 0.0005f && rim_bottom.a <= 0.0005f) {
+        return;
+    }
+    ID2D1LinearGradientBrush* rim = ChipRimBrush(rim_top, rim_bottom);
+    if (rim == nullptr) {
+        return;
+    }
+    rim->SetStartPoint(D2D1::Point2F(0.0f, center.y - radius_y + 0.5f));
+    rim->SetEndPoint(D2D1::Point2F(0.0f, center.y + radius_y - 0.5f));
+    target_->DrawEllipse(D2D1::Ellipse(center, std::max(0.0f, radius_x - 0.5f),
+                                       std::max(0.0f, radius_y - 0.5f)),
+                         rim, 1.0f);
 }
 
 bool Painter::EnsureGrain(const D2D1_COLOR_F& color) {
@@ -375,9 +636,25 @@ IDWriteInlineObject* Painter::EllipsisSign(TextStyle style) {
     return ellipsis_signs_[index].Get();
 }
 
+std::size_t Painter::LayoutKeyHash::operator()(const LayoutKey& key) const {
+    std::size_t hash = std::hash<std::wstring>{}(key.text);
+    auto combine = [&hash](std::size_t value) {
+        hash ^= value + 0x9e3779b97f4a7c15ull + (hash << 6) + (hash >> 2);
+    };
+    combine(static_cast<std::size_t>(key.style));
+    combine(static_cast<std::size_t>(key.width));
+    combine(static_cast<std::size_t>(key.height));
+    combine(static_cast<std::size_t>(key.alignment));
+    combine(static_cast<std::size_t>(key.paragraph));
+    combine(key.ellipsis ? 1u : 0u);
+    combine(static_cast<std::size_t>(key.usage));
+    return hash;
+}
+
 IDWriteTextLayout* Painter::LayoutFor(const std::wstring& text, TextStyle style, float width,
                                       float height, DWRITE_TEXT_ALIGNMENT alignment,
-                                      DWRITE_PARAGRAPH_ALIGNMENT paragraph, bool ellipsis) {
+                                      DWRITE_PARAGRAPH_ALIGNMENT paragraph, bool ellipsis,
+                                      LayoutUsage usage) {
     if (graphics_.dwrite() == nullptr) {
         return nullptr;
     }
@@ -385,26 +662,17 @@ IDWriteTextLayout* Painter::LayoutFor(const std::wstring& text, TextStyle style,
     if (format == nullptr) {
         return nullptr;
     }
-    const int width_key = static_cast<int>(std::lround(std::max(1.0f, width)));
-    const int height_key = static_cast<int>(std::lround(std::max(1.0f, height)));
-    std::wstring key = text;
-    key.push_back(kKeySeparator);
-    key += std::to_wstring(static_cast<int>(style));
-    key.push_back(kKeySeparator);
-    key += std::to_wstring(width_key);
-    key.push_back(kKeySeparator);
-    key += std::to_wstring(height_key);
-    key.push_back(kKeySeparator);
-    key += std::to_wstring(static_cast<int>(alignment));
-    key.push_back(kKeySeparator);
-    key += std::to_wstring(static_cast<int>(paragraph));
-    key.push_back(kKeySeparator);
-    key += ellipsis ? L"1" : L"0";
-
-    const auto found = layouts_.find(key);
-    if (found != layouts_.end()) {
-        found->second.used = ++use_clock_;
-        return found->second.layout.Get();
+    LayoutKey key;
+    key.text = text;
+    key.style = style;
+    key.width = static_cast<int>(std::lround(std::max(1.0f, width)));
+    key.height = static_cast<int>(std::lround(std::max(1.0f, height)));
+    key.alignment = static_cast<int>(alignment);
+    key.paragraph = static_cast<int>(paragraph);
+    key.ellipsis = ellipsis;
+    key.usage = usage;
+    if (auto* found = layouts_.Find(key)) {
+        return found->Get();
     }
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
     HRESULT hr = graphics_.dwrite()->CreateTextLayout(text.c_str(),
@@ -424,9 +692,8 @@ IDWriteTextLayout* Painter::LayoutFor(const std::wstring& text, TextStyle style,
             layout->SetTrimming(&trimming, sign);
         }
     }
-    auto inserted = layouts_.emplace(std::move(key), LayoutEntry{std::move(layout), ++use_clock_});
-    TrimCache(layouts_, kMaxLayouts);
-    return inserted.first->second.layout.Get();
+    auto* inserted = layouts_.Insert(key, std::move(layout));
+    return inserted != nullptr ? inserted->Get() : nullptr;
 }
 
 void Painter::DrawText(const std::wstring& text, TextStyle style, const D2D1_COLOR_F& color,
@@ -440,7 +707,7 @@ void Painter::DrawText(const std::wstring& text, TextStyle style, const D2D1_COL
         return;
     }
     IDWriteTextLayout* layout = LayoutFor(text, style, rect.width(), rect.height(), alignment,
-                                          paragraph, ellipsis);
+                                          paragraph, ellipsis, LayoutUsage::Draw);
     if (layout == nullptr) {
         return;
     }
@@ -515,103 +782,19 @@ bool Painter::PushAxisClip(const RectF& rect) {
     if (target_ == nullptr || rect.width() <= 0.0f || rect.height() <= 0.0f) {
         return false;
     }
+    if (!layers_.PushAxis()) {
+        return false;
+    }
     target_->PushAxisAlignedClip(ToD2D(rect, offset_x_, offset_y_),
                                  D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    ++axis_clip_depth_;
     return true;
 }
 
 void Painter::PopAxisClip() {
-    if (target_ == nullptr || axis_clip_depth_ <= 0) {
+    if (target_ == nullptr || !layers_.PopAxis()) {
         return;
     }
     target_->PopAxisAlignedClip();
-    --axis_clip_depth_;
-}
-
-bool Painter::PushEdgeFade(const RectF& bounds, float fade_left, float fade_right) {
-    if (target_ == nullptr || edge_fade_active_) {
-        return false;
-    }
-    const float width = bounds.width();
-    const float height = bounds.height();
-    if (!(width > 2.0f) || !(height > 1.0f)) {
-        return false;
-    }
-    // 两端淡出不允许相互越界：单侧最多吃掉一半带宽
-    const float left = std::clamp(fade_left, 0.0f, width * 0.5f);
-    const float right = std::clamp(fade_right, 0.0f, width * 0.5f);
-    if (left <= 0.0f && right <= 0.0f) {
-        return false;
-    }
-    if (!edge_fade_layer_ || width > edge_fade_width_ || height > edge_fade_height_) {
-        edge_fade_layer_.Reset();
-        edge_fade_width_ = 0.0f;
-        edge_fade_height_ = 0.0f;
-        if (FAILED(target_->CreateLayer(D2D1::SizeF(std::max(1.0f, width),
-                                                    std::max(1.0f, height)),
-                                       &edge_fade_layer_)) ||
-            !edge_fade_layer_) {
-            return false;
-        }
-        edge_fade_width_ = width;
-        edge_fade_height_ = height;
-    }
-    // 停靠点按带宽归一化：带宽不变时逐帧复用，形变期才重建画刷
-    const std::array<float, 4> key{width, height, left, right};
-    if (!edge_fade_brush_ || key != edge_fade_key_) {
-        const auto white = [](float alpha) {
-            return D2D1::ColorF(1.0f, 1.0f, 1.0f, alpha);
-        };
-        std::vector<D2D1_GRADIENT_STOP> stops;
-        stops.reserve(4);
-        stops.push_back({0.0f, white(left > 0.0f ? 0.0f : 1.0f)});
-        if (left > 0.0f) {
-            stops.push_back({left / width, white(1.0f)});
-        }
-        if (right > 0.0f) {
-            stops.push_back({(width - right) / width, white(1.0f)});
-            stops.push_back({1.0f, white(0.0f)});
-        } else {
-            stops.push_back({1.0f, white(1.0f)});
-        }
-        edge_fade_stops_.Reset();
-        edge_fade_brush_.Reset();
-        if (FAILED(target_->CreateGradientStopCollection(
-                stops.data(), static_cast<UINT32>(stops.size()), D2D1_GAMMA_1_0,
-                D2D1_EXTEND_MODE_CLAMP, &edge_fade_stops_)) ||
-            !edge_fade_stops_) {
-            edge_fade_key_ = {};
-            return false;
-        }
-        // 渐变画刷的停靠点集合只读，带宽或淡出长度变化时必须重建画刷
-        if (FAILED(target_->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
-                                                    D2D1::Point2F(1.0f, 0.0f)),
-                edge_fade_stops_.Get(), &edge_fade_brush_)) ||
-            !edge_fade_brush_) {
-            edge_fade_key_ = {};
-            return false;
-        }
-        edge_fade_key_ = key;
-    }
-    const float center_y = (bounds.top + bounds.bottom) * 0.5f + offset_y_;
-    edge_fade_brush_->SetStartPoint(
-        D2D1::Point2F(bounds.left + offset_x_, center_y));
-    edge_fade_brush_->SetEndPoint(D2D1::Point2F(bounds.right + offset_x_, center_y));
-    const D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters(
-        ToD2D(bounds, offset_x_, offset_y_), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-        D2D1::IdentityMatrix(), 1.0f, edge_fade_brush_.Get());
-    target_->PushLayer(parameters, edge_fade_layer_.Get());
-    edge_fade_active_ = true;
-    return true;
-}
-
-void Painter::PopEdgeFade() {
-    if (target_ != nullptr && edge_fade_active_) {
-        target_->PopLayer();
-        edge_fade_active_ = false;
-    }
 }
 
 bool Painter::DrawImageMirrored(const ImageRef& image, const RectF& rect, float opacity) {
@@ -646,7 +829,8 @@ float Painter::MeasureText(const std::wstring& text, TextStyle style) {
     // 用足够大的固定版心测量：缓存键稳定，重复调用只做一次哈希查找
     IDWriteTextLayout* layout = LayoutFor(text, style, 4096.0f, 64.0f,
                                           DWRITE_TEXT_ALIGNMENT_LEADING,
-                                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+                                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false,
+                                          LayoutUsage::Measure);
     if (layout == nullptr) {
         return 0.0f;
     }
@@ -658,10 +842,8 @@ float Painter::MeasureText(const std::wstring& text, TextStyle style) {
 }
 
 bool Painter::PushRoundedClip(const RectF& rect, float radius) {
-    // 嵌套深度设上限：正常界面最多列表 + 图片两层，超出时静默不裁剪
-    constexpr int kMaxClipDepth = 4;
-    if (target_ == nullptr || clip_depth_ >= kMaxClipDepth ||
-        !EnsureClipLayer(clip_depth_)) {
+    if (target_ == nullptr || layers_.rounded_depth() >= LayerStack::kMaxRoundedDepth ||
+        !EnsureClipLayer(layers_.rounded_depth())) {
         return false;
     }
     const float r = std::clamp(radius, 0.0f, std::min(rect.width(), rect.height()) * 0.5f);
@@ -669,12 +851,12 @@ bool Painter::PushRoundedClip(const RectF& rect, float radius) {
     if (geometry == nullptr) {
         return false;
     }
-    auto& layer = clip_layers_[static_cast<size_t>(clip_depth_)];
+    auto& layer = clip_layers_[static_cast<size_t>(layers_.rounded_depth())];
     D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters(
         ToD2D(rect, offset_x_, offset_y_), geometry,
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     target_->PushLayer(parameters, layer.Get());
-    ++clip_depth_;
+    layers_.PushRounded();
     return true;
 }
 
@@ -713,9 +895,8 @@ ID2D1RoundedRectangleGeometry* Painter::RoundedGeometryFor(const RectF& rect, fl
 }
 
 void Painter::PopRoundedClip() {
-    if (target_ != nullptr && clip_depth_ > 0) {
+    if (target_ != nullptr && layers_.PopRounded()) {
         target_->PopLayer();
-        --clip_depth_;
     }
 }
 
@@ -958,7 +1139,8 @@ ID2D1Layer* Painter::EnsureFadeLayer(float width_dip, float height_dip) {
 }
 
 bool Painter::PushOpacity(const RectF& bounds, float opacity) {
-    if (target_ == nullptr || opacity_active_ || opacity >= 0.999f || opacity <= 0.001f) {
+    if (target_ == nullptr || layers_.opacity_active() || opacity >= 0.999f ||
+        opacity <= 0.001f) {
         return false;
     }
     const float width = std::max(1.0f, bounds.width());
@@ -978,14 +1160,13 @@ bool Painter::PushOpacity(const RectF& bounds, float opacity) {
         ToD2D(bounds, offset_x_, offset_y_), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         D2D1::IdentityMatrix(), std::clamp(opacity, 0.0f, 1.0f), nullptr);
     target_->PushLayer(parameters, opacity_layer_.Get());
-    opacity_active_ = true;
+    layers_.PushOpacity();
     return true;
 }
 
 void Painter::PopOpacity() {
-    if (target_ != nullptr && opacity_active_) {
+    if (target_ != nullptr && layers_.PopOpacity()) {
         target_->PopLayer();
-        opacity_active_ = false;
     }
 }
 

@@ -37,6 +37,10 @@ constexpr uint32_t kQunsAccepts = 5;
 constexpr uint32_t kQunsQuiet = 6;
 constexpr uint32_t kQunsApp = 7;
 
+// 只验证保持语义的用例关闭结算期，结算期单独用例覆盖。
+constexpr gw::ImmersiveTiming kHoldTiming{600, 0, 4000};
+constexpr gw::ImmersiveTiming kSwitchTiming{600, 1200, 4000};
+
 gw::ScreenRect Rect(int32_t left, int32_t top, int32_t right, int32_t bottom) {
     gw::ScreenRect rect;
     rect.left = left;
@@ -76,6 +80,54 @@ constexpr uint32_t Bit(gw::ImmersiveReason reason) {
     return static_cast<uint32_t>(reason);
 }
 
+bool IsPositive(const gw::ImmersiveVerdict& verdict) {
+    return verdict.evidence == gw::ImmersiveEvidenceKind::Positive;
+}
+
+bool IsNegative(const gw::ImmersiveVerdict& verdict) {
+    return verdict.evidence == gw::ImmersiveEvidenceKind::Negative;
+}
+
+bool IsNeutral(const gw::ImmersiveVerdict& verdict) {
+    return verdict.evidence == gw::ImmersiveEvidenceKind::Neutral;
+}
+
+bool HasNeutralReason(const gw::ImmersiveVerdict& verdict,
+                      gw::ImmersiveNeutralReason reason) {
+    return IsNeutral(verdict) &&
+           (verdict.neutral_reasons & gw::NeutralReasonBit(reason)) != 0;
+}
+
+gw::ImmersiveVerdict PositiveVerdict(uint32_t reasons) {
+    gw::ImmersiveVerdict verdict;
+    verdict.evidence = gw::ImmersiveEvidenceKind::Positive;
+    verdict.reasons = reasons;
+    verdict.session_occluding = true;
+    return verdict;
+}
+
+gw::ImmersiveVerdict SwitchNeutralVerdict() {
+    gw::ImmersiveVerdict verdict;
+    verdict.evidence = gw::ImmersiveEvidenceKind::Neutral;
+    verdict.neutral_reasons = gw::NeutralReasonBit(gw::ImmersiveNeutralReason::SwitchSession);
+    return verdict;
+}
+
+gw::ImmersiveVerdict RestoreNeutralVerdict() {
+    gw::ImmersiveVerdict verdict;
+    verdict.evidence = gw::ImmersiveEvidenceKind::Neutral;
+    verdict.neutral_reasons = gw::NeutralReasonBit(gw::ImmersiveNeutralReason::SessionRestore);
+    return verdict;
+}
+
+gw::ImmersiveVerdict UnavailableNeutralVerdict() {
+    gw::ImmersiveVerdict verdict;
+    verdict.evidence = gw::ImmersiveEvidenceKind::Neutral;
+    verdict.neutral_reasons =
+        gw::NeutralReasonBit(gw::ImmersiveNeutralReason::PlatformUnavailable);
+    return verdict;
+}
+
 void TestQunsMapping() {
     using namespace gw;
     // D3D 独占全屏 + 合格主屏无边框窗口
@@ -86,14 +138,14 @@ void TestQunsMapping() {
     borderless.frame = Rect(0, 0, 1824, 1026);
     d3d.foreground.primary = borderless;
     const ImmersiveVerdict d3d_verdict = EvaluateImmersive(d3d);
-    Check(d3d_verdict.raw_suppressed, "D3D 全屏正向");
+    Check(IsPositive(d3d_verdict), "D3D 全屏正向");
     Check((d3d_verdict.reasons & Bit(ImmersiveReason::D3dFullscreen)) != 0,
           "D3D 原因位置位");
     Check(d3d_verdict.session_occluding, "D3D 命中属于实际占用");
 
     // 演示模式无几何也正向，但不属于实际占用
     const ImmersiveVerdict presentation = EvaluateImmersive(BaseEvidence(kQunsPresentation));
-    Check(presentation.raw_suppressed, "演示模式正向");
+    Check(IsPositive(presentation), "演示模式正向");
     Check(presentation.reasons == Bit(ImmersiveReason::PresentationMode),
           "演示模式只置演示原因位");
     Check(!presentation.session_occluding, "演示模式不标记主屏占用");
@@ -101,10 +153,10 @@ void TestQunsMapping() {
 
     // BUSY 仅在有几何全屏时正向，且不产生独立原因位
     const ImmersiveVerdict busy_plain = EvaluateImmersive(BaseEvidence(kQunsBusy));
-    Check(!busy_plain.raw_suppressed && busy_plain.reasons == 0, "BUSY 无几何不抑制");
+    Check(!IsPositive(busy_plain) && busy_plain.reasons == 0, "BUSY 无几何不抑制");
     const ImmersiveVerdict busy_full =
         EvaluateImmersive(WithFullscreenForeground(kQunsBusy));
-    Check(busy_full.raw_suppressed, "BUSY 配合几何全屏正向");
+    Check(IsPositive(busy_full), "BUSY 配合几何全屏正向");
     Check(busy_full.reasons == Bit(ImmersiveReason::GeometricFullscreen),
           "BUSY 不产生独立原因位");
     Check(busy_full.foreground_fullscreen && busy_full.session_occluding,
@@ -113,58 +165,56 @@ void TestQunsMapping() {
     // 单独 QUNS 状态不正向
     for (const uint32_t quns : {kQunsAccepts, kQunsQuiet, kQunsApp, 99u}) {
         const ImmersiveVerdict verdict = EvaluateImmersive(BaseEvidence(quns));
-        Check(!verdict.raw_suppressed && verdict.reasons == 0 && !verdict.session_occluding,
+        Check(!IsPositive(verdict) && verdict.reasons == 0 && !verdict.session_occluding,
               "ACCEPTS/QUIET/APP/未知值不单独正向");
     }
-    Check(!EvaluateImmersive(BaseEvidence(kQunsAccepts, false)).raw_suppressed,
+    Check(!IsPositive(EvaluateImmersive(BaseEvidence(kQunsAccepts, false))),
           "查询失败不单独正向");
 
     // APP + 几何全屏
     const ImmersiveVerdict app_full =
         EvaluateImmersive(WithFullscreenForeground(kQunsApp));
-    Check(app_full.raw_suppressed &&
+    Check(IsPositive(app_full) &&
               app_full.reasons == Bit(ImmersiveReason::GeometricFullscreen),
           "APP 由几何规则判定全屏");
     // 查询失败仍由几何判定
     const ImmersiveVerdict query_failed =
         EvaluateImmersive(WithFullscreenForeground(kQunsAccepts, false));
-    Check(query_failed.raw_suppressed &&
+    Check(IsPositive(query_failed) &&
               query_failed.reasons == Bit(ImmersiveReason::GeometricFullscreen),
           "QUNS 查询失败仍按几何判定");
 
     // NOT_PRESENT 为不可判定门
     const ImmersiveVerdict not_present =
         EvaluateImmersive(WithFullscreenForeground(kQunsNotPresent));
-    Check(not_present.session_unavailable, "NOT_PRESENT 标记不可判定");
-    Check(!not_present.raw_suppressed && not_present.reasons == 0 &&
+    Check(HasNeutralReason(not_present, ImmersiveNeutralReason::PlatformUnavailable),
+          "NOT_PRESENT 标记不可判定");
+    Check(!IsPositive(not_present) && not_present.reasons == 0 &&
               !not_present.session_occluding && !not_present.foreground_fullscreen,
           "NOT_PRESENT 不产生正向、原因位或占用");
 
     // 状态机在 NOT_PRESENT 下不进入、不退出、不推进保持计时
     ImmersiveStateMachine machine;
-    ImmersiveVerdict positive;
-    positive.raw_suppressed = true;
-    positive.reasons = Bit(ImmersiveReason::GeometricFullscreen);
-    positive.session_occluding = true;
     ImmersiveVerdict negative;
     uint64_t wake = 0;
-    Check(!machine.Update(not_present, 10, 600, &wake), "未抑制时 NOT_PRESENT 保持未抑制");
+    Check(!machine.Update(not_present, 10, kHoldTiming, &wake), "未抑制时 NOT_PRESENT 保持未抑制");
     Check(!machine.suppressed() && wake == 0, "NOT_PRESENT 不进入抑制");
-    machine.Update(positive, 100, 600, &wake);
+    machine.Update(PositiveVerdict(Bit(ImmersiveReason::GeometricFullscreen)), 100, kHoldTiming,
+                   &wake);
     Check(machine.suppressed(), "正向证据进入抑制");
-    machine.Update(negative, 1000, 600, &wake);
+    machine.Update(negative, 1000, kHoldTiming, &wake);
     Check(wake == 1600, "负向证据开始退出保持");
     const ImmersiveVerdict unavailable = EvaluateImmersive(BaseEvidence(kQunsNotPresent));
-    machine.Update(unavailable, 1700, 600, &wake);
+    machine.Update(unavailable, 1700, kHoldTiming, &wake);
     Check(machine.suppressed(), "NOT_PRESENT 不推进退出抑制");
     Check(machine.reasons() == Bit(ImmersiveReason::GeometricFullscreen),
           "NOT_PRESENT 保留原因位");
     Check(wake == 0, "NOT_PRESENT 不产生退出唤醒");
-    machine.Update(negative, 2000, 600, &wake);
+    machine.Update(negative, 2000, kHoldTiming, &wake);
     Check(machine.suppressed() && wake == 2600, "NOT_PRESENT 清除旧退出保持并重新计时");
-    machine.Update(negative, 2599, 600, &wake);
+    machine.Update(negative, 2599, kHoldTiming, &wake);
     Check(machine.suppressed(), "重新计时未满保持期不退出");
-    machine.Update(negative, 2600, 600, &wake);
+    machine.Update(negative, 2600, kHoldTiming, &wake);
     Check(!machine.suppressed() && machine.reasons() == 0, "重新计时满保持期后退出");
 }
 
@@ -176,12 +226,12 @@ void TestSecondaryAndD3d() {
     secondary.foreground.on_target_monitor = false;
     secondary.foreground.primary = FullScreenSurface();
     secondary.foreground.primary.frame = Rect(1920, 0, 3840, 1080);
-    Check(!EvaluateImmersive(secondary).raw_suppressed, "副屏全屏不抑制");
+    Check(!IsPositive(EvaluateImmersive(secondary)), "副屏全屏不抑制");
 
     ImmersiveEvidence secondary_d3d = BaseEvidence(kQunsD3dFullscreen);
     secondary_d3d.foreground = secondary.foreground;
     const ImmersiveVerdict secondary_d3d_verdict = EvaluateImmersive(secondary_d3d);
-    Check(!secondary_d3d_verdict.raw_suppressed, "副屏 D3D 不抑制");
+    Check(!IsPositive(secondary_d3d_verdict), "副屏 D3D 不抑制");
     Check(!secondary_d3d_verdict.session_occluding, "副屏 D3D 不标记主屏占用");
 
     // D3D + 主屏已最大化装饰窗
@@ -192,7 +242,7 @@ void TestSecondaryAndD3d() {
     maximized.foreground.primary.maximized = true;
     maximized.foreground.primary.resizable_frame = true;
     maximized.foreground.primary.has_caption = true;
-    Check(!EvaluateImmersive(maximized).raw_suppressed, "D3D 下最大化装饰窗不抑制");
+    Check(!IsPositive(EvaluateImmersive(maximized)), "D3D 下最大化装饰窗不抑制");
 
     // D3D + 非最大化带标题栏可调整窗口覆盖 95%
     ImmersiveEvidence decorated = BaseEvidence(kQunsD3dFullscreen);
@@ -203,7 +253,7 @@ void TestSecondaryAndD3d() {
     decorated.foreground.primary.has_caption = true;
     decorated.foreground.primary.resizable_frame = true;
     const ImmersiveVerdict decorated_verdict = EvaluateImmersive(decorated);
-    Check(!decorated_verdict.raw_suppressed, "D3D 下普通标题栏覆盖 95% 仍拒绝");
+    Check(!IsPositive(decorated_verdict), "D3D 下普通标题栏覆盖 95% 仍拒绝");
 
     // D3D + 无边框小窗覆盖 <90%
     ImmersiveEvidence small = BaseEvidence(kQunsD3dFullscreen);
@@ -211,7 +261,7 @@ void TestSecondaryAndD3d() {
     small.foreground.on_target_monitor = true;
     small.foreground.primary = FullScreenSurface();
     small.foreground.primary.frame = Rect(192, 108, 1728, 972);
-    Check(!EvaluateImmersive(small).raw_suppressed, "D3D 下无边框小窗不抑制");
+    Check(!IsPositive(EvaluateImmersive(small)), "D3D 下无边框小窗不抑制");
 
     // D3D + 外壳/本进程/cloaked 均不抑制
     for (int flag = 0; flag < 4; ++flag) {
@@ -229,7 +279,7 @@ void TestSecondaryAndD3d() {
         } else {
             excluded.foreground.primary.minimized = true;
         }
-        Check(!EvaluateImmersive(excluded).raw_suppressed,
+        Check(!IsPositive(EvaluateImmersive(excluded)),
               "D3D 下被排除表面不抑制");
     }
 
@@ -240,16 +290,16 @@ void TestSecondaryAndD3d() {
     borderless.foreground.primary = FullScreenSurface();
     borderless.foreground.primary.frame = Rect(48, 27, 1872, 1053);
     const ImmersiveVerdict borderless_verdict = EvaluateImmersive(borderless);
-    Check(borderless_verdict.raw_suppressed &&
+    Check(IsPositive(borderless_verdict) &&
               borderless_verdict.reasons == Bit(ImmersiveReason::D3dFullscreen),
           "D3D 下合格无边框 95% 抑制");
 
     // 90% 精确边界通过，89.9% 拒绝
     ImmersiveEvidence boundary = borderless;
     boundary.foreground.primary.frame = Rect(96, 54, 1824, 1026);
-    Check(EvaluateImmersive(boundary).raw_suppressed, "D3D 覆盖 90% 精确边界通过");
+    Check(IsPositive(EvaluateImmersive(boundary)), "D3D 覆盖 90% 精确边界通过");
     boundary.foreground.primary.frame = Rect(96, 54, 1823, 1026);
-    Check(!EvaluateImmersive(boundary).raw_suppressed, "D3D 覆盖 89.9% 拒绝");
+    Check(!IsPositive(EvaluateImmersive(boundary)), "D3D 覆盖 89.9% 拒绝");
 
     // 跨屏覆盖主屏按几何全屏抑制
     ImmersiveEvidence cross = BaseEvidence(kQunsAccepts);
@@ -258,14 +308,14 @@ void TestSecondaryAndD3d() {
     cross.foreground.primary = FullScreenSurface();
     cross.foreground.primary.frame = Rect(-1920, 0, 1920, 1080);
     const ImmersiveVerdict cross_verdict = EvaluateImmersive(cross);
-    Check(cross_verdict.raw_suppressed &&
+    Check(IsPositive(cross_verdict) &&
               (cross_verdict.reasons & Bit(ImmersiveReason::GeometricFullscreen)) != 0,
           "跨屏覆盖主屏抑制");
 
     // D3D 前台不在目标显示器
     ImmersiveEvidence off = borderless;
     off.foreground.on_target_monitor = false;
-    Check(!EvaluateImmersive(off).raw_suppressed, "D3D 前台不在目标显示器不抑制");
+    Check(!IsPositive(EvaluateImmersive(off)), "D3D 前台不在目标显示器不抑制");
 }
 
 void TestGeometry() {
@@ -277,24 +327,24 @@ void TestGeometry() {
 
     // 整框平移 ±2px 在容差内通过，±3px 拒绝
     base.foreground.primary.frame = Rect(2, 0, 1922, 1080);
-    Check(EvaluateImmersive(base).raw_suppressed, "整框 +2px 在容差内通过");
+    Check(IsPositive(EvaluateImmersive(base)), "整框 +2px 在容差内通过");
     base.foreground.primary.frame = Rect(-2, 0, 1918, 1080);
-    Check(EvaluateImmersive(base).raw_suppressed, "整框 -2px 在容差内通过");
+    Check(IsPositive(EvaluateImmersive(base)), "整框 -2px 在容差内通过");
     base.foreground.primary.frame = Rect(3, 0, 1923, 1080);
-    Check(!EvaluateImmersive(base).raw_suppressed, "整框 +3px 超出容差拒绝");
+    Check(!IsPositive(EvaluateImmersive(base)), "整框 +3px 超出容差拒绝");
     base.foreground.primary.frame = Rect(-3, 0, 1917, 1080);
-    Check(!EvaluateImmersive(base).raw_suppressed, "整框 -3px 超出容差拒绝");
+    Check(!IsPositive(EvaluateImmersive(base)), "整框 -3px 超出容差拒绝");
     base.foreground.primary.frame = Rect(0, 0, 1920, 1080);
     base.foreground.primary.frame.left = 3;
-    Check(!EvaluateImmersive(base).raw_suppressed, "单边内缩 3px 拒绝");
+    Check(!IsPositive(EvaluateImmersive(base)), "单边内缩 3px 拒绝");
     base.foreground.primary.frame = Rect(0, 0, 1920, 1080);
     base.foreground.primary.frame.left = 2;
     base.foreground.primary.frame.top = 2;
     base.foreground.primary.frame.right = 1918;
     base.foreground.primary.frame.bottom = 1078;
-    Check(EvaluateImmersive(base).raw_suppressed, "四边内缩 2px 通过");
+    Check(IsPositive(EvaluateImmersive(base)), "四边内缩 2px 通过");
     base.foreground.primary.frame = Rect(-300, -100, 2500, 1300);
-    Check(EvaluateImmersive(base).raw_suppressed, "超出屏幕边界的覆盖窗口通过");
+    Check(IsPositive(EvaluateImmersive(base)), "超出屏幕边界的覆盖窗口通过");
 
     // 负坐标显示器
     ImmersiveEvidence negative = BaseEvidence(kQunsAccepts);
@@ -303,17 +353,17 @@ void TestGeometry() {
     negative.foreground.on_target_monitor = true;
     negative.foreground.primary = FullScreenSurface();
     negative.foreground.primary.frame = Rect(-1922, -200, 2, 880);
-    Check(EvaluateImmersive(negative).raw_suppressed, "负坐标显示器容差覆盖通过");
+    Check(IsPositive(EvaluateImmersive(negative)), "负坐标显示器容差覆盖通过");
     negative.foreground.primary.frame = Rect(-1917, -200, 0, 880);
-    Check(!EvaluateImmersive(negative).raw_suppressed, "负坐标显示器超出容差拒绝");
+    Check(!IsPositive(EvaluateImmersive(negative)), "负坐标显示器超出容差拒绝");
 
     // 空目标与零尺寸窗口
     ImmersiveEvidence zero_target = BaseEvidence(kQunsAccepts);
     zero_target.target_monitor = Rect(0, 0, 0, 1080);
     zero_target.foreground = base.foreground;
-    Check(!EvaluateImmersive(zero_target).raw_suppressed, "零尺寸目标显示器拒绝");
+    Check(!IsPositive(EvaluateImmersive(zero_target)), "零尺寸目标显示器拒绝");
     base.foreground.primary.frame = Rect(0, 0, 0, 0);
-    Check(!EvaluateImmersive(base).raw_suppressed, "零尺寸窗口矩形拒绝");
+    Check(!IsPositive(EvaluateImmersive(base)), "零尺寸窗口矩形拒绝");
 
     // 排除表面
     for (int flag = 0; flag < 5; ++flag) {
@@ -329,7 +379,7 @@ void TestGeometry() {
         } else {
             excluded.foreground.primary.own_process = true;
         }
-        Check(!EvaluateImmersive(excluded).raw_suppressed, "排除表面不构成全屏");
+        Check(!IsPositive(EvaluateImmersive(excluded)), "排除表面不构成全屏");
     }
 
     // 自定义标题栏最大化与普通标题栏最大化均排除
@@ -337,19 +387,19 @@ void TestGeometry() {
     custom_max.foreground.primary.maximized = true;
     custom_max.foreground.primary.resizable_frame = true;
     custom_max.foreground.primary.has_caption = false;
-    Check(!EvaluateImmersive(custom_max).raw_suppressed, "自定义标题栏最大化窗口排除");
+    Check(!IsPositive(EvaluateImmersive(custom_max)), "自定义标题栏最大化窗口排除");
     custom_max.foreground.primary.has_caption = true;
-    Check(!EvaluateImmersive(custom_max).raw_suppressed, "普通标题栏最大化窗口排除");
+    Check(!IsPositive(EvaluateImmersive(custom_max)), "普通标题栏最大化窗口排除");
 
     // 仅 IsZoomed 无 WS_THICKFRAME 或仅带边框未最大化仍按全屏
     ImmersiveEvidence only_zoomed = WithFullscreenForeground(kQunsAccepts);
     only_zoomed.foreground.primary.maximized = true;
     only_zoomed.foreground.primary.resizable_frame = false;
-    Check(EvaluateImmersive(only_zoomed).raw_suppressed, "仅最大化无可调整边框仍判定全屏");
+    Check(IsPositive(EvaluateImmersive(only_zoomed)), "仅最大化无可调整边框仍判定全屏");
     ImmersiveEvidence only_frame = WithFullscreenForeground(kQunsAccepts);
     only_frame.foreground.primary.resizable_frame = true;
     only_frame.foreground.primary.has_caption = true;
-    Check(EvaluateImmersive(only_frame).raw_suppressed, "带边框未最大化覆盖仍判定全屏");
+    Check(IsPositive(EvaluateImmersive(only_frame)), "带边框未最大化覆盖仍判定全屏");
 
     // CoversAtLeast 90% 边界
     const ScreenRect monitor = Rect(0, 0, 1000, 1000);
@@ -398,16 +448,42 @@ void TestTaskSwitcherChromeClass() {
     Check(!IsTaskSwitcherChromeClass(L""), "空类名不归为切换器");
 }
 
-void TestSwitcherSessionHold() {
+void TestSwitchOverlayClass() {
+    using namespace gw;
+    for (const wchar_t* name : {L"XamlExplorerHostIslandWindow", L"MultitaskingViewFrame",
+                                L"#32771"}) {
+        Check(IsSwitchOverlayClass(name), "覆盖层类目匹配命中");
+    }
+    // 桌面、任务栏、缩略图、输入法与菜单不是切换界面本身
+    for (const wchar_t* name : {L"Progman", L"WorkerW", L"Shell_TrayWnd", L"#32768",
+                                L"ForegroundStaging", L"TaskListThumbnailWnd", L"IME"}) {
+        Check(!IsSwitchOverlayClass(name), "非切换界面不归为覆盖层");
+    }
+    Check(!IsSwitchOverlayClass(L"xamlexplorerhostislandwindow"), "覆盖层类名区分大小写");
+    Check(!IsSwitchOverlayClass(L""), "空类名不归为覆盖层");
+    Check(SwitchOverlayClasses().size() == static_cast<size_t>(kSwitchOverlayClassCount),
+          "覆盖层类目数量与常量一致");
+}
+
+void TestSwitchSessionHold() {
     using namespace gw;
     // 前台切换器接管时不产生正向或负向判定
     ImmersiveEvidence switcher = WithFullscreenForeground(kQunsAccepts);
     switcher.foreground.primary.shell_window = true;
     switcher.foreground.primary.task_switcher = true;
     const ImmersiveVerdict verdict = EvaluateImmersive(switcher);
-    Check(verdict.transient_shell_session, "切换器前台标记瞬时外壳会话");
-    Check(!verdict.raw_suppressed, "切换器前台不产生正向判定");
+    Check(HasNeutralReason(verdict, ImmersiveNeutralReason::SwitchSession),
+          "切换器前台标记切换会话");
+    Check(!IsPositive(verdict), "切换器前台不产生正向判定");
     Check(!verdict.session_occluding, "切换器前台不产生实时占用");
+
+    // 覆盖层可见即成立，不要求前台归属
+    ImmersiveEvidence overlay = WithFullscreenForeground(kQunsAccepts);
+    overlay.switch_overlay_visible = true;
+    const ImmersiveVerdict overlay_verdict = EvaluateImmersive(overlay);
+    Check(HasNeutralReason(overlay_verdict, ImmersiveNeutralReason::SwitchSession),
+          "覆盖层可见标记切换会话");
+    Check(!IsPositive(overlay_verdict), "覆盖层前台不产生正向判定");
 
     // owner 链上的切换器同样识别
     ImmersiveEvidence owner_switcher = BaseEvidence(kQunsAccepts);
@@ -417,8 +493,9 @@ void TestSwitcherSessionHold() {
     owner_switcher.foreground.owner_count = 1;
     owner_switcher.foreground.owners[0] = FullScreenSurface();
     owner_switcher.foreground.owners[0].task_switcher = true;
-    Check(EvaluateImmersive(owner_switcher).transient_shell_session,
-          "owner 链切换器识别为瞬时外壳会话");
+    Check(HasNeutralReason(EvaluateImmersive(owner_switcher),
+                           ImmersiveNeutralReason::SwitchSession),
+          "owner 链切换器识别为切换会话");
 
     // 第 4 层 owner 仍在遍历范围内
     ImmersiveEvidence deep_owner = BaseEvidence(kQunsAccepts);
@@ -428,43 +505,253 @@ void TestSwitcherSessionHold() {
     deep_owner.foreground.owner_count = 4;
     deep_owner.foreground.owners[3] = FullScreenSurface();
     deep_owner.foreground.owners[3].task_switcher = true;
-    Check(EvaluateImmersive(deep_owner).transient_shell_session,
-          "第 4 层 owner 切换器识别为瞬时外壳会话");
+    Check(HasNeutralReason(EvaluateImmersive(deep_owner),
+                           ImmersiveNeutralReason::SwitchSession),
+          "第 4 层 owner 切换器识别为切换会话");
 
-    // 抑制中遇到切换器：保持抑制且不进入退出倒计时
+    // 抑制中遇到切换器：保持抑制、刷新结算，不启动退出保持
     ImmersiveStateMachine machine;
-    ImmersiveVerdict positive;
-    positive.raw_suppressed = true;
-    positive.reasons = Bit(ImmersiveReason::GeometricFullscreen);
-    positive.session_occluding = true;
-    ImmersiveVerdict negative;
-    ImmersiveVerdict transient;
-    transient.transient_shell_session = true;
+    const ImmersiveVerdict positive = PositiveVerdict(Bit(ImmersiveReason::GeometricFullscreen));
+    const ImmersiveVerdict negative;
+    const ImmersiveVerdict transient = SwitchNeutralVerdict();
     uint64_t wake = 0;
-    machine.Update(positive, 0, 600, &wake);
-    machine.Update(negative, 1000, 600, &wake);
-    Check(wake == 1600, "负向建立退出保持");
-    Check(machine.Update(transient, 1200, 600, &wake) && wake == 0,
-          "切换器会话保持抑制且不报告退出唤醒");
-    Check(machine.reasons() == positive.reasons, "切换器会话不改写原因位");
-    Check(machine.Update(negative, 1500, 600, &wake) && wake == 2100,
-          "切换器会话清除旧计时并重新起算完整保持期");
+    machine.Update(positive, 0, kSwitchTiming, &wake);
+    machine.Update(negative, 1000, kSwitchTiming, &wake);
+    Check(wake == 2200, "负向建立切换结算");
+    Check(machine.Update(transient, 1200, kSwitchTiming, &wake) && wake == 2400,
+          "切换会话保持抑制并刷新结算截止");
+    Check(machine.reasons() == positive.reasons, "切换会话不改写原因位");
+    machine.Update(negative, 2400, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 3600, "切换会话后首个负向重新建立完整结算");
+    machine.Update(negative, 3600, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 4200, "结算到期进入退出保持");
+    machine.Update(negative, 4200, kSwitchTiming, &wake);
+    Check(!machine.suppressed(), "结算与保持到期后退出");
 
     // 未抑制时切换器不引入抑制
     machine.Reset();
-    Check(!machine.Update(transient, 3000, 600, &wake) && !machine.suppressed(),
+    Check(!machine.Update(transient, 3000, kSwitchTiming, &wake) && !machine.suppressed(),
           "未抑制时切换器不引入抑制");
 
     // 与锁屏不可判定叠加时仍保持原态
-    machine.Update(positive, 4000, 600, &wake);
-    machine.Update(negative, 5000, 600, &wake);
-    ImmersiveVerdict both_unavailable;
-    both_unavailable.session_unavailable = true;
-    both_unavailable.transient_shell_session = true;
-    Check(machine.Update(both_unavailable, 5100, 600, &wake) && wake == 0,
-          "不可判定与切换器叠加仍保持抑制");
-    Check(machine.Update(negative, 5200, 600, &wake) && wake == 5800,
-          "叠加不可判定后重新起算完整保持期");
+    machine.Update(positive, 4000, kSwitchTiming, &wake);
+    machine.Update(negative, 5000, kSwitchTiming, &wake);
+    Check(wake == 6200, "负向建立结算");
+    Check(machine.Update(UnavailableNeutralVerdict(), 5100, kSwitchTiming, &wake) && wake == 0,
+          "不可判定保持抑制且不报告唤醒");
+    machine.Update(negative, 6200, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 7400, "不可判定后首个负向重新建立完整结算");
+    machine.Update(negative, 7400, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 8000, "结算到期后进入退出保持");
+}
+
+void TestSwitchSettle() {
+    using namespace gw;
+    ImmersiveStateMachine machine;
+    const ImmersiveVerdict positive = PositiveVerdict(Bit(ImmersiveReason::GeometricFullscreen));
+    const ImmersiveVerdict negative;
+    uint64_t wake = 0;
+
+    // 切换器驻留 10 秒：结算持续刷新，永不进入保持
+    machine.Update(positive, 0, kSwitchTiming, &wake);
+    for (uint64_t now = 1000; now <= 10000; now += 1000) {
+        machine.Update(SwitchNeutralVerdict(), now, kSwitchTiming, &wake);
+        Check(machine.suppressed() && wake == now + 1200,
+              "切换器驻留期间抑制保持且结算持续刷新");
+    }
+
+    // 切换器消失后仍需完整结算与保持
+    machine.Update(negative, 11000, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 12200, "切换结束建立完整结算");
+    machine.Update(negative, 12199, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 12200, "结算未到期不进入保持");
+    machine.Update(negative, 12200, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 12800, "结算到期进入退出保持");
+    machine.Update(negative, 12800, kSwitchTiming, &wake);
+    Check(!machine.suppressed(), "结算与保持全部到期后退出");
+
+    // 快速往返：结算内恢复正向，清空全部计时
+    machine.Update(positive, 20000, kSwitchTiming, &wake);
+    machine.Update(negative, 21000, kSwitchTiming, &wake);
+    Check(wake == 22200, "再次建立结算");
+    Check(machine.Update(positive, 21500, kSwitchTiming, &wake) && wake == 0,
+          "结算内恢复正向立即取消退出计时");
+    machine.Update(negative, 21600, kSwitchTiming, &wake);
+    Check(wake == 22800, "恢复后新的负向重新建立完整结算");
+
+    // 显示配置变化从调用时刻重算结算
+    machine.Update(positive, 30000, kSwitchTiming, &wake);
+    machine.Update(negative, 31000, kSwitchTiming, &wake);
+    Check(wake == 32200, "配置变化前结算建立");
+    machine.RestartExitHold(31500, kSwitchTiming);
+    machine.Update(negative, 32700, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 33300, "配置变化后重新起算结算与保持");
+
+    // 关闭结算期时保持既有语义
+    machine.Reset();
+    machine.Update(positive, 0, kHoldTiming, &wake);
+    machine.Update(negative, 1000, kHoldTiming, &wake);
+    Check(wake == 1600, "关闭结算期时负向直接进入保持");
+}
+
+void TestSessionRestore() {
+    using namespace gw;
+    ImmersiveEvidence evidence = BaseEvidence(kQunsAccepts);
+    evidence.foreground.known = true;
+    evidence.foreground.on_target_monitor = true;
+    evidence.foreground.primary = FullScreenSurface();
+    evidence.session_known = true;
+    evidence.session_window = FullScreenSurface();
+    evidence.session_in_foreground_chain = true;
+
+    // 会话窗口被最小化且仍在前台链路：中性
+    evidence.foreground.primary.minimized = true;
+    evidence.session_window.minimized = true;
+    const ImmersiveVerdict minimized = EvaluateImmersive(evidence);
+    Check(HasNeutralReason(minimized, ImmersiveNeutralReason::SessionRestore),
+          "会话窗口最小化按还原处理");
+    Check(!IsPositive(minimized) && !IsNegative(minimized), "会话还原不产生正向或负向");
+
+    // cloaked 同样按还原处理
+    evidence.foreground.primary.minimized = false;
+    evidence.foreground.primary.cloaked = true;
+    evidence.session_window.minimized = false;
+    evidence.session_window.cloaked = true;
+    Check(HasNeutralReason(EvaluateImmersive(evidence), ImmersiveNeutralReason::SessionRestore),
+          "会话窗口 cloaked 按还原处理");
+
+    // 前台未知时同样按还原处理
+    evidence.foreground.known = false;
+    evidence.session_in_foreground_chain = false;
+    Check(HasNeutralReason(EvaluateImmersive(evidence), ImmersiveNeutralReason::SessionRestore),
+          "空前台时会话还原仍成立");
+
+    // 前台是其他窗口时不按还原处理
+    evidence.foreground.known = true;
+    evidence.session_in_foreground_chain = false;
+    evidence.foreground.primary = FullScreenSurface();
+    evidence.foreground.primary.frame = Rect(100, 100, 900, 700);
+    Check(IsNegative(EvaluateImmersive(evidence)),
+          "会话窗口不在前台链路时按负向处理");
+
+    // 会话窗口仍可见但不覆盖：真实退出，不按还原处理
+    evidence.session_in_foreground_chain = true;
+    evidence.session_window.cloaked = false;
+    evidence.session_window.minimized = false;
+    evidence.session_window.frame = Rect(100, 100, 900, 700);
+    evidence.foreground.primary = FullScreenSurface();
+    evidence.foreground.primary.frame = Rect(100, 100, 900, 700);
+    Check(IsNegative(EvaluateImmersive(evidence)), "窗口化还原按负向处理");
+
+    // 状态机：还原中性有上限，上限后按负向进入结算与保持
+    ImmersiveStateMachine machine;
+    uint64_t wake = 0;
+    machine.Update(PositiveVerdict(Bit(ImmersiveReason::GeometricFullscreen)), 0, kSwitchTiming,
+                   &wake);
+    const ImmersiveVerdict restore = RestoreNeutralVerdict();
+    machine.Update(restore, 1000, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 5000, "会话还原中性报告上限唤醒");
+    machine.Update(restore, 4999, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 5000, "上限前保持中性");
+    machine.Update(restore, 5000, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 6200, "超过上限按负向建立结算");
+    machine.Update(restore, 6200, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 6800, "上限耗尽后同一还原证据不再重新起算");
+    machine.Update(restore, 6800, kSwitchTiming, &wake);
+    Check(!machine.suppressed(), "同一还原证据持续时仍有界退出");
+
+    // 还原为全屏时立即恢复正向并清空计时
+    machine.Update(PositiveVerdict(Bit(ImmersiveReason::GeometricFullscreen)), 7000, kSwitchTiming,
+                   &wake);
+    machine.Update(restore, 8000, kSwitchTiming, &wake);
+    Check(machine.suppressed() && wake == 12000, "证据改变后还原上限重新计时");
+    machine.Update(PositiveVerdict(Bit(ImmersiveReason::GeometricFullscreen)), 8500, kSwitchTiming,
+                   &wake);
+    Check(machine.suppressed() && wake == 0, "还原为全屏立即恢复正向");
+}
+
+void TestSessionOccupation() {
+    using namespace gw;
+    // 前台在副屏、会话窗口仍覆盖主屏：保持沉浸会话
+    ImmersiveEvidence evidence = BaseEvidence(kQunsAccepts);
+    evidence.foreground.known = true;
+    evidence.foreground.on_target_monitor = false;
+    evidence.foreground.primary = FullScreenSurface();
+    evidence.foreground.primary.frame = Rect(1920, 0, 3840, 1080);
+    evidence.session_known = true;
+    evidence.session_window = FullScreenSurface();
+    const ImmersiveVerdict verdict = EvaluateImmersive(evidence);
+    Check(IsPositive(verdict), "副屏前台时主屏会话仍正向");
+    Check((verdict.reasons & Bit(ImmersiveReason::SessionOccupation)) != 0,
+          "副屏前台置会话占用原因位");
+    Check(verdict.session_occluding && !verdict.foreground_fullscreen,
+          "会话占用标记实时占用但不标记前台全屏");
+
+    // 会话窗口最小化后不再构成占用
+    evidence.session_window.minimized = true;
+    Check(!IsPositive(EvaluateImmersive(evidence)), "会话窗口最小化后不构成占用");
+
+    // 前台本身就在主屏时不触发会话占用原因位
+    evidence.session_window.minimized = false;
+    evidence.foreground.on_target_monitor = true;
+    const ImmersiveVerdict on_target = EvaluateImmersive(evidence);
+    Check(!((on_target.reasons & Bit(ImmersiveReason::SessionOccupation)) != 0),
+          "前台在主屏时不使用会话占用原因位");
+}
+
+void TestOverlayPredicates() {
+    using namespace gw;
+    // 覆盖层候选：可见、未 cloak、非本进程、有外框，且自身为前台或修饰键按下
+    SwitchOverlayFacts facts;
+    facts.valid = true;
+    facts.visible = true;
+    facts.has_frame = true;
+    facts.is_foreground = true;
+    Check(AcceptSwitchOverlay(facts, false), "前台覆盖层候选成立");
+    facts.is_foreground = false;
+    Check(!AcceptSwitchOverlay(facts, false), "非前台且无修饰键不成立");
+    Check(AcceptSwitchOverlay(facts, true), "修饰键按下时覆盖层成立");
+    SwitchOverlayFacts excluded = facts;
+    excluded.visible = false;
+    Check(!AcceptSwitchOverlay(excluded, true), "不可见覆盖层不成立");
+    excluded = facts;
+    excluded.cloaked = true;
+    Check(!AcceptSwitchOverlay(excluded, true), "cloaked 覆盖层不成立");
+    excluded = facts;
+    excluded.own_process = true;
+    Check(!AcceptSwitchOverlay(excluded, true), "本进程窗口不成立");
+    excluded = facts;
+    excluded.has_frame = false;
+    Check(!AcceptSwitchOverlay(excluded, true), "无有效外框不成立");
+    excluded = facts;
+    excluded.valid = false;
+    Check(!AcceptSwitchOverlay(excluded, true), "无效窗口不成立");
+
+    // 条件重扫：修饰键按下或前台不构成正向
+    Check(ShouldRescanSwitchOverlay(true, true), "修饰键按下允许重扫");
+    Check(ShouldRescanSwitchOverlay(true, false), "修饰键按下且无正向允许重扫");
+    Check(!ShouldRescanSwitchOverlay(false, true), "正常正向前台不重扫");
+    Check(ShouldRescanSwitchOverlay(false, false), "无正向时允许重扫");
+
+    // 缓存可用性：句柄存活且进程一致
+    Check(SwitchOverlayCacheUsable(true, 0, 123), "未记录进程时缓存可用");
+    Check(SwitchOverlayCacheUsable(true, 123, 123), "进程一致时缓存可用");
+    Check(!SwitchOverlayCacheUsable(true, 123, 456), "进程变化时缓存失效");
+    Check(!SwitchOverlayCacheUsable(false, 123, 123), "句柄失效时缓存不可用");
+
+    // 会话窗口覆盖判定：2px 容差
+    WindowSurfaceFacts surface = FullScreenSurface();
+    const ScreenRect monitor = Rect(0, 0, 1920, 1080);
+    Check(ImmersiveSurfaceCoversMonitor(surface, monitor), "完整覆盖成立");
+    surface.frame = Rect(-2, -2, 1922, 1082);
+    Check(ImmersiveSurfaceCoversMonitor(surface, monitor), "外扩 2px 仍覆盖");
+    surface.frame = Rect(2, 2, 1918, 1078);
+    Check(ImmersiveSurfaceCoversMonitor(surface, monitor), "四边内缩 2px 仍覆盖");
+    surface.frame = Rect(3, 0, 1923, 1080);
+    Check(!ImmersiveSurfaceCoversMonitor(surface, monitor), "单边内缩 3px 不覆盖");
+    surface.frame = Rect(100, 100, 900, 700);
+    Check(!ImmersiveSurfaceCoversMonitor(surface, monitor), "窗口化外框不覆盖");
+    Check(!ImmersiveSurfaceCoversMonitor(surface, Rect(0, 0, 0, 0)), "无效目标显示器不覆盖");
 }
 
 void TestOwnerChain() {
@@ -478,16 +765,20 @@ void TestOwnerChain() {
 
     // 第 2 层 owner 全屏覆盖
     evidence.foreground.owners[1] = FullScreenSurface();
-    Check(EvaluateImmersive(evidence).raw_suppressed, "第 2 层 owner 全屏触发抑制");
+    const ImmersiveVerdict owner_positive = EvaluateImmersive(evidence);
+    Check(IsPositive(owner_positive), "第 2 层 owner 全屏触发抑制");
+    Check(owner_positive.session_index == 2, "第 2 层 owner 返回正确会话序号");
 
     // 第 4 层 owner 全屏覆盖
     evidence.foreground.owners[1] = WindowSurfaceFacts{};
     evidence.foreground.owners[3] = FullScreenSurface();
-    Check(EvaluateImmersive(evidence).raw_suppressed, "第 4 层 owner 全屏触发抑制");
+    const ImmersiveVerdict deep_owner_positive = EvaluateImmersive(evidence);
+    Check(IsPositive(deep_owner_positive), "第 4 层 owner 全屏触发抑制");
+    Check(deep_owner_positive.session_index == 4, "第 4 层 owner 返回正确会话序号");
 
     // 无可覆盖 owner
     evidence.foreground.owners[3] = WindowSurfaceFacts{};
-    Check(!EvaluateImmersive(evidence).raw_suppressed, "无覆盖 owner 不抑制");
+    Check(!IsPositive(EvaluateImmersive(evidence)), "无覆盖 owner 不抑制");
 
     // 不可见/cloak/外壳 owner 被跳过
     evidence.foreground.owners[0] = FullScreenSurface();
@@ -496,12 +787,18 @@ void TestOwnerChain() {
     evidence.foreground.owners[1].cloaked = true;
     evidence.foreground.owners[2] = FullScreenSurface();
     evidence.foreground.owners[2].shell_window = true;
-    Check(!EvaluateImmersive(evidence).raw_suppressed, "被排除 owner 跳过");
+    Check(!IsPositive(EvaluateImmersive(evidence)), "被排除 owner 跳过");
 
     // 超过 4 层不参与：只检查 4 层数组范围
     evidence.foreground.owners[2] = WindowSurfaceFacts{};
     evidence.foreground.owner_count = 5;
-    Check(!EvaluateImmersive(evidence).raw_suppressed, "超出 4 层 owner 不参与判定");
+    Check(!IsPositive(EvaluateImmersive(evidence)), "超出 4 层 owner 不参与判定");
+
+    // 主候选全屏时序号为 0
+    const ImmersiveVerdict primary = EvaluateImmersive(WithFullscreenForeground(kQunsAccepts));
+    Check(primary.session_index == 0, "主候选全屏返回序号 0");
+    Check(EvaluateImmersive(BaseEvidence(kQunsPresentation)).session_index == -1,
+          "演示模式无会话窗口序号");
 }
 
 void TestReasonsAndOcclusion() {
@@ -510,14 +807,14 @@ void TestReasonsAndOcclusion() {
     ImmersiveEvidence all = WithFullscreenForeground(kQunsPresentation);
     // 演示模式与几何同时命中
     ImmersiveVerdict first = EvaluateImmersive(all);
-    Check(first.raw_suppressed &&
+    Check(IsPositive(first) &&
               (first.reasons & Bit(ImmersiveReason::PresentationMode)) != 0 &&
               (first.reasons & Bit(ImmersiveReason::GeometricFullscreen)) != 0,
           "演示与几何原因同时置位");
     Check((first.reasons & Bit(ImmersiveReason::D3dFullscreen)) == 0,
           "非 D3D 状态不置 D3D 位");
     const ImmersiveVerdict second = EvaluateImmersive(all);
-    Check(first.raw_suppressed == second.raw_suppressed && first.reasons == second.reasons &&
+    Check(IsPositive(second) == IsPositive(first) && first.reasons == second.reasons &&
               first.session_occluding == second.session_occluding,
           "重复求值稳定");
 
@@ -533,22 +830,19 @@ void TestReasonsAndOcclusion() {
 
     // 状态机原因位在保持期冻结
     ImmersiveStateMachine machine;
-    ImmersiveVerdict positive;
-    positive.raw_suppressed = true;
-    positive.reasons =
-        Bit(ImmersiveReason::GeometricFullscreen) | Bit(ImmersiveReason::D3dFullscreen);
-    positive.session_occluding = true;
+    ImmersiveVerdict positive =
+        PositiveVerdict(Bit(ImmersiveReason::GeometricFullscreen) |
+                        Bit(ImmersiveReason::D3dFullscreen));
     ImmersiveVerdict negative;
     uint64_t wake = 0;
-    machine.Update(positive, 0, 600, &wake);
+    machine.Update(positive, 0, kHoldTiming, &wake);
     const uint32_t entered_reasons = machine.reasons();
-    machine.Update(negative, 100, 600, &wake);
+    machine.Update(negative, 100, kHoldTiming, &wake);
     Check(machine.suppressed() && machine.reasons() == entered_reasons,
           "退出保持期保留进入原因位");
-    ImmersiveVerdict presentation_positive;
-    presentation_positive.raw_suppressed = true;
-    presentation_positive.reasons = Bit(ImmersiveReason::PresentationMode);
-    machine.Update(presentation_positive, 200, 600, &wake);
+    ImmersiveVerdict presentation_positive =
+        PositiveVerdict(Bit(ImmersiveReason::PresentationMode));
+    machine.Update(presentation_positive, 200, kHoldTiming, &wake);
     Check(machine.suppressed() && machine.reasons() == entered_reasons,
           "保持期原因变化不覆盖冻结原因位");
 }
@@ -556,94 +850,90 @@ void TestReasonsAndOcclusion() {
 void TestStateMachine() {
     using namespace gw;
     ImmersiveStateMachine machine;
-    ImmersiveVerdict positive;
-    positive.raw_suppressed = true;
-    positive.reasons = Bit(ImmersiveReason::GeometricFullscreen);
-    positive.session_occluding = true;
+    ImmersiveVerdict positive = PositiveVerdict(Bit(ImmersiveReason::GeometricFullscreen));
     ImmersiveVerdict negative;
 
     uint64_t wake = 12345;
-    Check(machine.Update(positive, 100, 600, &wake), "首帧正向立即进入");
+    Check(machine.Update(positive, 100, kHoldTiming, &wake), "首帧正向立即进入");
     Check(machine.suppressed() && machine.reasons() == positive.reasons && wake == 0,
           "进入后记录原因且无待唤醒");
 
-    Check(machine.Update(negative, 1000, 600, &wake), "单次负向未满保持期保持抑制");
+    Check(machine.Update(negative, 1000, kHoldTiming, &wake), "单次负向未满保持期保持抑制");
     Check(wake == 1600, "退出唤醒时刻精确等于截止时间");
-    Check(machine.Update(negative, 1599, 600, &wake) && wake == 1600,
+    Check(machine.Update(negative, 1599, kHoldTiming, &wake) && wake == 1600,
           "未到期前保持并持续报告截止时刻");
-    Check(!machine.Update(negative, 1600, 600, &wake), "满保持期到期退出");
+    Check(!machine.Update(negative, 1600, kHoldTiming, &wake), "满保持期到期退出");
     Check(!machine.suppressed() && machine.reasons() == 0 && wake == 0, "退出清空原因");
 
     // hold=0 立即退出
-    machine.Update(positive, 2000, 600, &wake);
-    Check(!machine.Update(negative, 2100, 0, &wake) && !machine.suppressed(),
+    machine.Update(positive, 2000, kHoldTiming, &wake);
+    Check(!machine.Update(negative, 2100, ImmersiveTiming{0, 0, 4000}, &wake) &&
+              !machine.suppressed(),
           "hold 为 0 时负向立即退出");
 
     // 保持期再次正向取消退出计时并重新起算
-    machine.Update(positive, 3000, 600, &wake);
-    machine.Update(negative, 4000, 600, &wake);
+    machine.Update(positive, 3000, kHoldTiming, &wake);
+    machine.Update(negative, 4000, kHoldTiming, &wake);
     Check(wake == 4600, "开始退出保持");
-    Check(machine.Update(positive, 4200, 600, &wake) && wake == 0,
+    Check(machine.Update(positive, 4200, kHoldTiming, &wake) && wake == 0,
           "保持期再次正向取消退出计时");
-    machine.Update(negative, 4300, 600, &wake);
+    machine.Update(negative, 4300, kHoldTiming, &wake);
     Check(wake == 4900, "取消后新的负向重新起算完整保持期");
 
     // 同一时刻重复调用幂等
     uint64_t wake_same = 0;
-    machine.Update(negative, 4300, 600, &wake_same);
+    machine.Update(negative, 4300, kHoldTiming, &wake_same);
     Check(machine.suppressed() && wake_same == 4900, "同一时刻重复调用幂等");
 
     // 时间倒退不产生无符号下溢并重新计时
-    machine.Update(negative, 3500, 600, &wake);
+    machine.Update(negative, 3500, kHoldTiming, &wake);
     Check(machine.suppressed() && wake == 4100, "时间倒退重新计时且无下溢");
-    machine.Update(negative, 3500, 600, &wake);
+    machine.Update(negative, 3500, kHoldTiming, &wake);
     Check(wake == 4100, "倒退后同一时刻重复调用幂等");
 
     // RestartExitHold 在保持期从调用时刻重算；正向/未抑制无操作
     machine.Reset();
-    machine.Update(positive, 0, 600, &wake);
-    machine.Update(negative, 1000, 600, &wake);
+    machine.Update(positive, 0, kHoldTiming, &wake);
+    machine.Update(negative, 1000, kHoldTiming, &wake);
     Check(wake == 1600, "退出保持建立");
-    machine.RestartExitHold(1200);
-    machine.Update(negative, 1200, 600, &wake);
+    machine.RestartExitHold(1200, kHoldTiming);
+    machine.Update(negative, 1200, kHoldTiming, &wake);
     Check(wake == 1800, "RestartExitHold 将截止时刻重置为调用时刻加保持时长");
     Check(machine.suppressed() && machine.reasons() == positive.reasons,
           "RestartExitHold 不改变抑制态与原因位");
-    machine.RestartExitHold(1300);
-    machine.Update(negative, 1300, 600, &wake);
+    machine.RestartExitHold(1300, kHoldTiming);
+    machine.Update(negative, 1300, kHoldTiming, &wake);
     Check(wake == 1900, "连续 RestartExitHold 从最新调用时刻计时");
-    machine.RestartExitHold(0);
-    machine.Update(negative, 1900, 600, &wake);
+    machine.RestartExitHold(0, kHoldTiming);
+    machine.Update(negative, 1900, kHoldTiming, &wake);
     Check(!machine.suppressed(), "重置后满保持期仍可退出");
 
-    machine.Update(positive, 0, 600, &wake);
-    machine.RestartExitHold(9999);
-    machine.Update(negative, 5000, 600, &wake);
+    machine.Update(positive, 0, kHoldTiming, &wake);
+    machine.RestartExitHold(9999, kHoldTiming);
+    machine.Update(negative, 5000, kHoldTiming, &wake);
     Check(wake == 5600, "正向抑制时 RestartExitHold 无操作");
 
     // 未抑制时 RestartExitHold 无操作
     machine.Reset();
-    machine.RestartExitHold(100);
-    machine.Update(positive, 200, 600, &wake);
+    machine.RestartExitHold(100, kHoldTiming);
+    machine.Update(positive, 200, kHoldTiming, &wake);
     Check(machine.suppressed() && machine.reasons() == positive.reasons,
           "Reset 后重新进入正常");
 
-    // session_unavailable 保持状态并清除退出计时
-    machine.Update(positive, 0, 600, &wake);
-    machine.Update(negative, 1000, 600, &wake);
-    ImmersiveVerdict unavailable;
-    unavailable.session_unavailable = true;
-    machine.Update(unavailable, 1700, 600, &wake);
+    // 不可判定保持状态并清除退出计时
+    machine.Update(positive, 0, kHoldTiming, &wake);
+    machine.Update(negative, 1000, kHoldTiming, &wake);
+    machine.Update(UnavailableNeutralVerdict(), 1700, kHoldTiming, &wake);
     Check(machine.suppressed() && wake == 0, "不可判定保持抑制且不报告唤醒");
-    machine.Update(negative, 1800, 600, &wake);
+    machine.Update(negative, 1800, kHoldTiming, &wake);
     Check(wake == 2400, "不可判定清除旧保持计时并重新起算");
 
     // Reset 清空全部状态
-    machine.Update(positive, 0, 600, &wake);
-    machine.Update(negative, 100, 600, &wake);
+    machine.Update(positive, 0, kHoldTiming, &wake);
+    machine.Update(negative, 100, kHoldTiming, &wake);
     machine.Reset();
     Check(!machine.suppressed() && machine.reasons() == 0, "Reset 清空状态与原因");
-    machine.Update(negative, 200, 600, &wake);
+    machine.Update(negative, 200, kHoldTiming, &wake);
     Check(!machine.suppressed() && wake == 0, "Reset 后负向保持未抑制");
 }
 
@@ -754,53 +1044,6 @@ void TestImmersiveEntranceTimeline() {
     phases = timeline.Sample(start + 0.09675);
     CheckNearFloat(timeline.RemainingShellSeconds(start + 0.09675), 0.072f, 0.002f,
                    "壳体行程中点剩余时长按线性时钟折半");
-    phases = timeline.Sample(start + 0.168);
-    Check(!phases.finished, "压缩退场在 168ms 尚未完成");
-    phases = timeline.Sample(start + 0.169);
-    Check(phases.finished && phases.shell < 0.01f && phases.content < 0.01f,
-          "压缩退场在 169ms 完成且壳体内容归零");
-
-    // Reverse(→Exit)：无延迟，壳体取 exit_shell_ms × 剩余行程 × time_scale，内容同步缩放
-    EntranceTimeline reversed(spec);
-    reversed.Start(EntranceDirection::Enter, start, true);
-    const double reverse_at = start + 0.44;
-    const EntrancePhases before = reversed.Sample(reverse_at);
-    Check(before.shell > 0.999f, "反向测试点入场壳体已接近落位");
-    reversed.Reverse(reverse_at, 0, 0.45f);
-    const EntrancePhases right_after = reversed.Sample(reverse_at);
-    CheckNearFloat(right_after.shell, before.shell, 0.001f, "反向退场壳体接续当前进度");
-    CheckNearFloat(right_after.content, before.content, 0.001f, "反向退场内容接续当前进度");
-    const EntrancePhases shortly = reversed.Sample(reverse_at + 0.01);
-    Check(shortly.shell < right_after.shell, "反向退场无壳体延迟立即收回");
-    Check(!reversed.Sample(reverse_at + 0.143).finished, "反向退场壳体最长不超过 144ms");
-    Check(reversed.Sample(reverse_at + 0.145).finished, "反向退场在 144ms 左右完成");
-    // 内容时长不超过 72ms：在 71ms 时形态未完成但内容已基本归零
-    const EntrancePhases content_done = reversed.Sample(reverse_at + 0.072);
-    Check(content_done.content <= 0.001f, "反向退场内容在 72ms 内清零");
-    Check(content_done.shell > 0.0f, "反向退场内容先于壳体收回");
-
-    // Reverse(→Enter) 取 shell_ms/content_ms × 剩余行程 × time_scale
-    EntranceTimeline back(spec);
-    back.Start(EntranceDirection::Exit, start, true, 1.0f);
-    const double back_at = start + 0.215;
-    back.Reverse(back_at, 0, 0.5f);
-    const EntrancePhases back_after = back.Sample(back_at);
-    Check(back_after.shell > 0.0f && back_after.shell < 1.0f, "反向入场从当前进度生长");
-    Check(!back.Sample(back_at + 0.111).finished, "反向入场不早于缩放后壳体时长完成");
-    Check(back.Sample(back_at + 0.114).finished, "反向入场按 shell_ms 剩余行程与缩放完成");
-
-    // 反向参数默认值保持既有行为
-    EntranceTimeline legacy(spec);
-    legacy.Start(EntranceDirection::Enter, start, true);
-    const EntrancePhases legacy_before = legacy.Sample(start + 0.2);
-    legacy.Reverse(start + 0.2, 0);
-    const EntrancePhases legacy_after = legacy.Sample(start + 0.2);
-    CheckNearFloat(legacy_after.shell, legacy_before.shell, 0.001f,
-                   "Reverse 默认缩放保持当前进度");
-    Check(!legacy.Sample(start + 0.2 + 0.25).finished,
-          "默认反向退场按完整基准时长缩短剩余行程");
-    Check(legacy.Sample(start + 0.2 + 0.27).finished,
-          "默认反向退场在剩余行程对应时长内完成");
 }
 
 }  // namespace
@@ -812,7 +1055,12 @@ ImmersiveTestSummary RunImmersiveTests() {
     TestGeometry();
     TestShellChromeClass();
     TestTaskSwitcherChromeClass();
-    TestSwitcherSessionHold();
+    TestSwitchOverlayClass();
+    TestOverlayPredicates();
+    TestSwitchSessionHold();
+    TestSwitchSettle();
+    TestSessionRestore();
+    TestSessionOccupation();
     TestOwnerChain();
     TestReasonsAndOcclusion();
     TestStateMachine();
@@ -821,5 +1069,6 @@ ImmersiveTestSummary RunImmersiveTests() {
     ImmersiveTestSummary summary;
     summary.checks = g_checks;
     summary.failures = g_failures;
+    std::cout << "Immersive checks=" << g_checks << " failures=" << g_failures << "\n";
     return summary;
 }

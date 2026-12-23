@@ -3,10 +3,9 @@
 
 #include "base/log.h"
 #include "base/win_util.h"
+#include "platform/desktop/window_state.h"
 #include "ui/core/motion/frame_clock.h"
 #include "ui/core/geometry/geometry.h"
-
-#include <dwmapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -14,18 +13,10 @@
 namespace gw {
 namespace {
 
-// 可注册实时缩略图的条件：窗口可见且未被 DWM cloak。
+// 可注册实时缩略图的条件：窗口存在、可见且未被 DWM cloak；口径统一来自 window_state。
 // 比例由 DWM 实际源尺寸决定，这里不再读取客户区，避免最小化缓存帧等场景的比例误判。
 bool SourceEligible(HWND hwnd) {
-    if (hwnd == nullptr || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
-        return false;
-    }
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
-        cloaked != 0) {
-        return false;
-    }
-    return true;
+    return IsWindowRenderable(hwnd);
 }
 
 }  // namespace
@@ -100,11 +91,24 @@ bool PreviewWindow::Present(const DockApp& app,
     // 先清理上一场会话的宿主，再测量：测量得到的宿主直接供展示复用，避免重复注册
     thumbs_.ReleaseAll();
     MeasureVisibleSources();
+    // 首帧比例必须来自真实测量：任一可见源仍未测得时宁可回退提示，
+    // 也不得以 16:9 兜底尺寸进入首次可视布局
+    const int visible = std::min(static_cast<int>(windows_.size()),
+                                 PreviewVisibleCards(std::max(0.0f, WorkWidthDip())));
+    for (int i = 0; i < visible; ++i) {
+        const HWND hwnd = windows_[static_cast<size_t>(i)].hwnd;
+        SIZE known{};
+        if (source_sizes_.find(hwnd) == source_sizes_.end() && !thumbs_.KnownSize(hwnd, &known)) {
+            // 测量失败不展示：已挂载的隐藏宿主立即释放，避免预览未开却常驻缩略图关系
+            thumbs_.ReleaseAll();
+            return false;
+        }
+    }
     RebuildLayout();
     ApplyBounds();
     open_ = true;
     hosts_shown_ = false;
-    RevealFadeIn(POINT{anchor_.x, final_rect().bottom}, 0.30f);
+    Show(MakeRevealRequest(POINT{anchor_.x, final_rect().bottom}, 1.0f, false, 0.30f));
     return true;
 }
 
@@ -196,9 +200,9 @@ void PreviewWindow::Dismiss(bool immediate) {
     marquee_probe_ = false;
     ClearHover();
     if (immediate) {
-        RevealOutNow();
+        Exit(MakeExitRequest(MotionKind::Reveal, 0.0f, 0, true));
     } else {
-        RevealOut();
+        Exit(MakeExitRequest(MotionKind::Reveal));
     }
 }
 
@@ -278,7 +282,14 @@ void PreviewWindow::RebuildLayout() {
     sources.reserve(windows_.size());
     for (const auto& entry : windows_) {
         const auto found = source_sizes_.find(entry.hwnd);
-        sources.push_back(found != source_sizes_.end() ? found->second : SIZE{1920, 1080});
+        if (found != source_sizes_.end()) {
+            sources.push_back(found->second);
+            continue;
+        }
+        // 未测得的可见源优先沿用该窗口上次可信尺寸；仍无证据时才使用默认比例，
+        // 该兜底不会进入首帧（Present 已保证首帧全部测得）
+        SIZE known{};
+        sources.push_back(thumbs_.KnownSize(entry.hwnd, &known) ? known : SIZE{1920, 1080});
     }
     layout_ = ComputePreviewLayout(sources, scroll_offset_,
                                    std::max(0.0f, WorkWidthDip()));
@@ -309,7 +320,7 @@ void PreviewWindow::ApplyBounds() {
         top = work_top;
     }
     // 纯标题刷新不应该反复提交同一几何：只有位置尺寸真的变化才重设窗口
-    if (presence() == Presence::Hidden || presence() == Presence::Shown) {
+    if (presence_axes_state() == PresenceState::Hidden || presence_axes_state() == PresenceState::Shown) {
         const RECT current = final_rect();
         const RECT next{x, top, x + width, top + height};
         if (EqualRect(&current, &next) != FALSE) {

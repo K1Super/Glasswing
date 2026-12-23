@@ -88,19 +88,15 @@ void NotifyDeviceLost(Graphics& graphics, CompositedWindow* initiator) {
 
 void CompositedWindow::ReleaseDeviceResources() {
     painter_.reset();
-    // 合成器后端与图形设备代际绑定：设备丢失时必须连目标与表面一起重建
-    compositor_surface_.reset();
-    surface_.Reset();
+    ReleaseSurfaceResources();
     visual_.Reset();
     target_.Reset();
-    surface_width_ = 0;
-    surface_height_ = 0;
     device_generation_ = 0;
 }
 
 void CompositedWindow::CancelDeviceRetry() {
     if (hwnd_ != nullptr) {
-        KillTimer(hwnd_, kDeviceRetryTimerId);
+        KillTimer(hwnd_, window_timers::kDeviceRetry);
     }
 }
 
@@ -112,7 +108,7 @@ void CompositedWindow::ScheduleDeviceRetry(unsigned delay_ms) {
     if (IsWindowVisible(hwnd_) == FALSE || DefersRender()) {
         return;
     }
-    SetTimer(hwnd_, kDeviceRetryTimerId, delay_ms, nullptr);
+    SetTimer(hwnd_, window_timers::kDeviceRetry, delay_ms, nullptr);
 }
 
 void CompositedWindow::OnDeviceRestored() {

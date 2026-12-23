@@ -1,0 +1,204 @@
+// 灵动岛十域状态的复位实现：纯字段操作，不触碰窗口、定时器或协作者。
+#include "ui/island/island_state.h"
+
+#include <algorithm>
+
+namespace gw {
+
+namespace {
+
+bool IsHard(const DeferredCommand& command) {
+    return command.kind == DeferredCommand::Kind::HardHide ||
+           command.kind == DeferredCommand::Kind::QuitBegin;
+}
+
+bool IsHide(const DeferredCommand& command) {
+    return command.kind == DeferredCommand::Kind::ExitHide ||
+           command.kind == DeferredCommand::Kind::PlainHide;
+}
+
+}  // namespace
+
+void DeferredQueue::Push(DeferredCommand command) {
+    if (IsHard(command)) {
+        // 硬隐藏与退出是终态：作废此前全部待定边沿，并拒绝之后的恢复
+        commands_.clear();
+        commands_.push_back(command);
+        return;
+    }
+    if (command.kind == DeferredCommand::Kind::Restore) {
+        for (const auto& pending : commands_) {
+            if (IsHard(pending)) {
+                return;
+            }
+        }
+        // 恢复取消此前所有未结算的隐藏命令，包括沉浸抑制隐藏
+        commands_.erase(std::remove_if(commands_.begin(), commands_.end(),
+                                       [](const DeferredCommand& pending) {
+                                           return IsHide(pending) ||
+                                                  pending.kind ==
+                                                      DeferredCommand::Kind::ImmersionHide;
+                                       }),
+                        commands_.end());
+        commands_.push_back(command);
+        return;
+    }
+    if (IsHide(command)) {
+        // 隐藏放弃待定恢复，并且同类隐藏只保留最后一次的时长
+        commands_.erase(std::remove_if(commands_.begin(), commands_.end(),
+                                       [](const DeferredCommand& pending) {
+                                           return pending.kind == DeferredCommand::Kind::Restore;
+                                       }),
+                        commands_.end());
+        commands_.erase(std::remove_if(commands_.begin(), commands_.end(), IsHide), commands_.end());
+        commands_.push_back(command);
+        return;
+    }
+    commands_.push_back(command);
+}
+
+bool DeferredQueue::Resolve(DeferredCommand* command) {
+    if (commands_.empty() || command == nullptr) {
+        return false;
+    }
+    const auto pick = [this](auto predicate) -> const DeferredCommand* {
+        for (auto it = commands_.rbegin(); it != commands_.rend(); ++it) {
+            if (predicate(*it)) {
+                return &*it;
+            }
+        }
+        return nullptr;
+    };
+    const DeferredCommand* selected = pick(IsHard);
+    if (selected == nullptr) {
+        selected = pick(IsHide);
+    }
+    if (selected == nullptr) {
+        selected = pick([](const DeferredCommand& pending) {
+            return pending.kind == DeferredCommand::Kind::ImmersionHide;
+        });
+    }
+    if (selected == nullptr) {
+        selected = pick([](const DeferredCommand& pending) {
+            return pending.kind == DeferredCommand::Kind::Restore;
+        });
+    }
+    if (selected != nullptr) {
+        *command = *selected;
+    }
+    commands_.clear();
+    return selected != nullptr;
+}
+
+void PresentationState::Reset(ResetKind kind) {
+    deferred_.Clear();
+    morphing_ = false;
+    morph_t_ = 1.0f;
+    state_ = IslandState::Compact;
+    from_state_ = IslandState::Compact;
+    to_state_ = IslandState::Compact;
+    metrics_ = MetricsFor(IslandState::Compact);
+    metrics_from_ = metrics_;
+    if (kind == ResetKind::Compact) {
+        dock_hidden_ = 0.0f;
+        dock_hidden_target_ = 0.0f;
+        theme_apply_deferred_ = false;
+    } else {
+        // 抑制与硬隐藏必须停下入场/退场时间线，避免隐藏后仍推进壳体动画
+        exit_slide_pending_ = false;
+        entrance_.Stop();
+    }
+    if (kind == ResetKind::Hidden) {
+        visible_ = false;
+    }
+}
+
+void GestureState::Reset(ResetKind) {
+    pressed_hit_ = {};
+    pressed_ = false;
+    press_inside_ = false;
+    press_x_ = 0.0f;
+    press_y_ = 0.0f;
+    press_scroll_ = 0.0f;
+    pressed_file_.clear();
+    dragging_scroll_ = false;
+    outside_seen_ = false;
+    seeking_ = false;
+    hover_.Reset();
+    hover_id_ = -1;
+    hover_row_ = -1;
+    cursor_inside_ = false;
+    hover_enter_armed_ = false;
+    hover_leave_armed_ = false;
+    hover_audit_armed_ = false;
+    hover_intent_valid_ = false;
+    hover_inside_since_ = 0.0;
+    peek_suppressed_ = false;
+    top_hot_zone_ = false;
+    resume_hover_guard_ = false;
+}
+
+void SignalState::Reset(ResetKind) {
+    signal_phase_ = SignalPhase::Idle;
+    signal_notice_ = {};
+    signal_text_ = {};
+    signal_prev_text_ = {};
+    signal_prev_title_alpha_ = 0.0f;
+    signal_prev_detail_alpha_ = 0.0f;
+    signal_prev_title_shift_ = 0.0f;
+    signal_prev_detail_shift_ = 0.0f;
+    signal_enter_started_ = 0.0;
+    signal_text_started_ = 0.0;
+    signal_hold_until_ = 0.0;
+    signal_exit_started_ = 0.0;
+    signal_exit_start_ = SignalFrame{};
+    pending_slot_.Clear();
+    signal_has_pending_ = false;
+    woke_for_signal_ = false;
+    signal_interacted_ = false;
+    morph_from_signal_ = false;
+    signal_snapshot_ = {};
+    has_pending_state_after_handoff_ = false;
+    pending_state_after_handoff_ = IslandState::Compact;
+}
+
+void FeedbackState::Reset(ResetKind) {
+    copied_id_ = 0;
+    copied_until_ = 0.0;
+    copied_shot_id_ = 0;
+    copied_shot_until_ = 0.0;
+}
+
+void ContentState::Reset(ResetKind) {
+    for (int i = 0; i < kIslandTabCount; ++i) {
+        scroll_[i] = 0.0f;
+        scroll_target_[i] = 0.0f;
+    }
+    scroll_velocity_ = 0.0f;
+    tab_transition_active_ = false;
+}
+
+void DropState::Reset(ResetKind kind) {
+    drag_out_blocked_ = false;
+    drag_tab_switched_ = false;
+    drag_previous_tab_ = IslandTab::Media;
+    if (kind != ResetKind::Compact) {
+        // 抑制与硬隐藏期间的拖入必须一并作废，除拖出会话外不留任何残留
+        drop_active_ = false;
+        drop_acceptable_ = false;
+        drop_paths_.clear();
+    }
+}
+
+void MediaState::Reset(ResetKind kind, bool has_artwork) {
+    pending_seek_seconds_ = -1.0;
+    pending_seek_until_ = 0.0;
+    if (kind == ResetKind::Compact) {
+        artwork_span_target_ = has_artwork ? 1.0f : 0.0f;
+        artwork_span_ = artwork_span_target_;
+        artwork_span_from_ = artwork_span_;
+        artwork_span_started_ = 0.0;
+    }
+}
+
+}  // namespace gw

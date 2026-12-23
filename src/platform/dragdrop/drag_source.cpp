@@ -203,9 +203,10 @@ public:
         if (format == nullptr || medium == nullptr) {
             return E_INVALIDARG;
         }
-        const CLIPFORMAT performed =
+        // 剪贴板格式注册是进程级幂等操作：只注册一次，避免每次 SetData 重复查询
+        static const CLIPFORMAT performed =
             static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PERFORMEDDROPEFFECT));
-        const CLIPFORMAT pastes =
+        static const CLIPFORMAT pastes =
             static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PASTESUCCEEDED));
         if (format->cfFormat == performed || format->cfFormat == pastes) {
             // 回执只记录取值，介质立即归还；是否代为删除由 Run 统一裁决

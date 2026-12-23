@@ -1,5 +1,9 @@
 #pragma once
 
+// 布局度量已迁至 ui/core/metrics/layout_metrics.h；此处保留包含作为迁移桥，
+// 使既有 metric:: 调用点无需同时改动。新代码应直接包含度量头文件。
+#include "ui/core/metrics/layout_metrics.h"
+
 #include <d2d1.h>
 
 #include <cstdint>
@@ -7,7 +11,7 @@
 
 namespace gw {
 
-enum class ThemeKind { Glass, Frost, Adaptive, Reflection };
+enum class ThemeKind { Glass, Frost, Adaptive, Reflection, Prism };
 // 材质明度极性：Dark 为深色材质配浅墨，Light 为浅色材质配深墨。
 enum class Tone { Dark, Light };
 // 同一主题在不同表面使用不同内容密度与遮盖上限，绘制层只消费解析后的令牌。
@@ -24,10 +28,21 @@ struct SceneSample {
     std::uint64_t stamp_ms{0};
 };
 
+// 玻璃胶囊质感令牌：三段渐变（起点高光 → 状态底色 → 终点染色）与内沿上下高光。
+// 非玻璃胶囊主题的高光与染色保持全透明，绘制层退化为平色填充，不做主题判断。
+struct ChipTokens {
+    D2D1_COLOR_F lead;
+    D2D1_COLOR_F tail;
+    D2D1_COLOR_F rim_top;
+    D2D1_COLOR_F rim_bottom;
+};
+
 struct SurfaceTokens {
     D2D1_COLOR_F glass;
     D2D1_COLOR_F border;
     D2D1_COLOR_F inner_shade;
+    // 内沿柔光：玻璃外沿内侧的一圈低透明度发光带，非该质感主题为全透明。
+    D2D1_COLOR_F rim_glow;
     // 预览缩略图宿主使用的不透明底色：GDI 背景刷不能带透明度。
     D2D1_COLOR_F well;
     D2D1_COLOR_F grain_color;
@@ -54,6 +69,7 @@ struct InteractionTokens {
     D2D1_COLOR_F selected;
     D2D1_COLOR_F indicator;
     float indicator_min_alpha{0.42f};
+    ChipTokens chip;
 };
 
 struct IslandTokens {
@@ -73,6 +89,75 @@ struct ThemeTokens {
     IslandTokens island;
 };
 
+// 令牌字段单一遍历源：比较、混合与全字段一致性用例都以此为唯一字段清单。
+// 新增令牌字段只在这里登记一次，禁止在 SameTokens/MixTokens 各自维护副本。
+#define GW_THEME_TOKEN_FIELDS(VISIT)  \
+    VISIT(kind)                       \
+    VISIT(tone)                       \
+    VISIT(surface.glass)              \
+    VISIT(surface.border)             \
+    VISIT(surface.inner_shade)        \
+    VISIT(surface.rim_glow)           \
+    VISIT(surface.well)               \
+    VISIT(surface.grain_color)        \
+    VISIT(surface.grain_alpha)        \
+    VISIT(surface.blur)               \
+    VISIT(surface.luminance)          \
+    VISIT(surface.reflection_alpha)   \
+    VISIT(surface.reflection_height)  \
+    VISIT(ink.primary)                \
+    VISIT(ink.secondary)              \
+    VISIT(ink.tertiary)               \
+    VISIT(ink.danger)                 \
+    VISIT(ink.success)                \
+    VISIT(interaction.hover)          \
+    VISIT(interaction.pressed)        \
+    VISIT(interaction.selected)       \
+    VISIT(interaction.indicator)      \
+    VISIT(interaction.indicator_min_alpha) \
+    VISIT(interaction.chip.lead)      \
+    VISIT(interaction.chip.tail)      \
+    VISIT(interaction.chip.rim_top)   \
+    VISIT(interaction.chip.rim_bottom) \
+    VISIT(island.surface)             \
+    VISIT(island.border)              \
+    VISIT(island.fill)                \
+    VISIT(island.fill_strong)         \
+    VISIT(island.separator)
+
+template <typename Visitor>
+void VisitThemeTokens(ThemeTokens& tokens, Visitor&& visitor) {
+#define GW_VISIT_ONE(FIELD) visitor(tokens.FIELD);
+    GW_THEME_TOKEN_FIELDS(GW_VISIT_ONE)
+#undef GW_VISIT_ONE
+}
+
+template <typename Visitor>
+void VisitThemeTokens(const ThemeTokens& tokens, Visitor&& visitor) {
+#define GW_VISIT_CONST(FIELD) visitor(tokens.FIELD);
+    GW_THEME_TOKEN_FIELDS(GW_VISIT_CONST)
+#undef GW_VISIT_CONST
+}
+
+template <typename Visitor>
+void VisitThemeTokens(const ThemeTokens& first, const ThemeTokens& second, Visitor&& visitor) {
+#define GW_VISIT_PAIR(FIELD) visitor(first.FIELD, second.FIELD);
+    GW_THEME_TOKEN_FIELDS(GW_VISIT_PAIR)
+#undef GW_VISIT_PAIR
+}
+
+template <typename Visitor>
+void VisitThemeTokens(const ThemeTokens& first,
+                      const ThemeTokens& second,
+                      ThemeTokens& out,
+                      Visitor&& visitor) {
+#define GW_VISIT_TRIPLE(FIELD) visitor(first.FIELD, second.FIELD, out.FIELD);
+    GW_THEME_TOKEN_FIELDS(GW_VISIT_TRIPLE)
+#undef GW_VISIT_TRIPLE
+}
+
+#undef GW_THEME_TOKEN_FIELDS
+
 // 绘制视图：由 ThemeTokens 派生，保留绘制层稳定的字段名，绝不作为主题来源。
 struct Palette {
     D2D1_COLOR_F glass;
@@ -87,6 +172,8 @@ struct Palette {
     D2D1_COLOR_F danger;
     D2D1_COLOR_F success;
     D2D1_COLOR_F inner_shade;
+    D2D1_COLOR_F rim_glow;
+    ChipTokens chip;
     D2D1_COLOR_F grain_color;
     D2D1_COLOR_F well;
     float grain_alpha{0.0f};
@@ -109,6 +196,8 @@ struct IslandPalette {
     D2D1_COLOR_F danger;
     D2D1_COLOR_F success;
     D2D1_COLOR_F inner_shade;
+    D2D1_COLOR_F rim_glow;
+    ChipTokens chip;
     D2D1_COLOR_F grain_color;
     float grain_alpha{0.0f};
 };
@@ -147,66 +236,6 @@ bool SameTokens(const ThemeTokens& first, const ThemeTokens& second);
 const wchar_t* ThemeDisplayName(ThemeKind kind);
 const wchar_t* ThemePreferenceValue(ThemeKind kind);
 bool ParseThemePreference(const std::wstring& value, ThemeKind* out);
-
-namespace metric {
-
-// 浮层窗口四周保留的抗锯齿边距，玻璃只覆盖内层圆角区域。
-constexpr float kWindowPad = 4.0f;
-
-constexpr float kDockHeight = 48.0f;
-constexpr float kDockRadius = 22.0f;
-constexpr float kDockBottomGap = 60.0f;
-constexpr float kDockSideMargin = 24.0f;
-constexpr float kDockPadX = 8.0f;
-constexpr float kBrandCell = 40.0f;
-constexpr float kAppCell = 40.0f;
-constexpr float kAppIcon = 28.0f;
-constexpr float kAppIconRadius = 7.0f;
-constexpr float kCellGap = 2.0f;
-
-constexpr float kTooltipHeight = 26.0f;
-constexpr float kTooltipRadius = 8.0f;
-constexpr float kTooltipGap = 8.0f;
-constexpr float kTooltipPadX = 10.0f;
-
-constexpr float kMenuWidth = 220.0f;
-constexpr float kMenuRadius = 10.0f;
-constexpr float kMenuItemHeight = 30.0f;
-constexpr float kMenuPad = 6.0f;
-constexpr float kMenuSeparatorHeight = 7.0f;
-
-// 窗口预览：一个窗口一张紧凑卡片，标题行在上、缩略图占满其余面积。
-constexpr float kPreviewPad = 6.0f;
-constexpr float kPreviewRadius = 12.0f;
-constexpr float kPreviewCardWidth = 192.0f;
-constexpr float kPreviewWellHeight = 112.0f;
-constexpr float kPreviewTitleHeight = 24.0f;
-constexpr float kPreviewTitleIcon = 14.0f;
-constexpr float kPreviewTitleIconInset = 4.0f;
-constexpr float kPreviewTitleIconGap = 6.0f;
-constexpr float kPreviewTitleIconRadius = 3.5f;
-constexpr float kPreviewTitleGap = 4.0f;
-constexpr float kPreviewCardGap = 6.0f;
-constexpr float kPreviewDockGap = 12.0f;
-constexpr float kPreviewScreenMargin = 24.0f;
-constexpr float kPreviewCloseHit = 26.0f;
-constexpr float kPreviewCloseGlyph = 9.0f;
-// 与原生任务栏一致：同屏最多四张缩略图，更多窗口用滚轮横向查看
-constexpr int kPreviewMaxVisible = 4;
-
-constexpr float kIslandCompactW = 156.0f;
-constexpr float kIslandCompactH = 36.0f;
-constexpr float kIslandCompactRadius = 18.0f;
-constexpr float kIslandPeekW = 332.0f;
-constexpr float kIslandPeekH = 58.0f;
-constexpr float kIslandPeekRadius = 22.0f;
-constexpr float kIslandExpandedW = 400.0f;
-constexpr float kIslandExpandedH = 304.0f;
-constexpr float kIslandExpandedRadius = 26.0f;
-constexpr float kIslandTop = 10.0f;
-constexpr float kIslandPad = 14.0f;
-
-}  // namespace metric
 
 inline constexpr wchar_t kAppName[] = L"Glasswing";
 

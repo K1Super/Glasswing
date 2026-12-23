@@ -1,0 +1,20 @@
+# Glasswing test baseline.
+# Command: build\Release\GlasswingTests.exe
+# The last output line has the form: checks=<n> failures=<m>
+# Recorded: 2026-12-24 after phase 3 (island/dock state domains, host ports, ResetTransient,
+# deferred command queue, overlay arbiter, model diff, preview measurement, cloak predicate).
+# Phase 4 T4.1: +29 checks (L2 clipboard/screenshot store lifecycle, L3 startup smoke,
+# IStream ownership probe replacing a tautology); 8 fixed-point mutations recorded in
+# docs/phase4-mutation-record.md.
+# Phase 4 final (T4.3/T4.6-T4.10): +63 checks (log rotation/crash dump, bounded caches and
+# shared WIC factory, media async budget, immersive fallback schedule, menu lifetime token,
+# theme menu table).
+# Startup verification (user-requested): +2 checks for BackdropProbe shared-state lifetime
+# after fixing a null-state crash reproduced on launch.
+# Live verification (user-requested): +6 checks (ResourceCache address-of regression for
+# operator& overloading values; CF_DIB BI_BITFIELDS layout acceptance/rejection).
+# Note: immersive test suite was restructured in the working tree before phase 1
+# (checks changed from 2116 to 2013 for existing suites). Keep this file updated
+# together with any intentional test restructuring; counts must not decrease silently.
+checks=2965
+failures=0

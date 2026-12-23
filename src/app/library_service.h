@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/host_services.h"
+
 // 固定项与暂存库服务：加载/保存队列、拖入固定与拖出移动收尾、路径解析。
 // 跨线程状态全部封装在 shared_ptr 共享对象中，工作线程不触碰 App 成员。
 #include "platform/storage/pinned_store.h"
@@ -16,8 +18,8 @@
 
 namespace gw {
 
-class App;
 class AsyncJob;
+class NotifyTarget;
 class Persistence;
 struct DockApp;
 
@@ -32,7 +34,7 @@ public:
         std::vector<std::pair<std::wstring, bool>> results;
     };
 
-    explicit LibraryService(App& owner);
+    explicit LibraryService(AppHostServices& services);
     ~LibraryService();
 
     LibraryService(const LibraryService&) = delete;
@@ -64,11 +66,14 @@ public:
     void Flush();
     void ResetJobs();
     void InvalidatePinDrop();
+    // App 编排访问：库根、固定项与暂存库的唯一事实源
+    void SetRoot(std::wstring root) { root_ = std::move(root); }
+    const std::wstring& root() const { return root_; }
+    const PinnedStore& pinned() const { return pinned_; }
+    StagingStore& staging() { return staging_; }
 
 private:
-    friend class App;
-
-    App& owner_;
+    AppHostServices& services_;
     std::wstring root_;
     PinnedStore pinned_;
     StagingStore staging_;
@@ -77,6 +82,8 @@ private:
     // 拖出移动收尾专用线程：确认与外壳删除不得与图标提取排队竞争，
     // 否则网络路径上的删除会拖住整个图标管线
     std::unique_ptr<AsyncJob> drag_move_job_;
+    // 拖出收尾通知只持有通知目标：停止后不再向旧窗口投递
+    std::shared_ptr<NotifyTarget> drag_target_;
     std::shared_ptr<StagingMoveQueue> drag_move_queue_{std::make_shared<StagingMoveQueue>()};
     // 拖入固定的后台状态：与 App 对象生命周期解耦；
     // 等待超时后被分离的工作线程只触碰该共享状态，绝不访问 App 成员

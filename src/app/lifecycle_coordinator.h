@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/host_services.h"
+
 // 生命周期协调：启动/退场动画编排、关机与注销会话处理、显示配置复核计时。
 #include <windows.h>
 
@@ -7,11 +9,10 @@
 
 namespace gw {
 
-class App;
 
 class LifecycleCoordinator {
 public:
-    explicit LifecycleCoordinator(App& owner);
+    explicit LifecycleCoordinator(AppHostServices& services);
     ~LifecycleCoordinator();
 
     LifecycleCoordinator(const LifecycleCoordinator&) = delete;
@@ -34,9 +35,7 @@ public:
     void DisarmTimers();
 
 private:
-    friend class App;
-
-    App& owner_;
+    AppHostServices& services_;
     // 退场编排：灵动岛延后收回的定时器是否已布防
     bool island_exit_armed_{false};
     bool display_change_armed_{false};
