@@ -9,11 +9,6 @@
 #include <vector>
 
 namespace gw {
-namespace {
-
-constexpr uint64_t kFailureCooldownMs = 30000;
-
-}  // namespace
 
 ImageRef IconCache::Peek(const std::wstring& key) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -28,7 +23,8 @@ ImageRef IconCache::Peek(const std::wstring& key) {
 ImageRef IconCache::Ensure(const std::wstring& key,
                            const std::wstring& source,
                            const std::wstring& aumid,
-                           int size) {
+                           int size,
+                           std::uint64_t failure_cooldown_ms) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = icons_.find(key);
@@ -38,7 +34,7 @@ ImageRef IconCache::Ensure(const std::wstring& key,
         }
         const auto failed = failed_.find(key);
         if (failed != failed_.end()) {
-            if (GetTickCount64() - failed->second < kFailureCooldownMs) {
+            if (GetTickCount64() - failed->second < failure_cooldown_ms) {
                 return nullptr;
             }
             failed_.erase(failed);

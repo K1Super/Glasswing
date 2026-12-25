@@ -3,11 +3,11 @@ src/app/app_constants.h|top|inline constexpr int kTrayCommandAutostart = 3;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandDock = 2;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandExit = 4;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandIsland = 1;
-src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeAdaptive = 8;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeFrost = 6;
 src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeGlass = 5;
-src/app/app_constants.h|top|inline constexpr int kTrayCommandThemePrism = 9;
-src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeReflection = 7;
+src/app/app_constants.h|top|inline constexpr int kTrayCommandThemePrism = 7;
+src/app/app_constants.h|top|inline constexpr int kTrayCommandThemeReflection = 8;
+src/app/app_constants.h|top|inline constexpr std::size_t kFileIconNeedCapacity = 64;
 src/app/app_constants.h|top|inline constexpr UINT kCatalogSettleDelayMs = 160;
 src/app/app_constants.h|top|inline constexpr UINT kCatalogSettleTimer = 2;
 src/app/app_constants.h|top|inline constexpr UINT kDisplayChangeCoalesceMs = 100;
@@ -18,22 +18,20 @@ src/app/app_constants.h|top|inline constexpr UINT kIslandExitDelayMs = 60;
 src/app/app_constants.h|top|inline constexpr UINT kIslandExitTimer = 4;
 src/app/app_constants.h|top|inline constexpr UINT kMediaEventCoalesceMs = 80;
 src/app/app_constants.h|top|inline constexpr UINT kMediaEventTimer = 7;
+src/app/app_constants.h|top|inline constexpr UINT kMediaRecoverMaxMs = 60000;
+src/app/app_constants.h|top|inline constexpr UINT kMediaRecoverMinMs = 1000;
+src/app/app_constants.h|top|inline constexpr UINT kMediaRecoverTimer = 8;
 src/app/app_constants.h|top|inline constexpr UINT kPollTimer = 1;
-src/app/app_constants.h|top|inline constexpr UINT kSceneCoalesceMs = 100;
-src/app/app_constants.h|top|inline constexpr UINT kSceneTimer = 6;
 src/app/app_constants.h|top|inline constexpr UINT kTrayIconId = 1;
 src/app/app_constants.h|top|inline constexpr uint32_t kBootSettleMaxMs = 1200;
 src/app/app_constants.h|top|inline constexpr uint32_t kBootSettleMs = 120;
 src/app/app_constants.h|top|inline constexpr uint32_t kExitWaitBudgetMs = 460;
-src/app/app_constants.h|top|inline constexpr uint32_t kSceneIdleInputMs = 30000;
-src/app/app_constants.h|top|inline constexpr uint32_t kSceneReportCommitThreshold = 4;
 src/app/app_constants.h|top|inline constexpr uint32_t kShutdownWaitBudgetMs = 180;
 src/app/app_constants.h|top|inline constexpr uint32_t kStartupImmersiveWaitMs = 150;
 src/app/app_constants.h|top|inline constexpr uint64_t kCatalogRefreshMinGapMs = 80;
-src/app/app_constants.h|top|inline constexpr uint64_t kIconRetryCooldownMs = 30000;
-src/app/app_constants.h|top|inline constexpr uint64_t kSceneActiveFallbackMs = 2000;
-src/app/app_constants.h|top|inline constexpr uint64_t kSceneIdleFallbackMs = 30000;
-src/app/app_constants.h|top|inline constexpr uint64_t kSceneReportIntervalMs = 60000;
+src/app/app_constants.h|top|inline constexpr uint64_t kFileIconNeedTtlMs = 120000;
+src/app/app_constants.h|top|inline constexpr uint64_t kIconRetryInitialMs = 2000;
+src/app/app_constants.h|top|inline constexpr uint64_t kIconRetryMaxMs = 60000;
 src/app/app.h|public|~App() override;
 src/app/app.h|public|App();
 src/app/app.h|public|int Run(HINSTANCE instance);
@@ -55,10 +53,22 @@ src/app/app.h|top|class IslandWindow;
 src/app/app.h|top|class LibraryService;
 src/app/app.h|top|class LifecycleCoordinator;
 src/app/app.h|top|class MenuWindow;
-src/app/app.h|top|class SceneController;
 src/app/app.h|top|class TooltipWindow;
 src/app/app.h|top|class TrayController;
 src/app/app.h|top|int RunApplication();
+src/app/appearance_controller.h|public|AppearanceController(const AppearanceController&) = delete;
+src/app/appearance_controller.h|public|AppearanceController& operator=(const AppearanceController&) = delete;
+src/app/appearance_controller.h|public|explicit AppearanceController(AppHostServices& services);
+src/app/appearance_controller.h|public|ThemeKind kind() const
+src/app/appearance_controller.h|public|Tone system_tone() const
+src/app/appearance_controller.h|public|void Apply(bool force, bool animate = true);
+src/app/appearance_controller.h|public|void Initialize(ThemeKind kind);
+src/app/appearance_controller.h|public|void OnDisplayChanged();
+src/app/appearance_controller.h|public|void OnResume();
+src/app/appearance_controller.h|public|void OnSessionChanged();
+src/app/appearance_controller.h|public|void OnSystemSettingsChanged(const wchar_t* area);
+src/app/appearance_controller.h|public|void SetThemeKind(ThemeKind kind);
+src/app/appearance_controller.h|top|class AppearanceController
 src/app/catalog_monitor.h|public|~CatalogMonitor();
 src/app/catalog_monitor.h|public|CatalogMonitor(const CatalogMonitor&) = delete;
 src/app/catalog_monitor.h|public|CatalogMonitor& operator=(const CatalogMonitor&) = delete;
@@ -110,22 +120,13 @@ src/app/host_services.h|public|std::function<ImmersiveSnapshot()> guard_snapshot
 src/app/host_services.h|public|std::function<IslandAvailability()> guard_availability;
 src/app/host_services.h|public|std::function<ThemeKind()> appearance;
 src/app/host_services.h|public|std::function<void()> begin_exit;
-src/app/host_services.h|public|std::function<void()> clear_island_scene_for_suppression;
 src/app/host_services.h|public|std::function<void()> guard_notify_display_changed;
 src/app/host_services.h|public|std::function<void()> guard_request_probe;
 src/app/host_services.h|public|std::function<void()> on_island_exit_cancelled;
-src/app/host_services.h|public|std::function<void()> preload_pinned_icons;
 src/app/host_services.h|public|std::function<void()> queue_preferences_save;
 src/app/host_services.h|public|std::function<void()> rebuild_dock;
-src/app/host_services.h|public|std::function<void()> request_scene_sample;
-src/app/host_services.h|public|std::function<void()> reset_island_governor;
-src/app/host_services.h|public|std::function<void()> reset_scene_baselines;
 src/app/host_services.h|public|std::function<void()> schedule_display_configuration_check;
-src/app/host_services.h|public|std::function<void()> settle_deferred_scene_apply;
 src/app/host_services.h|public|std::function<void()> show_tray_menu;
-src/app/host_services.h|public|std::function<void()> sync_backdrop_probe;
-src/app/host_services.h|public|std::function<void()> update_probe_state;
-src/app/host_services.h|public|std::function<void(bool)> on_occlusion_changed;
 src/app/host_services.h|public|std::function<void(bool)> set_dock_visible;
 src/app/host_services.h|public|std::function<void(ThemeKind)> set_appearance;
 src/app/host_services.h|public|TooltipWindow* tooltip{nullptr};
@@ -146,19 +147,32 @@ src/app/host_services.h|top|class WindowCatalog;
 src/app/host_services.h|top|struct AppHostServices
 src/app/host_services.h|top|struct Preferences;
 src/app/icon_service.h|public|~IconService();
+src/app/icon_service.h|public|bool Due(std::uint64_t now_ms) const
 src/app/icon_service.h|public|explicit IconService(AppHostServices& services);
 src/app/icon_service.h|public|IconService(const IconService&) = delete;
 src/app/icon_service.h|public|IconService& operator=(const IconService&) = delete;
+src/app/icon_service.h|public|int failures{0};
+src/app/icon_service.h|public|int size{0};
+src/app/icon_service.h|public|std::uint64_t next_due_ms{0};
+src/app/icon_service.h|public|std::wstring aumid;
+src/app/icon_service.h|public|std::wstring source;
 src/app/icon_service.h|public|void CreateJob(HWND host);
 src/app/icon_service.h|public|void JoinFor(unsigned timeout_ms);
+src/app/icon_service.h|public|void OnDeferred(std::uint64_t now_ms);
+src/app/icon_service.h|public|void OnExtractionFailed(std::uint64_t now_ms);
 src/app/icon_service.h|public|void OnImagesReady();
-src/app/icon_service.h|public|void PreloadPinnedIcons();
+src/app/icon_service.h|public|void OnSucceeded();
 src/app/icon_service.h|public|void QueueFileIcon(const std::wstring& path, int size);
 src/app/icon_service.h|public|void RequestStop();
 src/app/icon_service.h|public|void Reset();
+src/app/icon_service.h|public|void SyncDockNeeds(const std::vector<IconNeed>& needs);
+src/app/icon_service.h|public|void Tick(std::uint64_t now_ms);
 src/app/icon_service.h|top|class AsyncJob;
 src/app/icon_service.h|top|class IconService
 src/app/icon_service.h|top|class NotifyTarget;
+src/app/icon_service.h|top|std::uint64_t IconRetryDelayMs(int failures);
+src/app/icon_service.h|top|struct IconNeed
+src/app/icon_service.h|top|struct IconRetryState
 src/app/immersive_guard.h|public|~IslandImmersiveGuard();
 src/app/immersive_guard.h|public|bool change_pending_disable() const
 src/app/immersive_guard.h|public|bool clear() const
@@ -172,7 +186,6 @@ src/app/immersive_guard.h|public|IslandImmersiveGuard(const IslandImmersiveGuard
 src/app/immersive_guard.h|public|IslandImmersiveGuard(IslandWindow& island, HWND host, UINT probe_message);
 src/app/immersive_guard.h|public|IslandImmersiveGuard& operator=(const IslandImmersiveGuard&) = delete;
 src/app/immersive_guard.h|public|using ChangeCallback = std::function<void(IslandAvailability from, IslandAvailability to)>;
-src/app/immersive_guard.h|public|using OcclusionCallback = std::function<void(bool session_occluding)>;
 src/app/immersive_guard.h|public|void CancelPendingDisable();
 src/app/immersive_guard.h|public|void DetachNotify();
 src/app/immersive_guard.h|public|void NotifyDisplayConfigurationChanged();
@@ -181,7 +194,6 @@ src/app/immersive_guard.h|public|void RequestProbe();
 src/app/immersive_guard.h|public|void RequestStop();
 src/app/immersive_guard.h|public|void SetChangeCallback(ChangeCallback callback);
 src/app/immersive_guard.h|public|void SetEnabled(bool enabled);
-src/app/immersive_guard.h|public|void SetOcclusionCallback(OcclusionCallback callback);
 src/app/immersive_guard.h|public|void Start();
 src/app/immersive_guard.h|top|class IslandImmersiveGuard
 src/app/immersive_guard.h|top|class IslandWindow;
@@ -203,7 +215,6 @@ src/app/island_coordinator.h|public|void JoinFor(unsigned timeout_ms);
 src/app/island_coordinator.h|public|void OnExitBegin();
 src/app/island_coordinator.h|public|void OnExitCancelled();
 src/app/island_coordinator.h|public|void OnIslandDragOutFinished();
-src/app/island_coordinator.h|public|void OnOcclusionChanged(bool session_occluding);
 src/app/island_coordinator.h|public|void RequestStop();
 src/app/island_coordinator.h|public|void Reset();
 src/app/island_coordinator.h|public|void SetIslandVisible(bool visible);
@@ -271,35 +282,6 @@ src/app/lifecycle_coordinator.h|public|void ScheduleDisplayConfigurationCheck();
 src/app/lifecycle_coordinator.h|public|void SetExiting(bool value);
 src/app/lifecycle_coordinator.h|public|void WaitForDesktopReady();
 src/app/lifecycle_coordinator.h|top|class LifecycleCoordinator
-src/app/scene_controller.h|public|~SceneController();
-src/app/scene_controller.h|public|explicit SceneController(AppHostServices& services);
-src/app/scene_controller.h|public|SceneController(const SceneController&) = delete;
-src/app/scene_controller.h|public|SceneController& operator=(const SceneController&) = delete;
-src/app/scene_controller.h|public|ThemeKind appearance() const
-src/app/scene_controller.h|public|void ApplyAppearance(bool force, bool animate = true);
-src/app/scene_controller.h|public|void ApplySceneSamples();
-src/app/scene_controller.h|public|void ClearIslandSceneForSuppression();
-src/app/scene_controller.h|public|void ConfigureSceneGovernors();
-src/app/scene_controller.h|public|void DisarmRequest();
-src/app/scene_controller.h|public|void EnterSceneFallback();
-src/app/scene_controller.h|public|void InitializeAppearance(ThemeKind kind, Tone system_tone)
-src/app/scene_controller.h|public|void IssueSceneRequests();
-src/app/scene_controller.h|public|void OnDisplayChanged();
-src/app/scene_controller.h|public|void OnOcclusionChanged(bool session_occluding);
-src/app/scene_controller.h|public|void OnPollTick(uint64_t now);
-src/app/scene_controller.h|public|void OnResume();
-src/app/scene_controller.h|public|void OnSceneTimer();
-src/app/scene_controller.h|public|void OnSessionChanged();
-src/app/scene_controller.h|public|void OnSystemSettingsChanged(const wchar_t* area);
-src/app/scene_controller.h|public|void RequestSceneSample();
-src/app/scene_controller.h|public|void ResetIslandGovernor();
-src/app/scene_controller.h|public|void ResetSceneBaselines();
-src/app/scene_controller.h|public|void SetThemeKind(ThemeKind kind);
-src/app/scene_controller.h|public|void SettleDeferredSceneApply();
-src/app/scene_controller.h|public|void StopProbe();
-src/app/scene_controller.h|public|void SyncBackdropProbe();
-src/app/scene_controller.h|public|void UpdateProbeState();
-src/app/scene_controller.h|top|class SceneController
 src/app/support/lifecycle_support.h|public|std::vector<DWORD> processes;
 src/app/support/lifecycle_support.h|public|std::vector<HWND> windows;
 src/app/support/lifecycle_support.h|public|std::wstring target_exe;
@@ -312,14 +294,11 @@ src/app/support/lifecycle_support.h|top|std::wstring ProcessImagePath(DWORD proc
 src/app/support/lifecycle_support.h|top|struct HostWindowSearch
 src/app/support/lifecycle_support.h|top|unsigned RemainingMs(uint64_t deadline);
 src/app/support/lifecycle_support.h|top|void ActivateTopLevelWindow(HWND window);
-src/app/support/scene_support.h|top|bool SystemInputIdle(uint64_t now_ms);
-src/app/support/scene_support.h|top|bool UsesSceneSample(ThemeKind kind);
-src/app/support/scene_support.h|top|int RingPixels(unsigned dpi);
 src/app/theme_menu.h|public|const wchar_t* label;
 src/app/theme_menu.h|public|int command;
 src/app/theme_menu.h|public|ThemeKind kind;
 src/app/theme_menu.h|top|inline constexpr int kThemeMenuCommandFirst = kTrayCommandThemeGlass;
-src/app/theme_menu.h|top|inline constexpr int kThemeMenuCommandLast = kTrayCommandThemePrism;
+src/app/theme_menu.h|top|inline constexpr int kThemeMenuCommandLast = kTrayCommandThemeReflection;
 src/app/theme_menu.h|top|inline constexpr ThemeMenuEntry kThemeMenuEntries[] =
 src/app/theme_menu.h|top|inline int ThemeCommandForKind(ThemeKind kind)
 src/app/theme_menu.h|top|inline ThemeKind ThemeKindForCommand(int command)
@@ -383,12 +362,12 @@ src/base/messages.h|top|inline constexpr UINT kFrameTick = WM_APP + 108;
 src/base/messages.h|top|inline constexpr UINT kImagesReady = WM_APP + 207;
 src/base/messages.h|top|inline constexpr UINT kImmersiveChanged = WM_APP + 221;
 src/base/messages.h|top|inline constexpr UINT kMediaEvent = WM_APP + 223;
+src/base/messages.h|top|inline constexpr UINT kMediaRecover = WM_APP + 224;
 src/base/messages.h|top|inline constexpr UINT kMediaSnapshot = WM_APP + 205;
 src/base/messages.h|top|inline constexpr UINT kOpenIsland = WM_APP + 211;
 src/base/messages.h|top|inline constexpr UINT kPinDropReady = WM_APP + 208;
 src/base/messages.h|top|inline constexpr UINT kPointerPress = WM_APP + 218;
 src/base/messages.h|top|inline constexpr UINT kPointerReady = WM_APP + 219;
-src/base/messages.h|top|inline constexpr UINT kSceneSampleReady = WM_APP + 217;
 src/base/messages.h|top|inline constexpr UINT kScreenshotsChanged = WM_APP + 215;
 src/base/messages.h|top|inline constexpr UINT kStagingMoveDone = WM_APP + 220;
 src/base/messages.h|top|inline constexpr UINT kTrayCallback = WM_APP + 210;
@@ -426,40 +405,6 @@ src/base/window_classes.h|top|inline constexpr wchar_t kMenuClass[] = L"Glasswin
 src/base/window_classes.h|top|inline constexpr wchar_t kPreviewClass[] = L"GlasswingPreview";
 src/base/window_classes.h|top|inline constexpr wchar_t kPreviewThumbClass[] = L"GlasswingPreviewThumb";
 src/base/window_classes.h|top|inline constexpr wchar_t kTooltipClass[] = L"GlasswingTooltip";
-src/platform/backdrop/backdrop_probe.h|public|~BackdropProbe();
-src/platform/backdrop/backdrop_probe.h|public|BackdropProbe();
-src/platform/backdrop/backdrop_probe.h|public|BackdropProbe(const BackdropProbe&) = delete;
-src/platform/backdrop/backdrop_probe.h|public|BackdropProbe& operator=(const BackdropProbe&) = delete;
-src/platform/backdrop/backdrop_probe.h|public|int ring_px{10};
-src/platform/backdrop/backdrop_probe.h|public|LuminanceStats stats;
-src/platform/backdrop/backdrop_probe.h|public|ProbeStatus status{ProbeStatus::Unavailable};
-src/platform/backdrop/backdrop_probe.h|public|ProbeSurface surface{ProbeSurface::Dock};
-src/platform/backdrop/backdrop_probe.h|public|RECT rect{};
-src/platform/backdrop/backdrop_probe.h|public|std::vector<ProbeResult> TakeResults();
-src/platform/backdrop/backdrop_probe.h|public|void Request(std::vector<ProbeRequest> requests);
-src/platform/backdrop/backdrop_probe.h|public|void SetPaused(bool paused);
-src/platform/backdrop/backdrop_probe.h|public|void Start(HWND notify, UINT message);
-src/platform/backdrop/backdrop_probe.h|public|void Stop();
-src/platform/backdrop/backdrop_probe.h|top|class BackdropProbe
-src/platform/backdrop/backdrop_probe.h|top|enum class ProbeStatus
-src/platform/backdrop/backdrop_probe.h|top|enum class ProbeStatus { Ok, Timeout, Unavailable };
-src/platform/backdrop/backdrop_probe.h|top|enum class ProbeSurface
-src/platform/backdrop/backdrop_probe.h|top|enum class ProbeSurface { Dock, Island };
-src/platform/backdrop/backdrop_probe.h|top|struct ProbeRequest
-src/platform/backdrop/backdrop_probe.h|top|struct ProbeResult
-src/platform/backdrop/backdrop_stats.h|public|bool valid{false};
-src/platform/backdrop/backdrop_stats.h|public|float p10{0.0f};
-src/platform/backdrop/backdrop_stats.h|public|float p50{0.0f};
-src/platform/backdrop/backdrop_stats.h|public|float p90{0.0f};
-src/platform/backdrop/backdrop_stats.h|public|float spread{0.0f};
-src/platform/backdrop/backdrop_stats.h|public|int bottom{0};
-src/platform/backdrop/backdrop_stats.h|public|int left{0};
-src/platform/backdrop/backdrop_stats.h|public|int right{0};
-src/platform/backdrop/backdrop_stats.h|public|int samples{0};
-src/platform/backdrop/backdrop_stats.h|public|int top{0};
-src/platform/backdrop/backdrop_stats.h|top|LuminanceStats ComputeLuminanceStats(const std::uint8_t* pixels, int width, int height, int pitch, int bytes_per_pixel, bool fp16, const std::vector<PixelRect>& excluded, int stride);
-src/platform/backdrop/backdrop_stats.h|top|struct LuminanceStats
-src/platform/backdrop/backdrop_stats.h|top|struct PixelRect
 src/platform/capture/capture_notice.h|public|bool excluded{false};
 src/platform/capture/capture_notice.h|public|bool has_parsable_files{false};
 src/platform/capture/capture_notice.h|public|bool has_readable_dib{false};
@@ -892,7 +837,8 @@ src/platform/media/media_session.h|public|std::uint64_t revision{0};
 src/platform/media/media_session.h|public|std::wstring artist;
 src/platform/media/media_session.h|public|std::wstring source_app;
 src/platform/media/media_session.h|public|std::wstring title;
-src/platform/media/media_session.h|public|void Refresh(bool force = false);
+src/platform/media/media_session.h|public|void Refresh();
+src/platform/media/media_session.h|public|void RefreshTransport();
 src/platform/media/media_session.h|public|void RequestStop();
 src/platform/media/media_session.h|public|void SetNotifyWindow(HWND window);
 src/platform/media/media_session.h|public|void Stop();
@@ -902,12 +848,21 @@ src/platform/media/media_session.h|top|struct MediaSnapshot
 src/platform/media/media_session.h|top|struct MediaSnapshotRef
 src/platform/media/media_snapshot_policy.h|public|bool clear_cached{false};
 src/platform/media/media_snapshot_policy.h|public|bool reload{false};
+src/platform/media/media_snapshot_policy.h|top|inline bool CanCarryPreviousMedia(bool previous_available, bool same_source, bool previous_has_title)
+src/platform/media/media_snapshot_policy.h|top|inline bool MediaContentIdentityChanged(const MediaSnapshot& left, const MediaSnapshot& right)
 src/platform/media/media_snapshot_policy.h|top|inline bool MediaSnapshotSameContent(const MediaSnapshot& left, const MediaSnapshot& right)
 src/platform/media/media_snapshot_policy.h|top|inline MediaArtworkDecision PlanArtworkRefresh(bool signature_changed, bool session_changed, bool has_artwork, bool retry_due)
 src/platform/media/media_snapshot_policy.h|top|struct MediaArtworkDecision
 src/platform/media/media_source.h|top|std::wstring MediaSecondaryLabel(const std::wstring& artist, const std::wstring& app_user_model_id);
 src/platform/media/media_source.h|top|std::wstring MediaSourceDisplayName(const std::wstring& app_user_model_id);
+src/platform/media/media_subscription_policy.h|top|enum class MediaEventKind
+src/platform/media/media_subscription_policy.h|top|enum class MediaEventKind { Full, Transport };
 src/platform/media/media_subscription_policy.h|top|inline bool SubscriptionRetryDue(std::uint64_t now_ms, std::uint64_t retry_at_ms)
+src/platform/media/media_subscription_policy.h|top|inline bool TransportRefreshNeedsFull(bool full_refresh_pending, bool has_snapshot)
+src/platform/media/media_subscription_policy.h|top|inline constexpr std::uintptr_t kMediaEventWparamTransport = 1;
+src/platform/media/media_subscription_policy.h|top|inline MediaEventKind MediaEventKindFromWparam(std::uintptr_t wparam)
+src/platform/media/media_subscription_policy.h|top|inline MediaEventKind MergeMediaEventKind(MediaEventKind pending, MediaEventKind next)
+src/platform/media/media_subscription_policy.h|top|inline std::uint64_t ClampRecoverDelayMs(std::uint64_t delay_ms, std::uint64_t min_ms, std::uint64_t max_ms)
 src/platform/media/media_timeline.h|top|inline double ProjectMediaPosition(const MediaSnapshot& snapshot, bool playing, std::uint64_t now_ms)
 src/platform/runtime/async_job.h|public|~AsyncJob();
 src/platform/runtime/async_job.h|public|AsyncJob(const AsyncJob&) = delete;
@@ -976,9 +931,11 @@ src/platform/shell/app_identity.h|top|std::wstring LowerInvariant(std::wstring v
 src/platform/shell/app_identity.h|top|std::wstring NormalizeAppKey(const std::wstring& aumid, const std::wstring& exe_path);
 src/platform/shell/autostart.h|top|bool IsEnabled();
 src/platform/shell/autostart.h|top|bool SetEnabled(bool enabled);
-src/platform/shell/icon_cache.h|public|ImageRef Ensure(const std::wstring& key, const std::wstring& source, const std::wstring& aumid, int size);
+src/platform/shell/icon_cache.h|public|ImageRef Ensure(const std::wstring& key, const std::wstring& source, const std::wstring& aumid, int size, std::uint64_t failure_cooldown_ms = kIconDefaultFailureCooldownMs);
 src/platform/shell/icon_cache.h|public|ImageRef Peek(const std::wstring& key);
 src/platform/shell/icon_cache.h|top|class IconCache
+src/platform/shell/icon_cache.h|top|inline constexpr int kShellIconBitmapSize = 96;
+src/platform/shell/icon_cache.h|top|inline constexpr std::uint64_t kIconDefaultFailureCooldownMs = 30000;
 src/platform/shell/shell_icon.h|top|ImageRef ExtractHIconImage(HICON icon, int size);
 src/platform/shell/shell_icon.h|top|ImageRef ExtractShellIcon(const std::wstring& source, const std::wstring& aumid, int size);
 src/platform/shell/shell_icon.h|top|std::wstring IconKey(const std::wstring& source, const std::wstring& aumid, int size);
@@ -1064,7 +1021,7 @@ src/platform/storage/preferences.h|public|bool island_visible{true};
 src/platform/storage/preferences.h|public|bool Save(const std::wstring& path) const;
 src/platform/storage/preferences.h|public|bool writable() const
 src/platform/storage/preferences.h|public|std::vector<std::wstring> Serialize() const;
-src/platform/storage/preferences.h|public|std::wstring appearance{L"adaptive"};
+src/platform/storage/preferences.h|public|std::wstring appearance{L"glass"};
 src/platform/storage/preferences.h|public|store::ReadStatus Load(const std::wstring& path);
 src/platform/storage/preferences.h|top|struct Preferences
 src/platform/storage/staging_store.h|public|bool Add(const std::wstring& path);
@@ -1470,19 +1427,6 @@ src/ui/core/theme/contrast.h|top|float LinearToSrgb(float value);
 src/ui/core/theme/contrast.h|top|float RelativeLuminance(const D2D1_COLOR_F& color);
 src/ui/core/theme/contrast.h|top|float RequiredInkLuminance(float background_luminance, float ratio, bool light_ink);
 src/ui/core/theme/contrast.h|top|float SrgbToLinear(float value);
-src/ui/core/theme/scene_governor.h|public|bool fallback() const
-src/ui/core/theme/scene_governor.h|public|bool has_committed() const
-src/ui/core/theme/scene_governor.h|public|bool Offer(const SceneSample& sample, uint64_t now_ms, Decision* decision);
-src/ui/core/theme/scene_governor.h|public|bool pending() const
-src/ui/core/theme/scene_governor.h|public|bool Update(bool available, uint64_t now_ms);
-src/ui/core/theme/scene_governor.h|public|const SceneSample& committed() const
-src/ui/core/theme/scene_governor.h|public|const ThemeSignature& signature() const
-src/ui/core/theme/scene_governor.h|public|static int SrgbCode(float linear);
-src/ui/core/theme/scene_governor.h|public|struct Decision
-src/ui/core/theme/scene_governor.h|public|void Configure(ThemeKind kind, SurfaceRole role, Tone system_tone);
-src/ui/core/theme/scene_governor.h|public|void Reset();
-src/ui/core/theme/scene_governor.h|top|class SceneAvailabilityWatch
-src/ui/core/theme/scene_governor.h|top|class SceneGovernor
 src/ui/core/theme/theme_transition.h|public|bool active(double now) const;
 src/ui/core/theme/theme_transition.h|public|const ThemeTokens& target() const
 src/ui/core/theme/theme_transition.h|public|float Progress(double now) const;
@@ -1492,24 +1436,28 @@ src/ui/core/theme/theme_transition.h|public|void Start(const ThemeTokens& target
 src/ui/core/theme/theme_transition.h|top|class ThemeTransition
 src/ui/core/theme/theme_transition.h|top|ThemeTokens MixTokens(const ThemeTokens& from, const ThemeTokens& to, float unit);
 src/ui/core/theme/theme.h|public|bool blur{false};
-src/ui/core/theme/theme.h|public|bool valid{false};
 src/ui/core/theme/theme.h|public|ChipTokens chip;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F border;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F border{};
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F danger;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F fill_strong;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F fill;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F glass_border;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F glass_overlay;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F glass;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F glass{};
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F grain_color;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F grain_color{};
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F hover;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F indicator;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F inner_shade;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F inner_shade{};
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F lead;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F pressed;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F primary;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F rim_bottom;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F rim_glow;
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F rim_glow{};
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F rim_top;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F secondary;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F selected;
@@ -1522,23 +1470,16 @@ src/ui/core/theme/theme.h|public|D2D1_COLOR_F text_primary;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F text_secondary;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F text_tertiary;
 src/ui/core/theme/theme.h|public|D2D1_COLOR_F well;
-src/ui/core/theme/theme.h|public|float background{0.5f};
-src/ui/core/theme/theme.h|public|float glass_alpha{0.0f};
+src/ui/core/theme/theme.h|public|D2D1_COLOR_F well{};
 src/ui/core/theme/theme.h|public|float grain_alpha{0.0f};
 src/ui/core/theme/theme.h|public|float indicator_min_alpha{0.42f};
-src/ui/core/theme/theme.h|public|float luminance{0.5f};
-src/ui/core/theme/theme.h|public|float p10{0.0f};
-src/ui/core/theme/theme.h|public|float p50{0.5f};
-src/ui/core/theme/theme.h|public|float p90{1.0f};
 src/ui/core/theme/theme.h|public|float reflection_alpha{0.0f};
 src/ui/core/theme/theme.h|public|float reflection_height{0.0f};
-src/ui/core/theme/theme.h|public|float spread{0.0f};
 src/ui/core/theme/theme.h|public|InkTokens ink;
 src/ui/core/theme/theme.h|public|InteractionTokens interaction;
 src/ui/core/theme/theme.h|public|IslandTokens island;
-src/ui/core/theme/theme.h|public|std::uint64_t stamp_ms{0};
 src/ui/core/theme/theme.h|public|SurfaceTokens surface;
-src/ui/core/theme/theme.h|public|ThemeKind kind{ThemeKind::Adaptive};
+src/ui/core/theme/theme.h|public|ThemeKind kind{ThemeKind::Glass};
 src/ui/core/theme/theme.h|public|Tone tone{Tone::Dark};
 src/ui/core/theme/theme.h|top|bool ParseThemePreference(const std::wstring& value, ThemeKind* out);
 src/ui/core/theme/theme.h|top|bool SameTokens(const ThemeTokens& first, const ThemeTokens& second);
@@ -1546,9 +1487,9 @@ src/ui/core/theme/theme.h|top|bool SystemTransparencyEnabled();
 src/ui/core/theme/theme.h|top|const wchar_t* ThemeDisplayName(ThemeKind kind);
 src/ui/core/theme/theme.h|top|const wchar_t* ThemePreferenceValue(ThemeKind kind);
 src/ui/core/theme/theme.h|top|enum class SurfaceRole
-src/ui/core/theme/theme.h|top|enum class SurfaceRole { Dock, IslandCapsule, IslandPanel, Menu, Tooltip, Preview };
+src/ui/core/theme/theme.h|top|enum class SurfaceRole { Dock, IslandCapsule, Menu, Tooltip, Preview };
 src/ui/core/theme/theme.h|top|enum class ThemeKind
-src/ui/core/theme/theme.h|top|enum class ThemeKind { Glass, Frost, Adaptive, Reflection, Prism };
+src/ui/core/theme/theme.h|top|enum class ThemeKind { Glass, Frost, Prism, Reflection };
 src/ui/core/theme/theme.h|top|enum class Tone
 src/ui/core/theme/theme.h|top|enum class Tone { Dark, Light };
 src/ui/core/theme/theme.h|top|inline constexpr wchar_t kAppName[] = L"Glasswing";
@@ -1561,18 +1502,15 @@ src/ui/core/theme/theme.h|top|struct InteractionTokens
 src/ui/core/theme/theme.h|top|struct IslandPalette
 src/ui/core/theme/theme.h|top|struct IslandTokens
 src/ui/core/theme/theme.h|top|struct Palette
-src/ui/core/theme/theme.h|top|struct SceneSample
 src/ui/core/theme/theme.h|top|struct SurfaceTokens
-src/ui/core/theme/theme.h|top|struct ThemeSignature
 src/ui/core/theme/theme.h|top|struct ThemeTokens
 src/ui/core/theme/theme.h|top|template <typename Visitor> void VisitThemeTokens(const ThemeTokens& first, const ThemeTokens& second, ThemeTokens& out, Visitor&& visitor)
 src/ui/core/theme/theme.h|top|template <typename Visitor> void VisitThemeTokens(const ThemeTokens& first, const ThemeTokens& second, Visitor&& visitor)
 src/ui/core/theme/theme.h|top|template <typename Visitor> void VisitThemeTokens(const ThemeTokens& tokens, Visitor&& visitor)
-src/ui/core/theme/theme.h|top|ThemeSignature ResolveThemeSignature(ThemeKind kind, Tone system_tone, SurfaceRole role, const SceneSample& sample, Tone preferred_tone);
 src/ui/core/theme/theme.h|top|ThemeTokens MatteFallback(const ThemeTokens& tokens);
-src/ui/core/theme/theme.h|top|ThemeTokens ResolveTheme(ThemeKind kind, Tone system_tone, SurfaceRole role, const SceneSample& sample, Tone preferred_tone);
+src/ui/core/theme/theme.h|top|ThemeTokens ResolveTheme(ThemeKind kind, Tone system_tone, SurfaceRole role);
 src/ui/core/theme/theme.h|top|Tone DetectSystemTone();
-src/ui/core/theme/theme.h|top|VISIT(interaction.chip.tail) \ VISIT(interaction.chip.rim_top) \ VISIT(interaction.chip.rim_bottom) \ VISIT(island.surface) \ VISIT(island.border) \ VISIT(island.fill) \ VISIT(island.fill_strong) \ VISIT(island.separator) template <typename Visitor> void VisitThemeTokens(ThemeTokens& tokens, Visitor&& visitor)
+src/ui/core/theme/theme.h|top|VISIT(interaction.chip.rim_top) \ VISIT(interaction.chip.rim_bottom) \ VISIT(island.surface) \ VISIT(island.border) \ VISIT(island.fill) \ VISIT(island.fill_strong) \ VISIT(island.separator) template <typename Visitor> void VisitThemeTokens(ThemeTokens& tokens, Visitor&& visitor)
 src/ui/core/window/composited_window.h|protected|bool frames_running() const
 src/ui/core/window/composited_window.h|protected|bool StepThemeTransition(double now);
 src/ui/core/window/composited_window.h|protected|CompositorSurface* compositor_surface() const
@@ -1622,8 +1560,8 @@ src/ui/core/window/composited_window.h|public|bool leaving() const;
 src/ui/core/window/composited_window.h|public|bool presented() const;
 src/ui/core/window/composited_window.h|public|bool SetBackdropBlur(bool enabled);
 src/ui/core/window/composited_window.h|public|CompositedWindow(const CompositedWindow&) = delete;
-src/ui/core/window/composited_window.h|public|CompositedWindow(Graphics& graphics, std::wstring class_name, std::unique_ptr<RenderBackend> backend);
-src/ui/core/window/composited_window.h|public|CompositedWindow(Graphics& graphics, std::wstring class_name);
+src/ui/core/window/composited_window.h|public|CompositedWindow(Graphics& graphics, std::wstring class_name, const ThemeTokens& initial_tokens, std::unique_ptr<RenderBackend> backend);
+src/ui/core/window/composited_window.h|public|CompositedWindow(Graphics& graphics, std::wstring class_name, const ThemeTokens& initial_tokens);
 src/ui/core/window/composited_window.h|public|CompositedWindow& operator=(const CompositedWindow&) = delete;
 src/ui/core/window/composited_window.h|public|const ThemeTokens& theme_tokens() const
 src/ui/core/window/composited_window.h|public|HWND hwnd() const
@@ -1780,14 +1718,17 @@ src/ui/island/island_collaborator.h|public|IslandCollaborator& operator=(const I
 src/ui/island/island_collaborator.h|public|virtual ~IslandCollaborator() = default;
 src/ui/island/island_collaborator.h|top|class IslandCollaborator
 src/ui/island/island_content_controller.h|public|bool DisplayPlaying() const;
+src/ui/island/island_content_controller.h|public|bool DisplayPlayingVisual() const;
 src/ui/island/island_content_controller.h|public|bool MediaPresent() const;
+src/ui/island/island_content_controller.h|public|const MediaSnapshot* MediaDisplay() const;
 src/ui/island/island_content_controller.h|public|const MediaSnapshot* MediaNow() const;
+src/ui/island/island_content_controller.h|public|const MediaSnapshot* MediaSwapPrevious() const;
 src/ui/island/island_content_controller.h|public|double DisplayDuration() const;
 src/ui/island/island_content_controller.h|public|double DisplayPosition() const;
 src/ui/island/island_content_controller.h|public|int ItemCountFor(IslandTab tab) const;
 src/ui/island/island_content_controller.h|public|IslandContentController(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_content_controller.h|public|void ActivateHit(const IslandHit& hit);
-src/ui/island/island_content_controller.h|public|void ApplyRoleTokens(bool animate);
+src/ui/island/island_content_controller.h|public|void ApplyTokens(bool animate);
 src/ui/island/island_content_controller.h|public|void ClearList(IslandTab tab);
 src/ui/island/island_content_controller.h|public|void HandleClipboardClick(std::uint64_t id);
 src/ui/island/island_content_controller.h|public|void HandleScreenshotCopy(std::uint64_t id);
@@ -1805,9 +1746,9 @@ src/ui/island/island_content_controller.h|public|void RefreshUnlessDragOut();
 src/ui/island/island_content_controller.h|public|void RemoveClipboardEntry(std::uint64_t id);
 src/ui/island/island_content_controller.h|public|void RemoveScreenshotEntry(std::uint64_t id);
 src/ui/island/island_content_controller.h|public|void RequestFileIcons();
-src/ui/island/island_content_controller.h|public|void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& capsule_scene, const SceneSample& panel_scene, bool animate);
-src/ui/island/island_content_controller.h|public|void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene, bool animate);
+src/ui/island/island_content_controller.h|public|void SetAppearance(ThemeKind kind, Tone system_tone, bool animate);
 src/ui/island/island_content_controller.h|public|void SyncArtworkSpan(bool animate);
+src/ui/island/island_content_controller.h|public|void SyncMediaPresence(bool animate);
 src/ui/island/island_content_controller.h|top|class IslandContentController
 src/ui/island/island_content_renderer.h|public|IslandContentRenderer(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_content_renderer.h|public|void DrawArtworkNote(Painter& painter, const RectF& rect, float alpha);
@@ -1945,6 +1886,7 @@ src/ui/island/island_layout.h|public|float radius{0.0f};
 src/ui/island/island_layout.h|public|float row_gap{4.0f};
 src/ui/island/island_layout.h|public|float row_height{56.0f};
 src/ui/island/island_layout.h|public|float scroll{0.0f};
+src/ui/island/island_layout.h|public|float size{0.0f};
 src/ui/island/island_layout.h|public|float width{0.0f};
 src/ui/island/island_layout.h|public|float x{0.0f};
 src/ui/island/island_layout.h|public|float y{0.0f};
@@ -1986,10 +1928,14 @@ src/ui/island/island_layout.h|top|enum class IslandTab
 src/ui/island/island_layout.h|top|enum class IslandTab { Media, Clipboard, Screenshots, Files };
 src/ui/island/island_layout.h|top|enum class RowDragIntent
 src/ui/island/island_layout.h|top|enum class RowDragIntent { None, Scroll, DragOut };
+src/ui/island/island_layout.h|top|float AmbientPresenceAlpha(float presence);
 src/ui/island/island_layout.h|top|float ContentInAlpha(float morph_unit);
 src/ui/island/island_layout.h|top|float ContentOutAlpha(float morph_unit);
 src/ui/island/island_layout.h|top|float ListContentHeight(int count, float row_height, float gap);
 src/ui/island/island_layout.h|top|float MaxScrollOffset(int count, float row_height, float gap, float view_height);
+src/ui/island/island_layout.h|top|float MediaPresenceAlpha(float presence, bool handoff);
+src/ui/island/island_layout.h|top|float MediaSwapInAlpha(float swap);
+src/ui/island/island_layout.h|top|float MediaSwapOutAlpha(float swap);
 src/ui/island/island_layout.h|top|float PeekTitleFadeDip(float title_span);
 src/ui/island/island_layout.h|top|float SnapScrollToRow(float value, float step, float max_scroll);
 src/ui/island/island_layout.h|top|IdleHideDecision EvaluateIdleHide(bool media_playing, bool can_auto_hide, bool already_hidden, double idle_seconds);
@@ -2002,6 +1948,7 @@ src/ui/island/island_layout.h|top|IslandLayout ComputeLayout(IslandState state, 
 src/ui/island/island_layout.h|top|IslandMetrics InterpolateMetrics(const IslandMetrics& from, const IslandMetrics& to, float t);
 src/ui/island/island_layout.h|top|IslandMetrics IslandSurfaceEnvelope();
 src/ui/island/island_layout.h|top|IslandMetrics MetricsFor(IslandState state);
+src/ui/island/island_layout.h|top|PeekBrandLayout ComputePeekBrandLayout(float t);
 src/ui/island/island_layout.h|top|PeekMediaLayout ComputePeekMediaLayout(float t, float layout_width, float content_height, float artwork_span);
 src/ui/island/island_layout.h|top|RectF GridCellRect(const IslandLayout& layout, int index, float scroll_offset);
 src/ui/island/island_layout.h|top|RectF HoverPlayButton(const IslandMetrics& metrics);
@@ -2015,8 +1962,9 @@ src/ui/island/island_layout.h|top|struct IslandHit
 src/ui/island/island_layout.h|top|struct IslandHitInput
 src/ui/island/island_layout.h|top|struct IslandLayout
 src/ui/island/island_layout.h|top|struct IslandMetrics
+src/ui/island/island_layout.h|top|struct PeekBrandLayout
 src/ui/island/island_layout.h|top|struct PeekMediaLayout
-src/ui/island/island_marquee.h|public|bool RegisterFrameRequest(Painter& painter, const std::wstring& title, float text_left, float text_span, const RectF& title_band, float content, bool freeze_marquee);
+src/ui/island/island_marquee.h|public|bool RegisterFrameRequest(Painter& painter, const std::wstring& title, float text_left, float text_span, const RectF& title_band, float content, bool freeze_marquee, float opacity = 1.0f);
 src/ui/island/island_marquee.h|public|HRESULT ApplyMarqueeStrip(Painter& painter);
 src/ui/island/island_marquee.h|public|HRESULT DrawCompositorLayers(Painter& painter);
 src/ui/island/island_marquee.h|public|IslandMarquee(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
@@ -2051,7 +1999,7 @@ src/ui/island/island_renderer.h|public|bool IsPeekLadder() const;
 src/ui/island/island_renderer.h|public|float PeekFormT() const;
 src/ui/island/island_renderer.h|public|IslandRenderer(IslandDomains& domains, IslandHost& host, IslandServices& services, IslandPeers& peers) : IslandCollaborator(domains, host, services, peers)
 src/ui/island/island_renderer.h|public|void Draw(Painter& painter, float width_dip, float height_dip);
-src/ui/island/island_renderer.h|public|void DrawEmptyMedia(Painter& painter, const IslandLayout& layout);
+src/ui/island/island_renderer.h|public|void DrawEmptyMedia(Painter& painter, const IslandLayout& layout, float alpha = 1.0f);
 src/ui/island/island_renderer.h|public|void DrawExpanded(Painter& painter, bool allow_tab_transition);
 src/ui/island/island_renderer.h|public|void DrawHeader(Painter& painter, const IslandLayout& layout);
 src/ui/island/island_renderer.h|public|void DrawPeekMorph(Painter& painter, float t, float y_offset, float content_alpha = 1.0f, float brand_alpha = 1.0f, bool draw_brand = true, float layout_width = -1.0f, bool freeze_marquee = false);
@@ -2228,6 +2176,7 @@ src/ui/island/island_state.h|public|bool optimistic_active_{false};
 src/ui/island/island_state.h|public|bool optimistic_playing_{false};
 src/ui/island/island_state.h|public|bool outside_seen_{false};
 src/ui/island/island_state.h|public|bool peek_suppressed_{false};
+src/ui/island/island_state.h|public|bool presence_handoff_{false};
 src/ui/island/island_state.h|public|bool press_inside_{false};
 src/ui/island/island_state.h|public|bool pressed_{false};
 src/ui/island/island_state.h|public|bool quitting_{false};
@@ -2252,6 +2201,7 @@ src/ui/island/island_state.h|public|D2D1_COLOR_F color{};
 src/ui/island/island_state.h|public|D2D1_COLOR_F marquee_raster_color_{};
 src/ui/island/island_state.h|public|DeferredQueue deferred_{};
 src/ui/island/island_state.h|public|double artwork_span_started_{0.0};
+src/ui/island/island_state.h|public|double content_swap_started_{0.0};
 src/ui/island/island_state.h|public|double copied_shot_until_{0.0};
 src/ui/island/island_state.h|public|double copied_until_{0.0};
 src/ui/island/island_state.h|public|double dock_anim_started_{0.0};
@@ -2264,6 +2214,7 @@ src/ui/island/island_state.h|public|double morph_started_{0.0};
 src/ui/island/island_state.h|public|double optimistic_until_{0.0};
 src/ui/island/island_state.h|public|double pending_seek_seconds_{-1.0};
 src/ui/island/island_state.h|public|double pending_seek_until_{0.0};
+src/ui/island/island_state.h|public|double presence_started_{0.0};
 src/ui/island/island_state.h|public|double seek_fraction_{0.0};
 src/ui/island/island_state.h|public|double signal_enter_started_{0.0};
 src/ui/island/island_state.h|public|double signal_exit_started_{0.0};
@@ -2282,6 +2233,7 @@ src/ui/island/island_state.h|public|FileStatusCache& file_status;
 src/ui/island/island_state.h|public|float artwork_span_{0.0f};
 src/ui/island/island_state.h|public|float artwork_span_from_{0.0f};
 src/ui/island/island_state.h|public|float artwork_span_target_{0.0f};
+src/ui/island/island_state.h|public|float content_swap_{1.0f};
 src/ui/island/island_state.h|public|float cursor_x_{0.0f};
 src/ui/island/island_state.h|public|float cursor_y_{0.0f};
 src/ui/island/island_state.h|public|float dock_anim_duration_{0.44f};
@@ -2299,8 +2251,13 @@ src/ui/island/island_state.h|public|float marquee_raster_width_{0.0f};
 src/ui/island/island_state.h|public|float marquee_text_width_{0.0f};
 src/ui/island/island_state.h|public|float morph_duration_{0.24f};
 src/ui/island/island_state.h|public|float morph_t_{1.0f};
+src/ui/island/island_state.h|public|float opacity{1.0f};
 src/ui/island/island_state.h|public|float outside_origin_x_{0.0f};
 src/ui/island/island_state.h|public|float outside_origin_y_{0.0f};
+src/ui/island/island_state.h|public|float presence_{0.0f};
+src/ui/island/island_state.h|public|float presence_duration_{0.22f};
+src/ui/island/island_state.h|public|float presence_from_{0.0f};
+src/ui/island/island_state.h|public|float presence_target_{0.0f};
 src/ui/island/island_state.h|public|float press_scroll_{0.0f};
 src/ui/island/island_state.h|public|float press_x_{0.0f};
 src/ui/island/island_state.h|public|float press_y_{0.0f};
@@ -2351,14 +2308,14 @@ src/ui/island/island_state.h|public|MarqueeState marquee;
 src/ui/island/island_state.h|public|MarqueeStripRequest marquee_request_{};
 src/ui/island/island_state.h|public|MediaSession& media;
 src/ui/island/island_state.h|public|MediaSnapshotRef media_snapshot_{};
+src/ui/island/island_state.h|public|MediaSnapshotRef outgoing_snapshot_{};
+src/ui/island/island_state.h|public|MediaSnapshotRef swap_snapshot_{};
 src/ui/island/island_state.h|public|MediaState media;
 src/ui/island/island_state.h|public|MenuSessionState menu_session;
 src/ui/island/island_state.h|public|MenuWindow* menu_{nullptr};
 src/ui/island/island_state.h|public|POINT click_away_press_screen_{};
 src/ui/island/island_state.h|public|PointerWatch click_away_watch_{};
 src/ui/island/island_state.h|public|PresentationState presentation;
-src/ui/island/island_state.h|public|SceneSample capsule_scene_{};
-src/ui/island/island_state.h|public|SceneSample panel_scene_{};
 src/ui/island/island_state.h|public|ScreenshotStore& screenshots;
 src/ui/island/island_state.h|public|ShellEnvironmentCache& environment;
 src/ui/island/island_state.h|public|SignalFrame signal_exit_start_{};
@@ -2381,8 +2338,7 @@ src/ui/island/island_state.h|public|std::wstring marquee_title_;
 src/ui/island/island_state.h|public|std::wstring pressed_file_;
 src/ui/island/island_state.h|public|std::wstring title;
 src/ui/island/island_state.h|public|std::wstring toast_text_;
-src/ui/island/island_state.h|public|ThemeKind kind_{ThemeKind::Adaptive};
-src/ui/island/island_state.h|public|Tone preferred_tone_{Tone::Dark};
+src/ui/island/island_state.h|public|ThemeKind kind_{ThemeKind::Glass};
 src/ui/island/island_state.h|public|Tone system_tone_{Tone::Dark};
 src/ui/island/island_state.h|public|unsigned long long click_away_serial_{0};
 src/ui/island/island_state.h|public|unsigned long long click_away_session_{0};
@@ -2390,7 +2346,7 @@ src/ui/island/island_state.h|public|unsigned marquee_poll_ms_{0};
 src/ui/island/island_state.h|public|unsigned marquee_raster_dpi_{0};
 src/ui/island/island_state.h|public|void Clear()
 src/ui/island/island_state.h|public|void Push(DeferredCommand command);
-src/ui/island/island_state.h|public|void Reset(ResetKind kind, bool has_artwork);
+src/ui/island/island_state.h|public|void Reset(ResetKind kind, bool media_present, bool has_artwork);
 src/ui/island/island_state.h|public|void Reset(ResetKind kind);
 src/ui/island/island_state.h|top|class ClipboardHistory;
 src/ui/island/island_state.h|top|class DeferredQueue
@@ -2438,6 +2394,9 @@ src/ui/island/island_timers.h|top|constexpr float kCollapseSeconds = 0.30f;
 src/ui/island/island_timers.h|top|constexpr float kCompactSeconds = 0.26f;
 src/ui/island/island_timers.h|top|constexpr float kCopiedFeedbackSeconds = 1.2f;
 src/ui/island/island_timers.h|top|constexpr float kExpandSeconds = 0.34f;
+src/ui/island/island_timers.h|top|constexpr float kMediaPresenceInSeconds = 0.22f;
+src/ui/island/island_timers.h|top|constexpr float kMediaPresenceOutSeconds = 0.18f;
+src/ui/island/island_timers.h|top|constexpr float kMediaSwapSeconds = 0.18f;
 src/ui/island/island_timers.h|top|constexpr float kPeekSeconds = 0.32f;
 src/ui/island/island_timers.h|top|constexpr float kTabTransitionSeconds = 0.14f;
 src/ui/island/island_timers.h|top|constexpr float kToastInSeconds = 0.16f;
@@ -2489,7 +2448,7 @@ src/ui/island/island_window.h|public|~IslandWindow() override;
 src/ui/island/island_window.h|public|bool CreateInstance();
 src/ui/island/island_window.h|public|bool DragOutActive() const
 src/ui/island/island_window.h|public|bool ImmersiveSuppressed() const
-src/ui/island/island_window.h|public|IslandWindow(Graphics& graphics, MediaSession& media, ClipboardHistory& clipboard, ScreenshotStore& screenshots, StagingStore& staging, IconCache& icons, ShellEnvironmentCache& environment, FileStatusCache& file_status);
+src/ui/island/island_window.h|public|IslandWindow(Graphics& graphics, MediaSession& media, ClipboardHistory& clipboard, ScreenshotStore& screenshots, StagingStore& staging, IconCache& icons, ShellEnvironmentCache& environment, FileStatusCache& file_status, ThemeKind kind, Tone system_tone);
 src/ui/island/island_window.h|public|std::function<bool(const std::wstring&)> remove_file;
 src/ui/island/island_window.h|public|std::function<void()> clear_files;
 src/ui/island/island_window.h|public|std::function<void()> drag_out_finished;
@@ -2517,10 +2476,9 @@ src/ui/island/island_window.h|public|void OnScreenshotsChanged();
 src/ui/island/island_window.h|public|void OnStagingChanged();
 src/ui/island/island_window.h|public|void RegisterDeferredRestore();
 src/ui/island/island_window.h|public|void SetActions(IslandActions actions);
-src/ui/island/island_window.h|public|void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& capsule_scene, const SceneSample& panel_scene, bool animate);
+src/ui/island/island_window.h|public|void SetAppearance(ThemeKind kind, Tone system_tone, bool animate);
 src/ui/island/island_window.h|public|void SetImmersiveSuppressed(bool suppressed);
 src/ui/island/island_window.h|public|void SetQuitting();
-src/ui/island/island_window.h|public|void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene, bool animate);
 src/ui/island/island_window.h|public|void ShowIsland();
 src/ui/island/island_window.h|public|void TickIdleWatch();
 src/ui/island/island_window.h|top|class FileStatusCache;
@@ -2559,9 +2517,9 @@ src/ui/overlay/menu_window.h|public|bool CreateInstance();
 src/ui/overlay/menu_window.h|public|bool destructive{false};
 src/ui/overlay/menu_window.h|public|bool open() const
 src/ui/overlay/menu_window.h|public|enum class Kind { Item, Separator, Header };
-src/ui/overlay/menu_window.h|public|explicit MenuWindow(Graphics& graphics);
 src/ui/overlay/menu_window.h|public|int command{0};
 src/ui/overlay/menu_window.h|public|Kind kind{Kind::Item};
+src/ui/overlay/menu_window.h|public|MenuWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
 src/ui/overlay/menu_window.h|public|std::wstring label;
 src/ui/overlay/menu_window.h|public|void Close();
 src/ui/overlay/menu_window.h|public|void Open(POINT anchor_screen, std::vector<MenuItem> items, std::function<void(int)> on_select, MenuPlacement placement = MenuPlacement::AboveAnchor);
@@ -2574,7 +2532,7 @@ src/ui/overlay/tooltip_window.h|protected|FrameSceneKind frame_scene_kind() cons
 src/ui/overlay/tooltip_window.h|protected|void Draw(Painter& painter, float width_dip, float height_dip) override;
 src/ui/overlay/tooltip_window.h|protected|void OnThemeApplied(const ThemeTokens& tokens) override;
 src/ui/overlay/tooltip_window.h|public|bool CreateInstance();
-src/ui/overlay/tooltip_window.h|public|explicit TooltipWindow(Graphics& graphics);
+src/ui/overlay/tooltip_window.h|public|TooltipWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
 src/ui/overlay/tooltip_window.h|public|void HideTip();
 src/ui/overlay/tooltip_window.h|public|void ShowTip(const std::wstring& text, const RECT& anchor_screen, HMONITOR monitor);
 src/ui/overlay/tooltip_window.h|top|class TooltipWindow
@@ -2672,7 +2630,7 @@ src/ui/taskbar/dock/dock_preview.h|public|bool OnTimer(UINT timer_id);
 src/ui/taskbar/dock/dock_preview.h|public|bool Present(const DockApp& app, POINT anchor, const RECT& icon_rect);
 src/ui/taskbar/dock/dock_preview.h|public|bool suppressed(const std::wstring& key) const;
 src/ui/taskbar/dock/dock_preview.h|public|DockPreview(const DockPreview&) = delete;
-src/ui/taskbar/dock/dock_preview.h|public|DockPreview(Graphics& graphics, HWND dock_window, ShellEnvironmentCache& environment);
+src/ui/taskbar/dock/dock_preview.h|public|DockPreview(Graphics& graphics, HWND dock_window, ShellEnvironmentCache& environment, ThemeKind kind, Tone system_tone);
 src/ui/taskbar/dock/dock_preview.h|public|DockPreview& operator=(const DockPreview&) = delete;
 src/ui/taskbar/dock/dock_preview.h|public|void Dismiss(bool immediate);
 src/ui/taskbar/dock/dock_preview.h|public|void OnForegroundChanged();
@@ -2765,7 +2723,6 @@ src/ui/taskbar/dock/dock_state.h|public|LogoMotion logo_motion_{};
 src/ui/taskbar/dock/dock_state.h|public|MenuWindow* menu_{nullptr};
 src/ui/taskbar/dock/dock_state.h|public|Palette palette_{};
 src/ui/taskbar/dock/dock_state.h|public|POINT press_screen_{};
-src/ui/taskbar/dock/dock_state.h|public|SceneSample scene_{};
 src/ui/taskbar/dock/dock_state.h|public|ShellEnvironmentCache& environment;
 src/ui/taskbar/dock/dock_state.h|public|std::unique_ptr<DockPreview> preview_{};
 src/ui/taskbar/dock/dock_state.h|public|std::vector<DockIndicator::Target> indicator_targets_{};
@@ -2778,8 +2735,7 @@ src/ui/taskbar/dock/dock_state.h|public|std::wstring drag_key_{};
 src/ui/taskbar/dock/dock_state.h|public|std::wstring hover_key_{};
 src/ui/taskbar/dock/dock_state.h|public|std::wstring launch_key_{};
 src/ui/taskbar/dock/dock_state.h|public|std::wstring pressed_key_{};
-src/ui/taskbar/dock/dock_state.h|public|ThemeKind kind_{ThemeKind::Adaptive};
-src/ui/taskbar/dock/dock_state.h|public|Tone preferred_tone_{Tone::Dark};
+src/ui/taskbar/dock/dock_state.h|public|ThemeKind kind_{ThemeKind::Glass};
 src/ui/taskbar/dock/dock_state.h|public|Tone system_tone_{Tone::Dark};
 src/ui/taskbar/dock/dock_state.h|public|TooltipWindow* tooltip_{nullptr};
 src/ui/taskbar/dock/dock_state.h|public|void Drain();
@@ -2879,8 +2835,7 @@ src/ui/taskbar/dock/dock_window.h|protected|void OnThemeApplied(const ThemeToken
 src/ui/taskbar/dock/dock_window.h|protected|void OnTimer(UINT timer_id) override;
 src/ui/taskbar/dock/dock_window.h|public|~DockWindow() override;
 src/ui/taskbar/dock/dock_window.h|public|bool CreateInstance();
-src/ui/taskbar/dock/dock_window.h|public|bool ProbePaused() const;
-src/ui/taskbar/dock/dock_window.h|public|DockWindow(Graphics& graphics, DockHost& host, IconCache& icons, ShellEnvironmentCache& environment);
+src/ui/taskbar/dock/dock_window.h|public|DockWindow(Graphics& graphics, DockHost& host, IconCache& icons, ShellEnvironmentCache& environment, ThemeKind kind, Tone system_tone);
 src/ui/taskbar/dock/dock_window.h|public|virtual ~DockHost() = default;
 src/ui/taskbar/dock/dock_window.h|public|virtual void DockActivate(const DockApp& app) = 0;
 src/ui/taskbar/dock/dock_window.h|public|virtual void DockActivateWindow(HWND window) = 0;
@@ -2901,9 +2856,8 @@ src/ui/taskbar/dock/dock_window.h|public|void ExternalDrop(POINT screen_point, b
 src/ui/taskbar/dock/dock_window.h|public|void HideAnimated(float time_scale = 1.0f);
 src/ui/taskbar/dock/dock_window.h|public|void OnForegroundChanged();
 src/ui/taskbar/dock/dock_window.h|public|void Reposition();
-src/ui/taskbar/dock/dock_window.h|public|void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& sample, bool animate);
+src/ui/taskbar/dock/dock_window.h|public|void SetAppearance(ThemeKind kind, Tone system_tone, bool animate);
 src/ui/taskbar/dock/dock_window.h|public|void SetModel(DockModel model);
-src/ui/taskbar/dock/dock_window.h|public|void SetSceneSample(const SceneSample& sample, bool animate);
 src/ui/taskbar/dock/dock_window.h|public|void ShowAnimated();
 src/ui/taskbar/dock/dock_window.h|top|class DockDropTarget;
 src/ui/taskbar/dock/dock_window.h|top|class DockHost
@@ -2912,6 +2866,7 @@ src/ui/taskbar/dock/dock_window.h|top|class DockWindow
 src/ui/taskbar/dock/dock_window.h|top|class ShellEnvironmentCache;
 src/ui/taskbar/model/dock_model.h|public|bool active{false};
 src/ui/taskbar/model/dock_model.h|public|bool empty() const
+src/ui/taskbar/model/dock_model.h|public|bool operator==(const DockApp& other) const = default;
 src/ui/taskbar/model/dock_model.h|public|bool pinned{false};
 src/ui/taskbar/model/dock_model.h|public|bool running{false};
 src/ui/taskbar/model/dock_model.h|public|ImageRef icon;
@@ -2927,6 +2882,7 @@ src/ui/taskbar/model/dock_model.h|public|std::wstring name;
 src/ui/taskbar/model/dock_model.h|public|std::wstring target;
 src/ui/taskbar/model/dock_model.h|top|const RunningApp* FindRunningApp(const CatalogSnapshot& catalog, const std::wstring& aumid, const std::wstring& exe);
 src/ui/taskbar/model/dock_model.h|top|DockModel BuildDockModel(const PinnedStore& pinned, const CatalogSnapshot* catalog, IconCache& icons, int icon_size);
+src/ui/taskbar/model/dock_model.h|top|std::wstring DockIconSource(const DockApp& app);
 src/ui/taskbar/model/dock_model.h|top|struct DockApp
 src/ui/taskbar/model/dock_model.h|top|struct DockModel
 src/ui/taskbar/preview/preview_layout.h|public|bool scrollable{false};
@@ -2994,7 +2950,7 @@ src/ui/taskbar/preview/preview_window.h|public|bool holding(const std::wstring& 
 src/ui/taskbar/preview/preview_window.h|public|bool occupying() const;
 src/ui/taskbar/preview/preview_window.h|public|bool open() const
 src/ui/taskbar/preview/preview_window.h|public|bool Present(const DockApp& app, POINT anchor, const ShellEnvironment& environment);
-src/ui/taskbar/preview/preview_window.h|public|explicit PreviewWindow(Graphics& graphics);
+src/ui/taskbar/preview/preview_window.h|public|PreviewWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
 src/ui/taskbar/preview/preview_window.h|public|RECT panel_screen_rect() const
 src/ui/taskbar/preview/preview_window.h|public|std::function<void()> on_exhausted;
 src/ui/taskbar/preview/preview_window.h|public|std::function<void()> on_hidden;

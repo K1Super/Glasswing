@@ -7,6 +7,7 @@
 #include "base/win_util.h"
 #include "ui/core/motion/frame_clock.h"
 #include "ui/core/motion/motion.h"
+#include "ui/core/motion/spectrum_motion.h"
 #include "ui/core/render/painter.h"
 #include "ui/core/theme/theme.h"
 #include "ui/island/island_draw_util.h"
@@ -403,13 +404,13 @@ void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
             }
         }
 
-        // 胶囊右端只保留一枚播放态指示，随速览展开让位给完整播放键
-        const float glyph = (1.0f - SmoothStep(0.18f, 0.52f, unit)) * media_alpha;
+        // 胶囊右端只保留频谱指示：播放跳动、暂停静止。
+        // 淡出必须早于圆形按钮入场（0.35），否则频谱与三角会同时挂在同一侧
+        const float glyph = (1.0f - SmoothStep(0.08f, 0.28f, unit)) * media_alpha;
         if (glyph > 0.01f) {
-            peers_.renderer->DrawPlayGlyph(
+            peers_.renderer->DrawSpectrumIndicator(
                 painter, media_layout.indicator,
-                peers_.content_controller->DisplayPlayingVisual(),
-                ScaleAlpha(domains_.appearance.island_.text_secondary, 0.9f * glyph), 0.62f);
+                peers_.content_controller->DisplayPlayingVisual(), 0.9f * glyph, 1.22f);
         }
 
         // 播放键在右侧随宽度展开后出现，尺寸一并生长，避免突然出现一个完整圆
@@ -430,6 +431,7 @@ void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
             painter.FillGlassEllipse(play_center_x, center_y, radius, radius, fill,
                                      domains_.appearance.island_.chip,
                                      play * media_alpha);
+            // 完整控制键沿用三角/双竖线：这是可点击的播放控制，语义必须明确
             peers_.renderer->DrawPlayGlyph(
                 painter, final_play, peers_.content_controller->DisplayPlayingVisual(),
                 ScaleAlpha(snapshot->can_toggle
@@ -573,7 +575,8 @@ void IslandRenderer::DrawSignalTextOverlay(Painter& painter,
         return;
     }
     DrawSignalTextLayers(painter, domains_.appearance.island_, snapshot.layout_width,
-                         domains_.presentation.metrics_.height, metric::kWindowPad, snapshot.prev_text,
+                         domains_.presentation.metrics_.height, metric::kWindowPad,
+                         snapshot.prev_text,
                          snapshot.prev_title_alpha, snapshot.prev_detail_alpha,
                          snapshot.prev_title_shift, snapshot.prev_detail_shift,
                          snapshot.text, snapshot.title_alpha, snapshot.detail_alpha,
@@ -724,11 +727,86 @@ void IslandRenderer::DrawEmptyMedia(Painter& painter, const IslandLayout& layout
                      DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 }
 
+void IslandRenderer::DrawSpectrumIndicator(Painter& painter,
+                                          const RectF& rect,
+                                          bool playing,
+                                          float alpha,
+                                          float scale) {
+    if (alpha <= 0.001f) {
+        return;
+    }
+    // 跳动能量由内容控制按真实播放态同步；尚未对齐时按调用方声明取整档。
+    // 能量为 0 时各条收敛成一枚圆点，为 1 时按模型自由跳动，
+    // 中间值即点阵与频谱之间的连续生长。
+    const float energy = domains_.media.play_visual_valid_
+                             ? std::clamp(domains_.media.play_visual_, 0.0f, 1.0f)
+                             : (playing ? 1.0f : 0.0f);
+
+    constexpr float kPeakShare = 11.0f;
+    constexpr float kTotalShare = 15.0f;
+    // 待机墨量：停播时点阵沉为低调圆点，播放时回到满档，
+    // 静态与动态不仅是形状差异，存在感也截然不同
+    constexpr float kRestInk = 0.78f;
+    // 条顶提亮：每根条顶端向 crest 混合出高光端，与底端基底色构成纵向渐变；
+    // 深浅极性由主题令牌决定，浅色材质的 crest 是下沉色
+    constexpr float kCrestShare = 0.42f;
+    // 待机提亮：能量归零时点阵在基底色上向 crest 大幅抬升，收敛成近乎白色的光点；
+    // 播放展开过程中连续退回饱和基色，点与条之间不出现颜色跳变
+    constexpr float kDotLift = 0.65f;
+    // 播放态底高：模型谷值不会让某根条缩到接近消失，避免出现"残缺"的断点观感
+    constexpr float kLiveFloor = 0.22f;
+    constexpr int kBars = motion::kSpectrumBars;
+    // 条宽与间隔等宽：五条在固定总宽内均分，单条足够纤细且相邻点之间
+    // 仍留出一个点径的空隙；半径保持在一个物理像素以上，圆角端帽不会被抹平
+    constexpr float kThicknessShare = 0.1111f;
+    constexpr float kGapShare =
+        (1.0f - kThicknessShare * static_cast<float>(kBars)) / static_cast<float>(kBars - 1);
+
+    const float unit = std::clamp(scale, 0.4f, 2.0f);
+    const float total = kTotalShare * unit;
+    const float thickness = std::max(1.6f, total * kThicknessShare);
+    const float gap = total * kGapShare;
+    const float peak = kPeakShare * unit;
+    const float cx = (rect.left + rect.right) * 0.5f;
+    const float cy = (rect.top + rect.bottom) * 0.5f;
+    const float left = cx - total * 0.5f;
+
+    float heights[kBars]{};
+    const int sampled = motion::SampleSpectrumBars(AnimationClockSeconds(), kBars, heights);
+    const float span = motion::kSpectrumCrest - motion::kSpectrumTrough;
+    const IslandPalette& island = domains_.appearance.island_;
+    const float ink =
+        std::clamp(alpha, 0.0f, 1.0f) * (kRestInk + (1.0f - kRestInk) * energy);
+    const float radius = thickness * 0.5f;
+    for (int index = 0; index < sampled; ++index) {
+        const float norm =
+            span > 0.0f ? std::clamp((heights[index] - motion::kSpectrumTrough) / span, 0.0f, 1.0f)
+                        : 0.5f;
+        // 播放态保留两成底高：任何一根都不会缩成残点，五条始终是完整笔形；
+        // 能量为 0 时才收成正圆，点阵横排待机
+        const float shaped = kLiveFloor + (1.0f - kLiveFloor) * norm;
+        const float height = thickness + (peak - thickness) * shaped * energy;
+        const float bar_left = left + static_cast<float>(index) * (thickness + gap);
+        const float top = cy - height * 0.5f;
+        const float bottom = cy + height * 0.5f;
+        // 五条合起来是一条完整色带：按条序从 lead 插值到 tail，
+        // 顶端再向 crest 混合；底端随能量回落向 crest 抬升，待机点因此保持亮白
+        const float slot =
+            kBars > 1 ? static_cast<float>(index) / static_cast<float>(kBars - 1) : 0.0f;
+        const D2D1_COLOR_F base = MixColor(island.spectrum_lead, island.spectrum_tail, slot);
+        const D2D1_COLOR_F crest = MixColor(base, island.spectrum_crest, kCrestShare);
+        const D2D1_COLOR_F foot =
+            MixColor(base, island.spectrum_crest, kDotLift * (1.0f - energy));
+        painter.FillGradientPin({bar_left, top, bar_left + thickness, bottom}, radius,
+                                ScaleAlpha(crest, ink), ScaleAlpha(foot, ink));
+    }
+}
+
 void IslandRenderer::DrawPlayGlyph(Painter& painter,
-                                 const RectF& rect,
-                                 bool playing,
-                                 const D2D1_COLOR_F& color,
-                                 float scale) {
+                                   const RectF& rect,
+                                   bool playing,
+                                   const D2D1_COLOR_F& color,
+                                   float scale) {
     const float cx = (rect.left + rect.right) * 0.5f;
     const float cy = (rect.top + rect.bottom) * 0.5f;
     if (playing) {

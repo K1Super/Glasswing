@@ -560,6 +560,7 @@ void IslandContentRenderer::DrawMedia(Painter& painter, const IslandLayout& layo
     }
     painter.FillGlassEllipse(play_center_x, play_center_y, 21.0f, 21.0f, play_fill,
                              domains_.appearance.island_.chip, media_alpha);
+    // 面板内的完整控制键沿用三角/双竖线：可点击的播放控制必须语义明确
     peers_.renderer->DrawPlayGlyph(
         painter, layout.play, peers_.content_controller->DisplayPlayingVisual(),
         ScaleAlpha(snapshot->can_toggle

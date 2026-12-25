@@ -50,16 +50,13 @@ public:
 class DockWindow : public CompositedWindow, private DockViewPort {
 public:
     DockWindow(Graphics& graphics, DockHost& host, IconCache& icons,
-               ShellEnvironmentCache& environment);
+               ShellEnvironmentCache& environment, ThemeKind kind, Tone system_tone);
     ~DockWindow() override;
 
     bool CreateInstance();
     void SetModel(DockModel model);
-    // 外观由应用层统一解析为令牌后下发；浮层令牌继承任务栏已解析的色调。
-    void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& sample,
-                       bool animate);
-    void SetSceneSample(const SceneSample& sample, bool animate);
-    bool ProbePaused() const;
+    // 外观由应用层下发主题与系统色调，窗口内部按表面角色解析全部令牌。
+    void SetAppearance(ThemeKind kind, Tone system_tone, bool animate);
     void AttachMenu(MenuWindow* menu);
     void AttachTooltip(TooltipWindow* tooltip);
     void Reposition();

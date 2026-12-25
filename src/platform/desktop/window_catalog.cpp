@@ -30,7 +30,6 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr uint64_t kPollIntervalMs = 1500;
-constexpr int kIconSize = 96;
 // 窗口 AppUserModelID 为空时的重试周期：覆盖窗口创建后才写入 AUMID 的场景
 constexpr uint64_t kAumidRetryMs = 10000;
 
@@ -167,7 +166,7 @@ ImageRef WindowIcon(HWND hwnd) {
             result != 0) {
             HICON copy = CopyIcon(reinterpret_cast<HICON>(result));
             if (copy != nullptr) {
-                ImageRef image = ExtractHIconImage(copy, kIconSize);
+                ImageRef image = ExtractHIconImage(copy, kShellIconBitmapSize);
                 DestroyIcon(copy);
                 if (image) {
                     return image;
@@ -183,7 +182,7 @@ ImageRef WindowIcon(HWND hwnd) {
     if (class_icon != nullptr) {
         HICON copy = CopyIcon(class_icon);
         if (copy != nullptr) {
-            ImageRef image = ExtractHIconImage(copy, kIconSize);
+            ImageRef image = ExtractHIconImage(copy, kShellIconBitmapSize);
             DestroyIcon(copy);
             if (image) {
                 return image;
@@ -381,9 +380,9 @@ std::shared_ptr<const CatalogSnapshot> WindowCatalog::Impl::Build() {
         if (app.name.empty()) {
             app.name = L"应用";
         }
-        const std::wstring icon_key = IconKey(app.exe_path, app.aumid, kIconSize);
+        const std::wstring icon_key = IconKey(app.exe_path, app.aumid, kShellIconBitmapSize);
         if (icons != nullptr) {
-            app.icon = icons->Ensure(icon_key, app.exe_path, app.aumid, kIconSize);
+            app.icon = icons->Ensure(icon_key, app.exe_path, app.aumid, kShellIconBitmapSize);
         }
         if (!app.icon) {
             // 无文件图标的窗口（部分打包应用）复用首次提取结果，避免快照因新位图身份反复变化。

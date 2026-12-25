@@ -32,11 +32,8 @@ public:
     void OnStagingChanged();
     void OnImagesReady();
     void OnFileStatusChanged();
-    void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& capsule_scene,
-                       const SceneSample& panel_scene, bool animate);
-    void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene,
-                        bool animate);
-    void ApplyRoleTokens(bool animate);
+    void SetAppearance(ThemeKind kind, Tone system_tone, bool animate);
+    void ApplyTokens(bool animate);
     void OnThemeApplied(const ThemeTokens& tokens);
     void RefreshUnlessDragOut();
     void RequestFileIcons();
@@ -50,6 +47,8 @@ public:
     bool DisplayPlaying() const;
     // 绘制用播放态：退场淡出期沿用展示快照的最后播放态，避免图标中途翻转
     bool DisplayPlayingVisual() const;
+    // 频谱指示的跳动能量与真实播放态对齐：目标变化时启动跳动与静止的交接
+    void SyncPlayVisual();
     double DisplayDuration() const;
     double DisplayPosition() const;
     void SyncArtworkSpan(bool animate);

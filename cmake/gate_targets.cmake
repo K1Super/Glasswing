@@ -11,7 +11,6 @@ set(GW_TARGET_TABLE
     "gw_platform_runtime|platform/runtime|1|gw_base|"
     "gw_platform_imaging|platform/imaging|1|gw_base|"
     "gw_platform_dragdrop|platform/dragdrop|1|gw_base|"
-    "gw_platform_backdrop|platform/backdrop|2|gw_base,gw_platform_runtime|"
     "gw_platform_media|platform/media|2|gw_base,gw_platform_runtime,gw_platform_imaging|"
     "gw_platform_shell|platform/shell|2|gw_base,gw_platform_runtime,gw_platform_imaging|"
     "gw_platform_storage|platform/storage|3|gw_base,gw_platform_runtime,gw_platform_shell|"
@@ -32,7 +31,7 @@ set(GW_TARGET_TABLE
     "gw_ui_taskbar_dock|ui/taskbar/dock|13|gw_base,gw_platform_shell,gw_platform_desktop,gw_platform_dragdrop,gw_ui_core_geometry,gw_ui_core_motion,gw_ui_core_theme,gw_ui_core_render,gw_ui_core_window,gw_ui_overlay,gw_ui_taskbar_model,gw_ui_taskbar_preview|"
     "gw_ui_island|ui/island|13|gw_base,gw_platform_clipboard,gw_platform_capture,gw_platform_media,gw_platform_desktop,gw_platform_shell,gw_platform_storage,gw_platform_dragdrop,gw_ui_core_geometry,gw_ui_core_motion,gw_ui_core_theme,gw_ui_core_render,gw_ui_core_composition,gw_ui_core_window,gw_ui_overlay|"
     "gw_shell|shell|14|gw_base|"
-    "gw_app|app|15|gw_base,gw_platform_runtime,gw_platform_imaging,gw_platform_dragdrop,gw_platform_backdrop,gw_platform_media,gw_platform_shell,gw_platform_storage,gw_platform_desktop,gw_platform_capture,gw_platform_clipboard,gw_platform_immersive,gw_ui_core_geometry,gw_ui_core_motion,gw_ui_core_theme,gw_ui_core_render,gw_ui_core_composition,gw_ui_core_window,gw_ui_overlay,gw_ui_taskbar_model,gw_ui_taskbar_preview,gw_ui_taskbar_dock,gw_ui_island,gw_shell|"
+    "gw_app|app|15|gw_base,gw_platform_runtime,gw_platform_imaging,gw_platform_dragdrop,gw_platform_media,gw_platform_shell,gw_platform_storage,gw_platform_desktop,gw_platform_capture,gw_platform_clipboard,gw_platform_immersive,gw_ui_core_geometry,gw_ui_core_motion,gw_ui_core_theme,gw_ui_core_render,gw_ui_core_composition,gw_ui_core_window,gw_ui_overlay,gw_ui_taskbar_model,gw_ui_taskbar_preview,gw_ui_taskbar_dock,gw_ui_island,gw_shell|"
     "Glasswing||16|gw_app|main.cpp"
     "GlasswingTests|tests|17|gw_app|")
 

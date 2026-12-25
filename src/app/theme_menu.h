@@ -20,11 +20,10 @@ inline constexpr ThemeMenuEntry kThemeMenuEntries[] = {
     {ThemeKind::Frost, kTrayCommandThemeFrost, L"磨砂"},
     {ThemeKind::Prism, kTrayCommandThemePrism, L"棱镜"},
     {ThemeKind::Reflection, kTrayCommandThemeReflection, L"浮影"},
-    {ThemeKind::Adaptive, kTrayCommandThemeAdaptive, L"自适应"},
 };
 
 inline constexpr int kThemeMenuCommandFirst = kTrayCommandThemeGlass;
-inline constexpr int kThemeMenuCommandLast = kTrayCommandThemePrism;
+inline constexpr int kThemeMenuCommandLast = kTrayCommandThemeReflection;
 
 // 单选范围要求命令连续且覆盖全部主题项，否则托盘单选状态会错位。
 static_assert(kThemeMenuCommandLast - kThemeMenuCommandFirst + 1 ==
@@ -37,7 +36,7 @@ inline ThemeKind ThemeKindForCommand(int command) {
             return entry.kind;
         }
     }
-    return ThemeKind::Adaptive;
+    return ThemeKind::Glass;
 }
 
 inline int ThemeCommandForKind(ThemeKind kind) {
@@ -46,7 +45,7 @@ inline int ThemeCommandForKind(ThemeKind kind) {
             return entry.command;
         }
     }
-    return kTrayCommandThemeAdaptive;
+    return kTrayCommandThemeGlass;
 }
 
 }  // namespace gw

@@ -32,8 +32,13 @@ RECT Inflate(RECT rect, int amount) {
 
 DockPreview::DockPreview(Graphics& graphics,
                          HWND dock_window,
-                         ShellEnvironmentCache& environment)
-    : dock_window_(dock_window), graphics_(graphics), environment_(environment) {}
+                         ShellEnvironmentCache& environment,
+                         ThemeKind kind,
+                         Tone system_tone)
+    : dock_window_(dock_window),
+      graphics_(graphics),
+      environment_(environment),
+      tokens_(ResolveTheme(kind, system_tone, SurfaceRole::Preview)) {}
 
 DockPreview::~DockPreview() {
     StopWatch();
@@ -41,7 +46,8 @@ DockPreview::~DockPreview() {
 }
 
 bool DockPreview::CreateInstance() {
-    panel_ = std::make_unique<PreviewWindow>(graphics_);
+    // 预览面板与任务栏同属当前主题：首帧就使用已解析的预览角色令牌。
+    panel_ = std::make_unique<PreviewWindow>(graphics_, tokens_.kind, tokens_.tone);
     if (!panel_->CreateInstance()) {
         panel_.reset();
         return false;
@@ -74,15 +80,11 @@ bool DockPreview::CreateInstance() {
             hidden_handler_();
         }
     };
-    if (tokens_set_) {
-        panel_->SetThemeTokens(tokens_, false);
-    }
     return true;
 }
 
 void DockPreview::SetThemeTokens(const ThemeTokens& tokens, bool animate) {
     tokens_ = tokens;
-    tokens_set_ = true;
     if (panel_) {
         panel_->SetThemeTokens(tokens, animate);
     }

@@ -3,7 +3,9 @@
 #include "ui/taskbar/preview/preview_layout.h"
 
 #include <cmath>
+#include <cstdint>
 #include <iostream>
+#include <vector>
 
 using namespace gw;
 
@@ -106,6 +108,32 @@ void TestModelChangeLayering() {
     renamed.apps[0].name = L"App 新标题";
     Check(ClassifyDockModelChange(previous, renamed) == DockModelChange::ContentOnly,
           "标题变化只算内容变化");
+
+    // 图标就绪属于真实内容变化：一旦被判成无变化，新模型会被丢弃，
+    // 缺图标时的兜底字母就会永久停留在界面上。
+    DockModel icon_ready = previous;
+    icon_ready.apps[0].icon =
+        MakeImageRef(2, 2, std::vector<std::uint8_t>(16, static_cast<std::uint8_t>(0xFF)));
+    Check(ClassifyDockModelChange(previous, icon_ready) == DockModelChange::ContentOnly,
+          "图标就绪只算内容变化");
+    DockModel icon_replaced = icon_ready;
+    icon_replaced.apps[0].icon =
+        MakeImageRef(2, 2, std::vector<std::uint8_t>(16, static_cast<std::uint8_t>(0x7F)));
+    Check(ClassifyDockModelChange(icon_ready, icon_replaced) == DockModelChange::ContentOnly,
+          "图标替换同样只算内容变化");
+
+    DockModel activated = previous;
+    activated.apps[0].active = true;
+    Check(ClassifyDockModelChange(previous, activated) == DockModelChange::ContentOnly,
+          "前台激活只算内容变化");
+
+    DockModel with_window = previous;
+    RunningWindow window;
+    window.hwnd = reinterpret_cast<HWND>(static_cast<INT_PTR>(0x9));
+    window.title = L"窗口";
+    with_window.apps[0].windows.push_back(window);
+    Check(ClassifyDockModelChange(previous, with_window) == DockModelChange::ContentOnly,
+          "窗口集合变化只算内容变化");
 
     DockModel running = previous;
     running.apps[0].running = true;

@@ -2,7 +2,6 @@
 
 #include "app/app.h"
 #include "app/immersive_guard.h"
-#include "app/support/scene_support.h"
 #include "base/messages.h"
 #include "ui/island/island_window.h"
 
@@ -17,7 +16,6 @@ void IslandCoordinator::Start(HWND host) {
     guard_->SetChangeCallback([this](IslandAvailability from, IslandAvailability to) {
         ApplyIslandAvailability(from, to);
     });
-    guard_->SetOcclusionCallback([this](bool occluding) { OnOcclusionChanged(occluding); });
     guard_->Start();
     SyncImmersiveGuardEnabled();
 }
@@ -38,18 +36,13 @@ void IslandCoordinator::SetIslandVisible(bool visible) {
             !*services_.exiting && !drag_out &&
             IslandPresentationAllowed(true, *services_.exiting, drag_out, availability)) {
             services_.island->ShowIsland();
-            services_.media->Refresh(true);
-            services_.request_scene_sample();
+            services_.media->Refresh();
         }
-        services_.sync_backdrop_probe();
     } else {
         SyncImmersiveGuardEnabled();
         if (services_.island != nullptr) {
             services_.island->HideIsland();
         }
-        services_.sync_backdrop_probe();
-        services_.update_probe_state();
-        services_.request_scene_sample();
     }
 }
 
@@ -88,16 +81,15 @@ void IslandCoordinator::ShowIslandFromTray() {
                 services_.island->ShowIsland();
                 services_.island->Expand();
             }
-            services_.media->Refresh(true);
-            services_.request_scene_sample();
+            services_.media->Refresh();
             SyncImmersiveGuardEnabled();
             return;
     }
 }
 
 bool IslandCoordinator::IslandMonitorNeeded() const {
-    return services_.preferences->island_visible ||
-           (services_.preferences->dock_visible && app_support::UsesSceneSample(services_.appearance()));
+    // 沉浸监测只服务岛自身展示：隐藏状态下不占用任何探测资源。
+    return services_.preferences->island_visible;
 }
 
 void IslandCoordinator::SyncImmersiveGuardEnabled() {
@@ -113,15 +105,11 @@ void IslandCoordinator::ApplyIslandAvailability(IslandAvailability from, IslandA
     const bool drag_out = services_.island != nullptr && services_.island->DragOutActive();
     switch (to) {
         case IslandAvailability::Pending:
-            services_.clear_island_scene_for_suppression();
-            services_.sync_backdrop_probe();
             break;
         case IslandAvailability::Clear: {
-            services_.sync_backdrop_probe();
-            services_.update_probe_state();
-            // 抑制期间没有任何采样：恢复后必须重新确认环境，而不是沿用抑制前的结论
-            services_.reset_island_governor();
-            services_.request_scene_sample();
+            // 抑制期的事件已被界面线程丢弃：可用性恢复就是媒体快照的重同步边沿，
+            // 必须在启动分支提前返回之前执行
+            services_.media->Refresh();
             if (*services_.startup_phase) {
                 // 启动展示与待打开请求由 PlayStartupEntrance 统一结算。
                 break;
@@ -139,7 +127,6 @@ void IslandCoordinator::ApplyIslandAvailability(IslandAvailability from, IslandA
                     if (!drag_out && services_.island != nullptr) {
                         services_.island->ShowIsland();
                         services_.island->Expand();
-                        services_.request_scene_sample();
                     }
                 }
                 pending_open_ = false;
@@ -149,18 +136,14 @@ void IslandCoordinator::ApplyIslandAvailability(IslandAvailability from, IslandA
                                                  *services_.exiting, drag_out,
                                                  IslandAvailability::Clear)) {
                 services_.island->ShowIsland();
-                services_.request_scene_sample();
             }
             if (!IslandMonitorNeeded() && !pending_open_) {
                 SyncImmersiveGuardEnabled();
             }
-            services_.media->Refresh(true);
             break;
         }
         case IslandAvailability::Suppressed:
-            services_.clear_island_scene_for_suppression();
             pending_open_ = false;
-            services_.sync_backdrop_probe();
             if (!IslandMonitorNeeded() && !pending_open_) {
                 SyncImmersiveGuardEnabled();
             }
@@ -170,14 +153,11 @@ void IslandCoordinator::ApplyIslandAvailability(IslandAvailability from, IslandA
             if (services_.island != nullptr && !*services_.exiting) {
                 services_.island->HideIsland();
             }
-            services_.sync_backdrop_probe();
-            services_.update_probe_state();
             break;
     }
 }
 
 void IslandCoordinator::OnIslandDragOutFinished() {
-    services_.settle_deferred_scene_apply();
     if (!sync_guard_after_drag_out_) {
         return;
     }
@@ -188,7 +168,6 @@ void IslandCoordinator::OnIslandDragOutFinished() {
         return;
     }
     SyncImmersiveGuardEnabled();
-    services_.sync_backdrop_probe();
 }
 
 void IslandCoordinator::OnExitBegin() {
@@ -219,11 +198,9 @@ void IslandCoordinator::OnExitCancelled() {
         if (services_.island != nullptr && services_.preferences->island_visible && guard_ &&
             guard_->availability() == IslandAvailability::Clear) {
             services_.island->ShowIsland();
-            services_.media->Refresh(true);
-            services_.request_scene_sample();
+            services_.media->Refresh();
         }
     }
-    services_.sync_backdrop_probe();
 }
 
 bool IslandCoordinator::SettleStartupPending() {
@@ -251,8 +228,7 @@ bool IslandCoordinator::SettleStartupPending() {
                     island_shown = true;
                 }
                 services_.island->Expand();
-                services_.media->Refresh(true);
-                services_.request_scene_sample();
+                services_.media->Refresh();
             }
             pending_open_ = false;
         } else if (decision.action == IslandOpenAction::BeginProbe) {
@@ -296,10 +272,6 @@ void IslandCoordinator::GuardNotifyDisplayConfigurationChanged() {
     if (guard_) {
         guard_->NotifyDisplayConfigurationChanged();
     }
-}
-
-void IslandCoordinator::OnOcclusionChanged(bool session_occluding) {
-    services_.on_occlusion_changed(session_occluding);
 }
 
 void IslandCoordinator::RequestStop() {

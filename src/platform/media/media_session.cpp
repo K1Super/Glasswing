@@ -16,6 +16,7 @@
 #include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <mutex>
@@ -30,18 +31,20 @@ using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
-constexpr uint64_t kPollIntervalMs = 900;
-// 命令下发后的一小段窗口内不再排队轮询查询，保证命令始终最先执行
-constexpr uint64_t kCommandGuardMs = 700;
-constexpr uint64_t kRetryIntervalMs = 30000;
-// 会话管理器请求超时后的短退避：事件驱动接管首帧后，退避只影响兜底轮询
-constexpr uint64_t kManagerRetryIntervalMs = 2000;
+// 媒体状态没有周期刷新：所有采集都由系统会话事件、播放命令或显示边沿触发。
+// 下面三个延迟只服务失败恢复，由工作线程声明、界面线程布防一次性定时器；
+// 每类失败都带重试预算，用尽后等下一次事件，绝不退化成周期采集。
+constexpr uint64_t kAttachRetryDelayMs = 2000;
+constexpr uint64_t kAttachRetryMaxDelayMs = 30000;
+constexpr uint64_t kArtworkRetryDelayMs = 5000;
+constexpr uint64_t kMetadataRetryDelayMs = 2000;
+constexpr uint32_t kMaxDegradedRetries = 3;
+// 订阅失败后的重试冷却：到期后只补挂缺失事件，避免故障期反复注册
+constexpr uint64_t kSubscriptionRetryCooldownMs = 15000;
 // 元数据与封面各自持有独立预算：封面不得把首帧发布拖到同一个截止时刻
 constexpr uint32_t kMetadataBudgetMs = 1200;
 constexpr uint32_t kArtworkBudgetMs = 800;
 constexpr int kArtworkMaxDimension = 320;
-// 订阅失败后的重试冷却：到期后只补挂缺失事件，避免故障期反复注册
-constexpr uint64_t kSubscriptionRetryCooldownMs = 15000;
 
 enum class CommandKind { Toggle, Next, Previous, Seek };
 
@@ -52,19 +55,26 @@ struct Shared {
     bool alive{true};
     std::shared_ptr<const MediaSnapshot> current;
     uint64_t revision{0};
+    // 有待执行的完整刷新：刷新槽只保留最新一次提交，
+    // 该意图位保证被传输态刷新覆盖时仍按完整采集处理
+    std::atomic<bool> full_refresh_pending{false};
 };
 
 struct Worker {
     GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
     bool winrt_ready{false};
     bool failure_logged{false};
-    uint64_t retry_at{0};
+    // 会话管理器请求连续失败次数：自愈延迟按次数递增，成功后归零
+    uint32_t attach_failures{0};
     std::wstring artwork_signature;
     // 封面缓存所属会话：跨会话即使标题与歌手相同也必须重新取图
     std::wstring artwork_session;
     ImageRef artwork;
-    // 封面加载失败后的重试时刻：签名相同也允许到期重试一次
+    // 封面加载失败后的重试时刻：签名相同也允许到期重试，但重试次数有上限
     uint64_t artwork_retry_at{0};
+    // 封面与元数据的失败预算：曲目身份变化时清零，用尽后只等下一次事件
+    uint32_t artwork_attempts{0};
+    uint32_t metadata_attempts{0};
     // 会话事件订阅：管理器与当前会话各自记录已挂载的处理器，
     // 重试时只补挂缺失项，绝不在事件源上重复注册
     bool manager_sessions_bound{false};
@@ -74,8 +84,10 @@ struct Worker {
     GlobalSystemMediaTransportControlsSession subscribed_session{nullptr};
     bool session_playback_bound{false};
     bool session_properties_bound{false};
+    bool session_timeline_bound{false};
     winrt::event_token session_playback_token{};
     winrt::event_token session_properties_token{};
+    winrt::event_token session_timeline_token{};
     // 订阅失败后的重试冷却：到期前不尝试注册，到期后补挂缺失项
     uint64_t subscription_retry_at{0};
     bool subscription_failure_logged{false};
@@ -101,11 +113,10 @@ GlobalSystemMediaTransportControlsSession PickSession(Worker& worker) {
         GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
         // 会话管理器请求同样受预算约束：服务繁忙时不得拖住媒体工作线程
         if (!media::AwaitWithBudget(request, &manager)) {
-            // 超时后短退避：后续轮询先跳过，避免每 900ms 都重新等待 3 秒
-            worker.retry_at = GetTickCount64() + kManagerRetryIntervalMs;
             return nullptr;
         }
         worker.manager = manager;
+        worker.attach_failures = 0;
     }
     if (!worker.manager) {
         return nullptr;
@@ -134,11 +145,23 @@ std::wstring HStringToWide(const winrt::hstring& value) {
 
 // 事件回调来自 WinRT 线程池：只经通知目标投递固定信号，
 // 目标撤销后投递全部失败，不触碰队列、宿主与已销毁对象。
-void PostMediaEvent(const std::shared_ptr<NotifyTarget>& target) {
+void PostMediaEvent(const std::shared_ptr<NotifyTarget>& target, MediaEventKind kind) {
     if (target == nullptr) {
         return;
     }
-    target->Post(msg::kMediaEvent, 0, 0, target->generation());
+    const WPARAM wparam = kind == MediaEventKind::Transport
+                              ? static_cast<WPARAM>(kMediaEventWparamTransport)
+                              : static_cast<WPARAM>(0);
+    target->Post(msg::kMediaEvent, wparam, 0, target->generation());
+}
+
+// 失败自愈：工作线程只声明“需要再查一次”与建议延迟，界面线程据此布防一次性定时器。
+// 稳态成功路径不提出请求，因此媒体状态不存在周期刷新。
+void PostRequery(const std::shared_ptr<NotifyTarget>& target, uint64_t delay_ms) {
+    if (target == nullptr) {
+        return;
+    }
+    target->Post(msg::kMediaRecover, static_cast<WPARAM>(delay_ms), 0, target->generation());
 }
 
 void ReleaseSessionSubscription(Worker& worker) {
@@ -150,6 +173,9 @@ void ReleaseSessionSubscription(Worker& worker) {
             if (worker.session_properties_bound) {
                 worker.subscribed_session.MediaPropertiesChanged(worker.session_properties_token);
             }
+            if (worker.session_timeline_bound) {
+                worker.subscribed_session.TimelinePropertiesChanged(worker.session_timeline_token);
+            }
         } catch (...) {
             // 会话已失效：令牌随对象销毁自然失效
         }
@@ -157,8 +183,10 @@ void ReleaseSessionSubscription(Worker& worker) {
     worker.subscribed_session = nullptr;
     worker.session_playback_bound = false;
     worker.session_properties_bound = false;
+    worker.session_timeline_bound = false;
     worker.session_playback_token = {};
     worker.session_properties_token = {};
+    worker.session_timeline_token = {};
 }
 
 void ReleaseSubscriptions(Worker& worker) {
@@ -209,12 +237,16 @@ void EnsureManagerSubscriptions(Worker& worker,
     try {
         if (!worker.manager_sessions_bound) {
             worker.manager_sessions_token = worker.manager.SessionsChanged(
-                [target](auto const&, auto const&) { PostMediaEvent(target); });
+                [target](auto const&, auto const&) {
+                    PostMediaEvent(target, MediaEventKind::Full);
+                });
             worker.manager_sessions_bound = true;
         }
         if (!worker.manager_current_bound) {
             worker.manager_current_token = worker.manager.CurrentSessionChanged(
-                [target](auto const&, auto const&) { PostMediaEvent(target); });
+                [target](auto const&, auto const&) {
+                    PostMediaEvent(target, MediaEventKind::Full);
+                });
             worker.manager_current_bound = true;
         }
     } catch (...) {
@@ -222,8 +254,9 @@ void EnsureManagerSubscriptions(Worker& worker,
     }
 }
 
-// 会话级事件订阅：播放态与媒体属性。会话身份变化时先退订旧会话再挂新会话。
-// 进度由本地外推，时间轴事件不进入订阅面，避免高频进度通知放大查询。
+// 会话级事件订阅：播放态、媒体属性与时间轴。会话身份变化时先退订旧会话再挂新会话。
+// 时间轴只承载换位/拖动这类低频变化，因此可以进入订阅面替代周期刷新；
+// 进度本身仍由本地外推，不订阅任何周期进度通知。
 void EnsureSessionSubscriptions(Worker& worker,
                                 const GlobalSystemMediaTransportControlsSession& session,
                                 const std::shared_ptr<NotifyTarget>& target) {
@@ -239,11 +272,17 @@ void EnsureSessionSubscriptions(Worker& worker,
     worker.subscribed_session = session;
     try {
         worker.session_playback_token = session.PlaybackInfoChanged(
-            [target](auto const&, auto const&) { PostMediaEvent(target); });
+            [target](auto const&, auto const&) { PostMediaEvent(target, MediaEventKind::Full); });
         worker.session_playback_bound = true;
         worker.session_properties_token = session.MediaPropertiesChanged(
-            [target](auto const&, auto const&) { PostMediaEvent(target); });
+            [target](auto const&, auto const&) { PostMediaEvent(target, MediaEventKind::Full); });
         worker.session_properties_bound = true;
+        // 时间轴变化承担外部 seek 的对齐：只回读传输态，不重读元数据与封面
+        worker.session_timeline_token = session.TimelinePropertiesChanged(
+            [target](auto const&, auto const&) {
+                PostMediaEvent(target, MediaEventKind::Transport);
+            });
+        worker.session_timeline_bound = true;
     } catch (...) {
         ReleaseSessionSubscription(worker);
         NoteSubscriptionFailure(worker, now);
@@ -251,7 +290,7 @@ void EnsureSessionSubscriptions(Worker& worker,
 }
 
 // 传输态读取：只解析播放状态、可用控制与时间轴，不触碰元数据与封面。
-// 命令之后先发布这一份，按钮与播放态在下一次轮询之前就能回正。
+// 播放命令之后先发布这一份，按钮与播放态不必等元数据回读就能回正。
 void ReadTransportState(
     const winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession& session,
     MediaSnapshot& snapshot) {
@@ -379,6 +418,9 @@ ImageRef LoadArtwork(
     }
 }
 
+// 元数据失败时要回读上一份在场快照，定义在采集核心之后
+std::shared_ptr<const MediaSnapshot> CurrentSnapshot(const std::shared_ptr<Shared>& shared);
+
 // 采集核心：会话、传输态与元数据（独立预算），封面留给后续段。
 // 会话或曲目签名变化时旧封面不再进入缓存；元数据首帧仍沿用旧封面，
 // 封面槽宽度保持不变，等封面段原地替换，避免换曲时先收起再展开。
@@ -393,17 +435,36 @@ struct Collection {
         properties{nullptr};
 };
 
-Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) {
+Collection Collect(const std::shared_ptr<Shared>& shared,
+                   Worker& worker,
+                   const std::shared_ptr<NotifyTarget>& target) {
     Collection result;
     try {
         const auto session = PickSession(worker);
         // 管理器级订阅先于会话判定：会话列表为空时也要挂上“会话出现”事件，
-        // 首个播放器启动才能走事件驱动而不是等轮询
+        // 首个播放器启动才能走事件驱动而不是等周期刷新
+        if (worker.manager == nullptr) {
+            // 没有事件源：按失败次数递增延迟自愈，成功后不再提出请求
+            ++worker.attach_failures;
+            const uint32_t shift = std::min<uint32_t>(worker.attach_failures - 1, 4);
+            PostRequery(target, std::min<uint64_t>(kAttachRetryDelayMs << shift,
+                                                   kAttachRetryMaxDelayMs));
+            return result;
+        }
         EnsureManagerSubscriptions(worker, target);
+        if (!worker.manager_sessions_bound || !worker.manager_current_bound) {
+            // 订阅未挂全：事件不会到来，按冷却再查一次
+            PostRequery(target, kSubscriptionRetryCooldownMs);
+        }
         if (!session) {
             return result;
         }
         EnsureSessionSubscriptions(worker, session, target);
+        if (!worker.session_playback_bound || !worker.session_properties_bound ||
+            !worker.session_timeline_bound) {
+            // 会话级事件没挂全：同样不会有事件到来，按冷却再查一次
+            PostRequery(target, kSubscriptionRetryCooldownMs);
+        }
         result.has_session = true;
         result.session = session;
         result.snapshot.available = true;
@@ -418,6 +479,7 @@ Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) 
                                           &properties) &&
                 properties) {
                 result.properties = properties;
+                worker.metadata_attempts = 0;
                 result.snapshot.title = HStringToWide(properties.Title());
                 result.snapshot.artist = HStringToWide(properties.Artist());
                 const std::wstring signature =
@@ -425,7 +487,8 @@ Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) 
                 const bool signature_changed = signature != worker.artwork_signature;
                 const bool session_changed = result.snapshot.source_app != worker.artwork_session;
                 const bool retry_due =
-                    worker.artwork == nullptr && GetTickCount64() >= worker.artwork_retry_at;
+                    worker.artwork == nullptr && worker.artwork_attempts < kMaxDegradedRetries &&
+                    GetTickCount64() >= worker.artwork_retry_at;
                 const MediaArtworkDecision artwork = PlanArtworkRefresh(
                     signature_changed, session_changed, worker.artwork != nullptr, retry_due);
                 if (artwork.clear_cached) {
@@ -436,6 +499,9 @@ Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) 
                     worker.artwork_signature = signature;
                     worker.artwork_session = result.snapshot.source_app;
                     worker.artwork_retry_at = 0;
+                    worker.artwork_attempts = 0;
+                    // 身份变化同时重置元数据预算：预算按曲目计量，不能跨曲累加
+                    worker.metadata_attempts = 0;
                 }
                 result.artwork_dirty = artwork.reload;
                 result.snapshot.artwork =
@@ -443,6 +509,26 @@ Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) 
             }
         } catch (...) {
             // 元数据读取失败不丢弃已取得的会话状态
+        }
+        if (!result.properties && worker.metadata_attempts < kMaxDegradedRetries) {
+            // 元数据没读到：事件不会替我们补一次，这里有界地请求一次延迟重查
+            ++worker.metadata_attempts;
+            PostRequery(target, kMetadataRetryDelayMs);
+        }
+        if (!result.properties) {
+            // 读取超时不得降级已正确的曲目：会话一致时沿用上一份标题、歌手与封面，
+            // 只有确实没有任何历史内容时才落成占位文案
+            const auto previous = CurrentSnapshot(shared);
+            const bool previous_available = previous != nullptr && previous->available;
+            const bool same_source =
+                previous_available && previous->source_app == result.snapshot.source_app;
+            const bool previous_has_title = previous_available && !previous->title.empty() &&
+                                            previous->title != L"未知曲目";
+            if (CanCarryPreviousMedia(previous_available, same_source, previous_has_title)) {
+                result.snapshot.title = previous->title;
+                result.snapshot.artist = previous->artist;
+                result.snapshot.artwork = previous->artwork;
+            }
         }
         if (result.snapshot.title.empty()) {
             result.snapshot.title = L"未知曲目";
@@ -454,7 +540,8 @@ Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) 
         ReleaseSubscriptions(worker);
         worker.manager = nullptr;
         worker.subscription_retry_at = 0;
-        worker.retry_at = GetTickCount64() + kRetryIntervalMs;
+        ++worker.attach_failures;
+        PostRequery(target, kAttachRetryDelayMs);
         if (!worker.failure_logged) {
             worker.failure_logged = true;
             Log::Warn("媒体会话查询失败: " +
@@ -465,7 +552,8 @@ Collection Collect(Worker& worker, const std::shared_ptr<NotifyTarget>& target) 
         ReleaseSubscriptions(worker);
         worker.manager = nullptr;
         worker.subscription_retry_at = 0;
-        worker.retry_at = GetTickCount64() + kRetryIntervalMs;
+        ++worker.attach_failures;
+        PostRequery(target, kAttachRetryDelayMs);
         if (!worker.failure_logged) {
             worker.failure_logged = true;
             Log::Warn("媒体会话查询出现未知异常");
@@ -517,7 +605,15 @@ void PublishCollection(const std::shared_ptr<Shared>& shared,
     }
     const ImageRef artwork = LoadArtwork(collection.properties);
     worker.artwork = artwork;
-    worker.artwork_retry_at = artwork ? 0 : GetTickCount64() + 5000;
+    if (artwork) {
+        worker.artwork_attempts = 0;
+        worker.artwork_retry_at = 0;
+    } else if (worker.artwork_attempts < kMaxDegradedRetries) {
+        // 封面缺失：周期刷新已不存在，这里在预算内显式请求一次延迟重载
+        ++worker.artwork_attempts;
+        worker.artwork_retry_at = GetTickCount64() + kArtworkRetryDelayMs;
+        PostRequery(shared->target, kArtworkRetryDelayMs);
+    }
     collection.snapshot.artwork = artwork;
     // 封面可能耗时数百毫秒：发布前回读传输态，播放/暂停不因旧快照回退；
     // 位置已按回读瞬间重算，采样时刻必须同步前移，否则绘制层会再外推一次
@@ -584,9 +680,6 @@ struct MediaSession::Impl {
     std::shared_ptr<Shared> shared{std::make_shared<Shared>()};
     std::shared_ptr<Worker> worker{std::make_shared<Worker>()};
     std::unique_ptr<AsyncJob> job{std::make_unique<AsyncJob>()};
-    std::mutex submit_mutex;
-    uint64_t last_submit{0};
-    uint64_t last_command{0};
     bool stopped{false};
 };
 
@@ -648,44 +741,70 @@ MediaSnapshotRef MediaSession::Current() {
     return ref;
 }
 
-void MediaSession::Refresh(bool force) {
+void MediaSession::Refresh() {
     if (!impl_ || impl_->stopped) {
         return;
     }
-    {
-        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
-        const uint64_t now = GetTickCount64();
-        if (!force && now - impl_->last_submit < kPollIntervalMs) {
+    auto shared = impl_->shared;
+    auto worker = impl_->worker;
+    // 先置位再提交：即使这次完整刷新被随后的传输态刷新覆盖，意图位也会让后者升级
+    shared->full_refresh_pending.store(true);
+    impl_->job->SubmitRefresh([shared, worker]() {
+        if (!EnsureWinrt(*worker)) {
+            // WinRT 尚未就绪：交给界面线程按自愈延迟再查一次
+            shared->full_refresh_pending.store(false);
+            PostRequery(shared->target, kAttachRetryDelayMs);
             return;
         }
-        // 刚下发过播放命令：轮询让位给命令，避免一次完整查询挤在命令前面
-        if (!force && now - impl_->last_command < kCommandGuardMs) {
-            return;
-        }
-        impl_->last_submit = now;
+        shared->full_refresh_pending.store(false);
+        Collection collection = Collect(shared, *worker, shared->target);
+        PublishCollection(shared, *worker, collection, false);
+    });
+}
+
+void MediaSession::RefreshTransport() {
+    if (!impl_ || impl_->stopped) {
+        return;
     }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
-    impl_->job->SubmitRefresh([shared, worker, force]() {
+    impl_->job->SubmitRefresh([shared, worker]() {
         if (!EnsureWinrt(*worker)) {
             return;
         }
-        // 事件触发的强制刷新可绕过失败退避：会话可能刚刚重建
-        if (!force && GetTickCount64() < worker->retry_at) {
+        const auto current = CurrentSnapshot(shared);
+        // 被顶掉的完整刷新在这里补回：意图位在提交时置位，谁先执行谁负责结算
+        if (TransportRefreshNeedsFull(shared->full_refresh_pending.exchange(false),
+                                      current != nullptr && current->available)) {
+            Collection collection = Collect(shared, *worker, shared->target);
+            PublishCollection(shared, *worker, collection, false);
             return;
         }
-        Collection collection = Collect(*worker, shared->target);
-        PublishCollection(shared, *worker, collection, false);
+        try {
+            const auto session = PickSession(*worker);
+            if (!session) {
+                return;
+            }
+            // 会话身份必须与在场快照一致：多会话并存时不能把另一个会话的
+            // 传输态拼到当前标题与封面上，不一致就升级为完整采集
+            if (HStringToWide(session.SourceAppUserModelId()) != current->source_app) {
+                Collection collection = Collect(shared, *worker, shared->target);
+                PublishCollection(shared, *worker, collection, false);
+                return;
+            }
+            MediaSnapshot snapshot = *current;
+            ReadTransportState(session, snapshot);
+            snapshot.captured_ms = GetTickCount64();
+            Publish(shared, snapshot, false);
+        } catch (...) {
+            // 单个会话失效不影响已发布的快照
+        }
     });
 }
 
 bool MediaSession::TogglePlayPause() {
     if (!impl_ || impl_->stopped) {
         return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
-        impl_->last_command = GetTickCount64();
     }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
@@ -698,7 +817,7 @@ bool MediaSession::TogglePlayPause() {
             // 元数据与封面随后补齐，第一帧反馈不再等待属性读取。
             const auto previous = CurrentSnapshot(shared);
             Publish(shared, QueryTransport(*worker, previous.get()), true);
-            Collection collection = Collect(*worker, shared->target);
+            Collection collection = Collect(shared, *worker, shared->target);
             PublishCollection(shared, *worker, collection, true);
         }
     });
@@ -707,10 +826,6 @@ bool MediaSession::TogglePlayPause() {
 bool MediaSession::SkipNext() {
     if (!impl_ || impl_->stopped) {
         return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
-        impl_->last_command = GetTickCount64();
     }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
@@ -721,7 +836,7 @@ bool MediaSession::SkipNext() {
         if (RunCommand(*worker, CommandKind::Next, 0.0)) {
             const auto previous = CurrentSnapshot(shared);
             Publish(shared, QueryTransport(*worker, previous.get()), true);
-            Collection collection = Collect(*worker, shared->target);
+            Collection collection = Collect(shared, *worker, shared->target);
             PublishCollection(shared, *worker, collection, true);
         }
     });
@@ -730,10 +845,6 @@ bool MediaSession::SkipNext() {
 bool MediaSession::SkipPrevious() {
     if (!impl_ || impl_->stopped) {
         return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
-        impl_->last_command = GetTickCount64();
     }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
@@ -744,7 +855,7 @@ bool MediaSession::SkipPrevious() {
         if (RunCommand(*worker, CommandKind::Previous, 0.0)) {
             const auto previous = CurrentSnapshot(shared);
             Publish(shared, QueryTransport(*worker, previous.get()), true);
-            Collection collection = Collect(*worker, shared->target);
+            Collection collection = Collect(shared, *worker, shared->target);
             PublishCollection(shared, *worker, collection, true);
         }
     });
@@ -753,10 +864,6 @@ bool MediaSession::SkipPrevious() {
 bool MediaSession::Seek(double seconds) {
     if (!impl_ || impl_->stopped) {
         return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(impl_->submit_mutex);
-        impl_->last_command = GetTickCount64();
     }
     auto shared = impl_->shared;
     auto worker = impl_->worker;
@@ -767,7 +874,7 @@ bool MediaSession::Seek(double seconds) {
         if (RunCommand(*worker, CommandKind::Seek, seconds)) {
             const auto previous = CurrentSnapshot(shared);
             Publish(shared, QueryTransport(*worker, previous.get()), true);
-            Collection collection = Collect(*worker, shared->target);
+            Collection collection = Collect(shared, *worker, shared->target);
             PublishCollection(shared, *worker, collection, true);
         }
     });

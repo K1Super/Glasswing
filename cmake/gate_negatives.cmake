@@ -1,5 +1,5 @@
-# 七类门禁负例：cmake -P cmake/gate_negatives.cmake -DGW_NEGATIVE_KIND=<kind>
-# kind ∈ closure | unresolved | rank | dup | unowned | nonroot | thread
+# 八类门禁负例：cmake -P cmake/gate_negatives.cmake -DGW_NEGATIVE_KIND=<kind>
+# kind ∈ closure | unresolved | rank | dup | unowned | nonroot | thread | sampling
 # 每类在临时目录合成最小 fixture，断言恰好一条错误且规则码精确匹配；
 # 随后调用 gate_check.cmake 扫描同一 fixture，断言其退出码非 0。
 # 断言全部通过时脚本以 0 退出；任一断言失败时 FATAL（ctest 判定失败）。
@@ -53,6 +53,11 @@ elseif(GW_NEGATIVE_KIND STREQUAL "thread")
     file(WRITE "${_root}/low/a.cpp" "void f() { std::thread worker([]() {}); }\n")
     set(_spec "low|low|0||")
     set(_expect "layer violation: thread:")
+elseif(GW_NEGATIVE_KIND STREQUAL "sampling")
+    # 采样符号回流：源码行出现禁用样式即必须失败。
+    file(WRITE "${_root}/low/a.cpp" "int f() { return static_cast<int>(sizeof(SceneSample)); }\n")
+    set(_spec "low|low|0||")
+    set(_expect "layer violation: sampling:")
 else()
     message(FATAL_ERROR "unknown GW_NEGATIVE_KIND: ${GW_NEGATIVE_KIND}")
 endif()

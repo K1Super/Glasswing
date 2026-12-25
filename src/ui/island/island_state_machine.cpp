@@ -156,7 +156,8 @@ void IslandStateMachine::ResetToCompact() {
     domains_.marquee.marquee_strip_running_ = false;
     KillTimer(host_.window_handle(), island_timers::kFilePoll);
     peers_.feedback->ClearToast();
-    peers_.content_controller->ApplyRoleTokens(false);
+    // 抑制或拖出期间延迟的外观令牌在复位时统一应用。
+    peers_.content_controller->ApplyTokens(false);
 }
 
 void IslandStateMachine::SetState(IslandState next) {
@@ -225,8 +226,6 @@ void IslandStateMachine::SetState(IslandState next) {
     } else {
         peers_.input->StopHoverAudit();
     }
-    // 胶囊与面板的内容密度不同，令牌随形态一起切换；基类负责颜色过渡。
-    peers_.content_controller->ApplyRoleTokens(animate);
     domains_.gesture.hover_id_ = -1;
     domains_.gesture.hover_row_ = -1;
     domains_.gesture.hover_.Set(-1);

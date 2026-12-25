@@ -41,11 +41,9 @@ float ContentHeight(const std::vector<MenuItem>& items) {
 
 }  // namespace
 
-MenuWindow::MenuWindow(Graphics& graphics)
-    : CompositedWindow(graphics, kMenuClass) {
-    SetThemeTokens(ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Menu,
-                                SceneSample{}, Tone::Dark),
-                   false);
+MenuWindow::MenuWindow(Graphics& graphics, ThemeKind kind, Tone system_tone)
+    : CompositedWindow(graphics, kMenuClass,
+                       ResolveTheme(kind, system_tone, SurfaceRole::Menu)) {
     palette_ = MakeWindowPalette(theme_tokens());
 }
 

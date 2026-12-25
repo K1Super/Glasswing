@@ -168,8 +168,8 @@ private:
 };
 
 DockWindow::DockWindow(Graphics& graphics, DockHost& host, IconCache& icons,
-                       ShellEnvironmentCache& environment)
-    : CompositedWindow(graphics, kDockClass),
+                       ShellEnvironmentCache& environment, ThemeKind kind, Tone system_tone)
+    : CompositedWindow(graphics, kDockClass, ResolveTheme(kind, system_tone, SurfaceRole::Dock)),
       services_{host, icons, environment},
       renderer_(domains_, *this, services_, peers_),
       animator_(domains_, *this, services_, peers_),
@@ -186,6 +186,10 @@ DockWindow::DockWindow(Graphics& graphics, DockHost& host, IconCache& icons,
     peers_.menu = &menu_controller_;
     peers_.tooltip = &tooltip_controller_;
     peers_.drop_controller = &drop_controller_;
+    // 首帧令牌与当前主题一致：外观域直接持有注入的主题与系统色调，
+    // 运行期 SetAppearance 沿用同一条解析路径。
+    domains_.appearance.kind_ = kind;
+    domains_.appearance.system_tone_ = system_tone;
     domains_.appearance.palette_ = MakeWindowPalette(theme_tokens());
 }
 
@@ -212,15 +216,13 @@ bool DockWindow::CreateInstance() {
     // 玻璃层本身不铺底色，只由发丝边定义形状。
     SetGlassFrameInset(metric::kWindowPad, metric::kDockRadius);
     // 预览窗口与缩略图宿主就绪后再建立模型：SetModel 需要把内容同步给预览编排器
-    domains_.session.preview_ = std::make_unique<DockPreview>(graphics_, hwnd(), services_.environment);
+    domains_.session.preview_ = std::make_unique<DockPreview>(
+        graphics_, hwnd(), services_.environment, domains_.appearance.kind_,
+        domains_.appearance.system_tone_);
     if (!domains_.session.preview_->CreateInstance()) {
         Log::Warn("窗口预览初始化失败，本次以无预览模式运行");
         domains_.session.preview_.reset();
     } else {
-        domains_.session.preview_->SetThemeTokens(
-            ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Preview,
-                         SceneSample{}, Tone::Dark),
-            false);
         domains_.session.preview_->SetActivateHandler([this](HWND window) { preview_coordinator_.OnPreviewActivate(window); });
         domains_.session.preview_->SetCloseHandler([this](HWND window) { preview_coordinator_.OnPreviewClose(window); });
         domains_.session.preview_->SetContextHandler(
@@ -326,44 +328,26 @@ void DockWindow::refresh_hover_from_cursor() { RefreshHoverFromCursor(); }
 
 void DockWindow::send_to_desktop_layer() { SendToDesktopLayer(); }
 
-void DockWindow::SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& sample,
-                               bool animate) {
+void DockWindow::SetAppearance(ThemeKind kind, Tone system_tone, bool animate) {
     domains_.appearance.kind_ = kind;
     domains_.appearance.system_tone_ = system_tone;
-    domains_.appearance.scene_ = sample;
     const ThemeTokens dock =
-        ResolveTheme(domains_.appearance.kind_, domains_.appearance.system_tone_, SurfaceRole::Dock, domains_.appearance.scene_, domains_.appearance.preferred_tone_);
-    domains_.appearance.preferred_tone_ = dock.tone;
+        ResolveTheme(domains_.appearance.kind_, domains_.appearance.system_tone_,
+                     SurfaceRole::Dock);
     SetThemeTokens(dock, animate);
-    // 菜单、提示与预览都是同一任务栏的浮层：色调继承已解析的任务栏结果。
+    // 菜单、提示与预览都是同一任务栏的浮层：各自按角色解析，绘制层不做主题判断。
     if (domains_.session.menu_ != nullptr) {
-        domains_.session.menu_->SetThemeTokens(ResolveTheme(domains_.appearance.kind_, domains_.appearance.system_tone_, SurfaceRole::Menu, domains_.appearance.scene_,
-                                           dock.tone),
-                              animate);
+        domains_.session.menu_->SetThemeTokens(
+            ResolveTheme(kind, system_tone, SurfaceRole::Menu), animate);
     }
     if (domains_.session.tooltip_ != nullptr) {
-        domains_.session.tooltip_->SetThemeTokens(ResolveTheme(domains_.appearance.kind_, domains_.appearance.system_tone_, SurfaceRole::Tooltip,
-                                              domains_.appearance.scene_, dock.tone),
-                                 animate);
+        domains_.session.tooltip_->SetThemeTokens(
+            ResolveTheme(kind, system_tone, SurfaceRole::Tooltip), animate);
     }
     if (domains_.session.preview_ != nullptr) {
-        domains_.session.preview_->SetThemeTokens(ResolveTheme(domains_.appearance.kind_, domains_.appearance.system_tone_, SurfaceRole::Preview,
-                                              domains_.appearance.scene_, dock.tone),
-                                 animate);
+        domains_.session.preview_->SetThemeTokens(
+            ResolveTheme(kind, system_tone, SurfaceRole::Preview), animate);
     }
-}
-
-void DockWindow::SetSceneSample(const SceneSample& sample, bool animate) {
-    SetAppearance(domains_.appearance.kind_, domains_.appearance.system_tone_, sample, animate);
-}
-
-bool DockWindow::ProbePaused() const {
-    // 预览、菜单或提示打开时会覆盖任务栏外沿环带，暂停采样以保留上一次真实环境。
-    return ResolveDockOverlay(
-               domains_.session.menu_ != nullptr && domains_.session.menu_->open(),
-               domains_.session.preview_ != nullptr && domains_.session.preview_->occupying(),
-               domains_.session.tooltip_ != nullptr && domains_.session.tooltip_->presented()) !=
-           DockOverlay::None;
 }
 
 void DockWindow::OnThemeApplied(const ThemeTokens& tokens) {
@@ -399,6 +383,9 @@ void DockWindow::SetModel(DockModel model) {
     // 分层 diff：身份与顺序不变时只同步内容，不重建布局、不重算落位位移
     const DockModelChange change = ClassifyDockModelChange(domains_.model.model_, model);
     if (change == DockModelChange::None && domains_.layout.width_current_ > 0.0f) {
+        // 逐项等价时仍以新模型收敛：模型内容只允许在视口里被替换，不允许被分类结果丢弃，
+        // 否则任何一次漏判都会把旧内容（例如缺图标的兜底字母）永久冻结在界面上。
+        domains_.model.model_ = std::move(model);
         return;
     }
     if (change == DockModelChange::ContentOnly) {

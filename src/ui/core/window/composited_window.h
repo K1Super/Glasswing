@@ -26,10 +26,14 @@ class RenderBackend;
 
 class CompositedWindow {
 public:
-    CompositedWindow(Graphics& graphics, std::wstring class_name);
+    // 首帧令牌：窗口创建前就持有与当前主题一致的一整套令牌。
+    // 令牌由子窗口按自己的表面角色解析后传入，基类不做任何主题推断。
+    CompositedWindow(Graphics& graphics, std::wstring class_name,
+                     const ThemeTokens& initial_tokens);
     // 测试 seam：注入渲染后端；空指针时使用窗口默认实现（托管组合资源）
     CompositedWindow(Graphics& graphics,
                      std::wstring class_name,
+                     const ThemeTokens& initial_tokens,
                      std::unique_ptr<RenderBackend> backend);
     virtual ~CompositedWindow();
 
@@ -251,6 +255,9 @@ private:
     bool blur_applied_{false};
     bool blur_warned_{false};
     ThemeTokens theme_tokens_{};
+    // 首次令牌落地必须通知子类：构造注入的令牌与首次 SetThemeTokens 相同时也不得跳过，
+    // 否则依赖 OnThemeApplied 初始化外观域的窗口会停留在未初始化的零色板。
+    bool theme_notified_{false};
     ThemeTransition theme_transition_{};
     // 呈现三轴与进度由状态机独占；窗口只消费快照并按副作用执行动作
     PresenceController presence_controller_;

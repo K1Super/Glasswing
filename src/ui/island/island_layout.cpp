@@ -324,7 +324,7 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
     constexpr float kTextGap = 10.0f;
     // 无封面时标题直接贴到徽记右侧，间距略大于封面间距，避免与徽记粘连
     constexpr float kTextGapNoArt = 12.0f;
-    constexpr float kTitleRightGap = 28.0f;
+    constexpr float kTitleRightGap = 37.0f;
     constexpr float kPlayButtonRightGap = 58.0f;
     constexpr float kProgressInset = 16.0f;
     constexpr float kProgressAboveBottom = 4.5f;
@@ -364,9 +364,11 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
     layout.title = {text_left, title_top, text_left + title_span, title_bottom};
     layout.subtitle = {text_left, center_y, text_left + title_span, center_y + 14.0f};
 
-    const float indicator_center = pad + width - 14.0f;
-    layout.indicator = {indicator_center - 8.0f, center_y - 8.0f,
-                        indicator_center + 8.0f, center_y + 8.0f};
+    // 频谱指示的包围盒与绘制层同一尺寸（18.3 × 13.4）：
+    // 中心内收到离右端 21dip，右侧留白接近两个胶囊圆角的三分之一，不再贴弧线
+    const float indicator_center = pad + width - 21.0f;
+    layout.indicator = {indicator_center - 9.15f, center_y - 6.7f,
+                        indicator_center + 9.15f, center_y + 6.7f};
     layout.play_button = HoverPlayButton(MetricsFor(IslandState::Peek));
 
     const float bar_left = pad + kProgressInset;

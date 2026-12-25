@@ -17,7 +17,6 @@ class IslandWindow;
 class IslandImmersiveGuard {
 public:
     using ChangeCallback = std::function<void(IslandAvailability from, IslandAvailability to)>;
-    using OcclusionCallback = std::function<void(bool session_occluding)>;
 
     IslandImmersiveGuard(IslandWindow& island, HWND host, UINT probe_message);
     ~IslandImmersiveGuard();
@@ -42,7 +41,6 @@ public:
     bool occlusion_drain_pending() const { return pending_disable_; }
     ImmersiveSnapshot snapshot() const;
     void SetChangeCallback(ChangeCallback callback);
-    void SetOcclusionCallback(OcclusionCallback callback);
     void RequestStop();
     void DetachNotify();
     bool JoinFor(unsigned timeout_ms);
@@ -55,7 +53,6 @@ private:
     void SetEnabledInternal(bool enabled);
     void ApplyAvailability(IslandAvailability next);
     void ApplySnapshot(const ImmersiveSnapshot& snapshot);
-    void UpdateOcclusionFromSnapshot(const ImmersiveSnapshot& snapshot);
     void DisableNow();
     void ApplyDeferredEnable();
 
@@ -70,14 +67,12 @@ private:
     bool deferred_enable_target_{false};
     uint64_t active_generation_{0};
     ImmersiveSnapshot snapshot_{};
-    bool last_occlusion_{false};
     // 本次抑制期间是否出现过切换会话/会话还原中性，仅用于退出边沿日志。
     bool session_switch_seen_{false};
     bool session_restore_seen_{false};
     uint32_t suppressed_reasons_{0};
     uint64_t suppressed_since_ms_{0};
     ChangeCallback change_callback_;
-    OcclusionCallback occlusion_callback_;
 };
 
 }  // namespace gw

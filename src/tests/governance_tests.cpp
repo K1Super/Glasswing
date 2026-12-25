@@ -1,4 +1,3 @@
-#include "app/support/scene_support.h"
 #include "platform/runtime/job_queue.h"
 #include "ui/core/geometry/hover_id.h"
 #include "ui/core/motion/hover_fade.h"
@@ -7,6 +6,7 @@
 #include "ui/core/render/render_backend.h"
 #include "ui/core/render/resource_cache.h"
 #include "ui/core/theme/theme_transition.h"
+#include "ui/core/window/composited_window.h"
 #include "ui/core/window/frame_driver.h"
 
 #include <cmath>
@@ -464,14 +464,13 @@ void TestHoverId() {
 }
 
 void TestThemeTokenTraversal() {
-    const ThemeTokens base = ResolveTheme(ThemeKind::Adaptive, Tone::Dark,
-                                          SurfaceRole::Dock, SceneSample{}, Tone::Dark);
+    const ThemeTokens base = ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Dock);
     Check(SameTokens(base, base), "同一份令牌的全字段比较相等");
     int field_count = 0;
     VisitThemeTokens(base, [&field_count](const auto&) { ++field_count; });
-    // 独立来源：ThemeTokens 的字段表（kind/tone + surface 11 + ink 5 + interaction 9 +
+    // 独立来源：ThemeTokens 的字段表（kind/tone + surface 10 + ink 8 + interaction 9 +
     // island 5）。新增字段必须同步此期望值，避免遍历源漏登记。
-    Check(field_count == 32, "令牌遍历覆盖全部 32 个字段");
+    Check(field_count == 34, "令牌遍历覆盖全部 34 个字段");
 
     // 逐字段扰动：任一字段变化都必须被 SameTokens 检出，禁止漏比
     for (int target = 0; target < field_count; ++target) {
@@ -497,8 +496,7 @@ void TestThemeTokenTraversal() {
         Check(!SameTokens(base, changed), "任一令牌字段变化都能被比较检出");
     }
 
-    const ThemeTokens target = ResolveTheme(ThemeKind::Prism, Tone::Dark,
-                                            SurfaceRole::Dock, SceneSample{}, Tone::Dark);
+    const ThemeTokens target = ResolveTheme(ThemeKind::Prism, Tone::Dark, SurfaceRole::Dock);
     // 混合会对颜色做 8bit 量化：端点比较以量化后的基准为准
     const ThemeTokens quantized_base = MixTokens(base, base, 0.0f);
     const ThemeTokens quantized_target = MixTokens(target, target, 0.0f);
@@ -510,21 +508,42 @@ void TestThemeTokenTraversal() {
           "同令牌混合保持稳定");
 }
 
-void TestSceneSupport() {
-    Check(!gw::app_support::UsesSceneSample(gw::ThemeKind::Glass), "光感主题不采样环境光");
-    Check(!gw::app_support::UsesSceneSample(gw::ThemeKind::Frost), "磨砂主题不采样环境光");
-    Check(gw::app_support::UsesSceneSample(gw::ThemeKind::Adaptive), "自适应主题采样环境光");
-    Check(gw::app_support::UsesSceneSample(gw::ThemeKind::Reflection), "浮影主题采样环境光");
-    Check(!gw::app_support::UsesSceneSample(gw::ThemeKind::Prism), "棱镜主题不采样环境光");
-
-    Check(gw::app_support::RingPixels(96) == 10, "96 DPI 环带厚度为 10 像素");
-    Check(gw::app_support::RingPixels(120) == 13, "120 DPI 环带厚度为 13 像素");
-    Check(gw::app_support::RingPixels(144) == 15, "144 DPI 环带厚度为 15 像素");
-    Check(gw::app_support::RingPixels(0) == 10, "非法 DPI 按 96 回退");
-    Check(gw::app_support::RingPixels(48) == 6, "低 DPI 环带厚度下限为 6 像素");
-}
-
 }  // namespace
+
+// 记录 OnThemeApplied 回调次数：验证构造注入令牌与首次应用令牌相同时也不会跳过外观初始化。
+class ThemeNotifyWindow final : public CompositedWindow {
+public:
+    ThemeNotifyWindow(Graphics& graphics, const ThemeTokens& initial_tokens)
+        : CompositedWindow(graphics, L"GwThemeNotifyTest", initial_tokens, nullptr) {}
+
+    int applied{0};
+    ThemeTokens last{};
+
+protected:
+    bool HitTest(POINT) const override { return false; }
+    void Draw(Painter&, float, float) override {}
+    void OnThemeApplied(const ThemeTokens& tokens) override {
+        ++applied;
+        last = tokens;
+    }
+};
+
+void TestInitialThemeNotification() {
+    Graphics graphics;
+    const ThemeTokens island =
+        ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::IslandCapsule);
+    ThemeNotifyWindow window(graphics, island);
+    // 首次应用与构造注入完全相同的令牌：仍必须回调一次，否则灵动岛色板停留在零值。
+    window.SetThemeTokens(island, false);
+    Check(window.applied == 1, "首次应用令牌必须通知子类初始化外观");
+    Check(SameTokens(window.last, island), "首次通知必须携带完整当前令牌");
+    window.SetThemeTokens(island, false);
+    Check(window.applied == 1, "令牌未变化时不得重复通知");
+    const ThemeTokens menu =
+        ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Menu);
+    window.SetThemeTokens(menu, false);
+    Check(window.applied == 2 && SameTokens(window.last, menu), "令牌变化必须再次通知");
+}
 
 GovernanceTestSummary RunGovernanceTests() {
     g_checks = 0;
@@ -537,12 +556,12 @@ GovernanceTestSummary RunGovernanceTests() {
     TestShouldContinueFrame();
     TestDrawFailurePolicy();
     TestDrawFailureScope();
+    TestInitialThemeNotification();
     TestSurfaceBroker();
     TestResourceCache();
     TestLayerStack();
     TestSubsurfaceFrameAllowed();
     TestHoverId();
     TestThemeTokenTraversal();
-    TestSceneSupport();
     return GovernanceTestSummary{g_checks, g_failures};
 }

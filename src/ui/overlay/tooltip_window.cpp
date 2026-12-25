@@ -32,11 +32,9 @@ float MeasureWidth(Graphics& graphics, const std::wstring& text) {
 
 }  // namespace
 
-TooltipWindow::TooltipWindow(Graphics& graphics)
-    : CompositedWindow(graphics, kTooltipClass) {
-    SetThemeTokens(ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Tooltip,
-                                SceneSample{}, Tone::Dark),
-                   false);
+TooltipWindow::TooltipWindow(Graphics& graphics, ThemeKind kind, Tone system_tone)
+    : CompositedWindow(graphics, kTooltipClass,
+                       ResolveTheme(kind, system_tone, SurfaceRole::Tooltip)) {
     palette_ = MakeWindowPalette(theme_tokens());
 }
 

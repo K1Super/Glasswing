@@ -11,22 +11,13 @@
 
 namespace gw {
 
-enum class ThemeKind { Glass, Frost, Adaptive, Reflection, Prism };
+// 四套静态主题：每套都是一张完整的令牌表，解析只依赖（主题、系统色调、表面角色）。
+enum class ThemeKind { Glass, Frost, Prism, Reflection };
 // 材质明度极性：Dark 为深色材质配浅墨，Light 为浅色材质配深墨。
 enum class Tone { Dark, Light };
 // 同一主题在不同表面使用不同内容密度与遮盖上限，绘制层只消费解析后的令牌。
-enum class SurfaceRole { Dock, IslandCapsule, IslandPanel, Menu, Tooltip, Preview };
-
-// 窗口外沿环带的环境光样本：分位值均为线性相对亮度。
-struct SceneSample {
-    float p10{0.0f};
-    float p50{0.5f};
-    float p90{1.0f};
-    float spread{0.0f};
-    bool valid{false};
-    // 取得该样本的毫秒时钟：仅用于诊断与日志，不再驱动任何过期回退
-    std::uint64_t stamp_ms{0};
-};
+// 灵动岛只有一个表面角色：胶囊与展开面板共用同一材质，不存在按形态切换的第二套表面。
+enum class SurfaceRole { Dock, IslandCapsule, Menu, Tooltip, Preview };
 
 // 玻璃胶囊质感令牌：三段渐变（起点高光 → 状态底色 → 终点染色）与内沿上下高光。
 // 非玻璃胶囊主题的高光与染色保持全透明，绘制层退化为平色填充，不做主题判断。
@@ -38,18 +29,16 @@ struct ChipTokens {
 };
 
 struct SurfaceTokens {
-    D2D1_COLOR_F glass;
-    D2D1_COLOR_F border;
-    D2D1_COLOR_F inner_shade;
+    D2D1_COLOR_F glass{};
+    D2D1_COLOR_F border{};
+    D2D1_COLOR_F inner_shade{};
     // 内沿柔光：玻璃外沿内侧的一圈低透明度发光带，非该质感主题为全透明。
-    D2D1_COLOR_F rim_glow;
+    D2D1_COLOR_F rim_glow{};
     // 预览缩略图宿主使用的不透明底色：GDI 背景刷不能带透明度。
-    D2D1_COLOR_F well;
-    D2D1_COLOR_F grain_color;
+    D2D1_COLOR_F well{};
+    D2D1_COLOR_F grain_color{};
     float grain_alpha{0.0f};
     bool blur{false};
-    // 当前材质在场景上的有效亮度，用于应用图标对比底片判定。
-    float luminance{0.5f};
     // 浮影主题：任务栏无背景时，图标下方的镜像倒影强度与高度比例。
     float reflection_alpha{0.0f};
     float reflection_height{0.0f};
@@ -61,6 +50,12 @@ struct InkTokens {
     D2D1_COLOR_F tertiary;
     D2D1_COLOR_F danger;
     D2D1_COLOR_F success;
+    // 播放频谱的三点色带：五根条按序从 lead 连续过渡到 tail，
+    // 每根条顶端再向 crest 混合，形成条内自上而下的纵向渐变。
+    // 浅色材质由 crest 下沉取深墨，极性全部交给令牌，绘制层不做明暗分支
+    D2D1_COLOR_F spectrum_lead;
+    D2D1_COLOR_F spectrum_tail;
+    D2D1_COLOR_F spectrum_crest;
 };
 
 struct InteractionTokens {
@@ -81,7 +76,7 @@ struct IslandTokens {
 };
 
 struct ThemeTokens {
-    ThemeKind kind{ThemeKind::Adaptive};
+    ThemeKind kind{ThemeKind::Glass};
     Tone tone{Tone::Dark};
     SurfaceTokens surface;
     InkTokens ink;
@@ -102,7 +97,6 @@ struct ThemeTokens {
     VISIT(surface.grain_color)        \
     VISIT(surface.grain_alpha)        \
     VISIT(surface.blur)               \
-    VISIT(surface.luminance)          \
     VISIT(surface.reflection_alpha)   \
     VISIT(surface.reflection_height)  \
     VISIT(ink.primary)                \
@@ -110,6 +104,9 @@ struct ThemeTokens {
     VISIT(ink.tertiary)               \
     VISIT(ink.danger)                 \
     VISIT(ink.success)                \
+    VISIT(ink.spectrum_lead)          \
+    VISIT(ink.spectrum_tail)          \
+    VISIT(ink.spectrum_crest)         \
     VISIT(interaction.hover)          \
     VISIT(interaction.pressed)        \
     VISIT(interaction.selected)       \
@@ -195,6 +192,10 @@ struct IslandPalette {
     D2D1_COLOR_F separator;
     D2D1_COLOR_F danger;
     D2D1_COLOR_F success;
+    // 常驻胶囊右端的频谱色带：lead → tail 横跨五条，crest 提亮条顶
+    D2D1_COLOR_F spectrum_lead;
+    D2D1_COLOR_F spectrum_tail;
+    D2D1_COLOR_F spectrum_crest;
     D2D1_COLOR_F inner_shade;
     D2D1_COLOR_F rim_glow;
     ChipTokens chip;
@@ -205,27 +206,9 @@ struct IslandPalette {
 Palette MakeWindowPalette(const ThemeTokens& tokens);
 IslandPalette MakeIslandPaletteView(const ThemeTokens& tokens);
 
-// 纯函数解析：同一输入必须得到同一令牌；preferred_tone 提供滞回基准。
-ThemeTokens ResolveTheme(ThemeKind kind,
-                         Tone system_tone,
-                         SurfaceRole role,
-                         const SceneSample& sample,
-                         Tone preferred_tone);
+// 纯函数解析：同一输入必须得到同一令牌；不含任何运行时采样或推断。
+ThemeTokens ResolveTheme(ThemeKind kind, Tone system_tone, SurfaceRole role);
 
-// 令牌签名：决定可见结果的最小完备量——色调、表面有效亮度、实绘玻璃透明度。
-// 所有墨角色都由有效亮度推导，因此只看签名即可判定“是否真的看得到变化”。
-struct ThemeSignature {
-    Tone tone{Tone::Dark};
-    float background{0.5f};
-    // 实际绘制到屏幕的玻璃透明度；透明表面为 0，不参与稳态判定
-    float glass_alpha{0.0f};
-};
-
-ThemeSignature ResolveThemeSignature(ThemeKind kind,
-                                     Tone system_tone,
-                                     SurfaceRole role,
-                                     const SceneSample& sample,
-                                     Tone preferred_tone);
 Tone DetectSystemTone();
 // 系统透明效果关闭时背板模糊不可用，磨砂需要切换到哑光材质。
 bool SystemTransparencyEnabled();

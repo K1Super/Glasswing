@@ -230,6 +230,7 @@ void Painter::ClearCaches() {
     brushes_.clear();
     chip_fill_brushes_.clear();
     chip_rim_brushes_.clear();
+    pin_gradient_brushes_.clear();
     layouts_.Clear();
     images_.clear();
     use_clock_ = 0;
@@ -397,6 +398,79 @@ ID2D1LinearGradientBrush* Painter::ChipRimBrush(const D2D1_COLOR_F& top,
     auto inserted = chip_rim_brushes_.emplace(key, std::move(entry));
     TrimCache(chip_rim_brushes_, kMaxChipBrushes);
     return inserted.first->second.brush.Get();
+}
+
+ID2D1LinearGradientBrush* Painter::PinGradientBrush(const D2D1_COLOR_F& head,
+                                                   const D2D1_COLOR_F& foot) {
+    if (target_ == nullptr) {
+        return nullptr;
+    }
+    PinGradientKey key;
+    const std::array<D2D1_COLOR_F, 2> colors{head, foot};
+    std::memcpy(key.bits.data(), colors.data(), sizeof(colors));
+    const auto found = pin_gradient_brushes_.find(key);
+    if (found != pin_gradient_brushes_.end()) {
+        found->second.used = ++use_clock_;
+        return found->second.brush.Get();
+    }
+    const D2D1_GRADIENT_STOP stops[2] = {
+        {0.0f, head},
+        {1.0f, foot},
+    };
+    GradientBrushEntry entry;
+    if (FAILED(target_->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_1_0,
+                                                     D2D1_EXTEND_MODE_CLAMP, &entry.stops)) ||
+        !entry.stops) {
+        return nullptr;
+    }
+    if (FAILED(target_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                D2D1::Point2F(0.0f, 1.0f)),
+            entry.stops.Get(), &entry.brush)) ||
+        !entry.brush) {
+        return nullptr;
+    }
+    entry.used = ++use_clock_;
+    auto inserted = pin_gradient_brushes_.emplace(key, std::move(entry));
+    TrimCache(pin_gradient_brushes_, kMaxChipBrushes);
+    return inserted.first->second.brush.Get();
+}
+
+void Painter::FillGradientPin(const RectF& rect, float radius, const D2D1_COLOR_F& head,
+                              const D2D1_COLOR_F& foot) {
+    if (target_ == nullptr || rect.width() <= 0.0f || rect.height() <= 0.0f) {
+        return;
+    }
+    const float half = rect.width() * 0.5f;
+    const float cap = std::clamp(radius, 0.0f, half);
+    if (rect.height() <= rect.width() + 0.02f) {
+        // 横排点阵待机：直径只有两个物理像素，纵向渐变没有可读空间，直接取基底色
+        FillEllipse((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f, half,
+                    rect.height() * 0.5f, foot);
+        return;
+    }
+    ID2D1LinearGradientBrush* brush = PinGradientBrush(head, foot);
+    if (brush == nullptr) {
+        // 渐变资源失败时以基底色保形退化，形状与位置不变
+        FillRect({rect.left, rect.top + cap, rect.right, rect.bottom - cap}, foot);
+        FillEllipse((rect.left + rect.right) * 0.5f, rect.top + cap, half, cap, foot);
+        FillEllipse((rect.left + rect.right) * 0.5f, rect.bottom - cap, half, cap, foot);
+        return;
+    }
+    const float center_x = (rect.left + rect.right) * 0.5f + offset_x_;
+    const float top = rect.top + offset_y_;
+    const float bottom = rect.bottom + offset_y_;
+    brush->SetStartPoint(D2D1::Point2F(center_x, top));
+    brush->SetEndPoint(D2D1::Point2F(center_x, bottom));
+    // 端帽用真正的半圆自绘：不依赖圆角矩形在极小尺寸下的半径钳制，
+    // 也不会在细条上退化成直角；中段矩形压入端帽极小重叠以填住抗锯齿接缝
+    target_->FillRectangle(
+        D2D1::RectF(rect.left + offset_x_, top + cap - 0.05f, rect.right + offset_x_,
+                    bottom - cap + 0.05f),
+        brush);
+    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(center_x, top + cap), half, cap), brush);
+    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(center_x, bottom - cap), half, cap),
+                         brush);
 }
 
 void Painter::FillGlassChip(const RectF& rect, float radius, const D2D1_COLOR_F& base,

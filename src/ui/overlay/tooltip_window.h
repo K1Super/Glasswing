@@ -10,7 +10,7 @@ namespace gw {
 // 图标名称提示：恒定尺寸纯淡入，与任务栏共用同一玻璃材质，不参与命中测试。
 class TooltipWindow : public CompositedWindow {
 public:
-    explicit TooltipWindow(Graphics& graphics);
+    TooltipWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
 
     bool CreateInstance();
     void ShowTip(const std::wstring& text, const RECT& anchor_screen, HMONITOR monitor);

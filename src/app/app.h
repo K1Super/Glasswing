@@ -1,11 +1,13 @@
 #pragma once
 
+#include "app/appearance_controller.h"
 #include "app/host_services.h"
 #include "app/immersive_guard.h"
 #include "platform/clipboard/clipboard_history.h"
 #include "platform/storage/file_status.h"
 #include "platform/shell/icon_cache.h"
 #include "platform/media/media_session.h"
+#include "platform/media/media_subscription_policy.h"
 #include "platform/storage/persistence.h"
 #include "platform/storage/pinned_store.h"
 #include "platform/storage/preferences.h"
@@ -14,9 +16,7 @@
 #include "platform/storage/staging_store.h"
 #include "platform/desktop/window_catalog.h"
 #include "platform/runtime/async_job.h"
-#include "platform/backdrop/backdrop_probe.h"
 #include "ui/core/render/graphics.h"
-#include "ui/core/theme/scene_governor.h"
 #include "ui/core/theme/theme.h"
 #include "ui/taskbar/dock/dock_window.h"
 
@@ -35,7 +35,6 @@ namespace gw {
 class MenuWindow;
 class TooltipWindow;
 class IslandWindow;
-class SceneController;
 class CatalogMonitor;
 class TrayController;
 class IconService;
@@ -85,16 +84,7 @@ private:
     void GuardNotifyDisplayConfigurationChanged();
     void OnIslandExitCancelled();
     bool SettleStartupIsland();
-    void OnOcclusionChanged(bool session_occluding);
-    void SyncBackdropProbe();
-    void UpdateProbeState();
-    void RequestSceneSample();
-    void ResetSceneBaselines();
-    void ResetIslandGovernor();
-    void ClearIslandSceneForSuppression();
-    void SettleDeferredSceneApply();
     void QueuePreferencesSave();
-    void PreloadPinnedIcons();
     void ScheduleDisplayConfigurationCheck();
     ThemeKind Appearance() const;
     const PinnedStore& Pinned() const;
@@ -111,6 +101,12 @@ private:
     bool startup_phase_{true};
     UINT single_instance_message_{0};
     UINT taskbar_created_message_{0};
+    // 媒体事件合并：窗口内待处理的采集种类，完整事件优先于传输态事件
+    MediaEventKind media_event_kind_{MediaEventKind::Transport};
+    // 合并窗口是否已布防：密集事件只合并、不推迟既有截止时刻
+    bool media_event_armed_{false};
+    // 自愈重查是否已布防：同时只保留一个闹钟，后到的请求不推迟先到的截止时刻
+    bool media_recover_armed_{false};
 
     Graphics graphics_;
     Preferences preferences_;
@@ -132,7 +128,7 @@ private:
     AppHostServices host_services_;
 
     // 模块声明在所有服务成员之后：最后声明、最先析构
-    std::unique_ptr<SceneController> scene_controller_;
+    std::unique_ptr<AppearanceController> appearance_controller_;
     std::unique_ptr<CatalogMonitor> catalog_monitor_;
     std::unique_ptr<TrayController> tray_controller_;
     std::unique_ptr<IconService> icon_service_;

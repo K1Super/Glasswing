@@ -21,11 +21,9 @@ bool SourceEligible(HWND hwnd) {
 
 }  // namespace
 
-PreviewWindow::PreviewWindow(Graphics& graphics)
-    : CompositedWindow(graphics, kPreviewClass) {
-    SetThemeTokens(ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Preview,
-                                SceneSample{}, Tone::Dark),
-                   false);
+PreviewWindow::PreviewWindow(Graphics& graphics, ThemeKind kind, Tone system_tone)
+    : CompositedWindow(graphics, kPreviewClass,
+                       ResolveTheme(kind, system_tone, SurfaceRole::Preview)) {
     palette_ = MakeWindowPalette(theme_tokens());
 }
 

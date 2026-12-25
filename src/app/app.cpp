@@ -1,13 +1,13 @@
 #include "app/app.h"
 
 #include "app/app_constants.h"
+#include "app/appearance_controller.h"
 #include "app/catalog_monitor.h"
 #include "app/dock_actions.h"
 #include "app/icon_service.h"
 #include "app/island_coordinator.h"
 #include "app/library_service.h"
 #include "app/lifecycle_coordinator.h"
-#include "app/scene_controller.h"
 #include "app/support/lifecycle_support.h"
 #include "app/theme_menu.h"
 #include "app/tray_controller.h"
@@ -66,18 +66,7 @@ App::App() {
     };
     host_services_.on_island_exit_cancelled = [this] { OnIslandExitCancelled(); };
     host_services_.settle_startup_island = [this] { return SettleStartupIsland(); };
-    host_services_.on_occlusion_changed = [this](bool value) { OnOcclusionChanged(value); };
-    host_services_.sync_backdrop_probe = [this] { SyncBackdropProbe(); };
-    host_services_.update_probe_state = [this] { UpdateProbeState(); };
-    host_services_.request_scene_sample = [this] { RequestSceneSample(); };
-    host_services_.reset_scene_baselines = [this] { ResetSceneBaselines(); };
-    host_services_.reset_island_governor = [this] { ResetIslandGovernor(); };
-    host_services_.clear_island_scene_for_suppression = [this] {
-        ClearIslandSceneForSuppression();
-    };
-    host_services_.settle_deferred_scene_apply = [this] { SettleDeferredSceneApply(); };
     host_services_.queue_preferences_save = [this] { QueuePreferencesSave(); };
-    host_services_.preload_pinned_icons = [this] { PreloadPinnedIcons(); };
     host_services_.schedule_display_configuration_check = [this] {
         ScheduleDisplayConfigurationCheck();
     };
@@ -91,7 +80,7 @@ int App::Run(HINSTANCE instance) {
     instance_ = instance;
     startup_phase_ = true;
     exiting_ = false;
-    scene_controller_ = std::make_unique<SceneController>(host_services_);
+    appearance_controller_ = std::make_unique<AppearanceController>(host_services_);
     catalog_monitor_ = std::make_unique<CatalogMonitor>(host_services_);
     tray_controller_ = std::make_unique<TrayController>(host_services_);
     icon_service_ = std::make_unique<IconService>(host_services_);
@@ -140,13 +129,13 @@ int App::Run(HINSTANCE instance) {
     library_service_->Load();
     file_status_ = std::make_unique<FileStatusCache>();
     host_services_.file_status = file_status_.get();
-    ThemeKind stored_appearance = ThemeKind::Adaptive;
+    ThemeKind stored_appearance = ThemeKind::Glass;
     if (!ParseThemePreference(preferences_.appearance, &stored_appearance)) {
         // 损坏或未知主题键回退默认，不阻断启动。
-        stored_appearance = ThemeKind::Adaptive;
+        stored_appearance = ThemeKind::Glass;
         preferences_.appearance = ThemePreferenceValue(stored_appearance);
     }
-    scene_controller_->InitializeAppearance(stored_appearance, DetectSystemTone());
+    appearance_controller_->Initialize(stored_appearance);
     single_instance_message_ = RegisterWindowMessageW(msg::kSingleInstanceMessage);
     taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
 
@@ -207,10 +196,9 @@ int App::Run(HINSTANCE instance) {
         Log::Warn("剪贴板历史未启用：索引不可读或目录不可用，本次不影响其余功能");
     }
     island_->OnStagingChanged();
-    media_.Refresh(true);
+    media_.Refresh();
     RebuildDock();
-    icon_service_->PreloadPinnedIcons();
-    scene_controller_->ApplyAppearance(true, false);
+    appearance_controller_->Apply(true, false);
 
     tray_controller_->Add();
     // 入场编排在托盘注册之后执行：就绪等待期间的消息由内部消息泵消化
@@ -255,16 +243,21 @@ bool App::CreateHostWindow() {
 }
 
 bool App::CreateUi() {
-    menu_ = std::make_unique<MenuWindow>(graphics_);
+    // 首帧主题：窗口在构造期就按当前主题与系统色调解析自己的表面角色，
+    // 不存在先以默认光感绘制、再由 Apply 覆盖的中间状态。
+    const ThemeKind theme = appearance_controller_->kind();
+    const Tone system_tone = appearance_controller_->system_tone();
+    menu_ = std::make_unique<MenuWindow>(graphics_, theme, system_tone);
     if (!menu_->CreateInstance()) {
         return false;
     }
-    tooltip_ = std::make_unique<TooltipWindow>(graphics_);
+    tooltip_ = std::make_unique<TooltipWindow>(graphics_, theme, system_tone);
     host_services_.tooltip = tooltip_.get();
     if (!tooltip_->CreateInstance()) {
         return false;
     }
-    dock_ = std::make_unique<DockWindow>(graphics_, *this, *icons_, environment_);
+    dock_ = std::make_unique<DockWindow>(graphics_, *this, *icons_, environment_, theme,
+                                         system_tone);
     host_services_.dock = dock_.get();
     if (!dock_->CreateInstance()) {
         return false;
@@ -275,7 +268,7 @@ bool App::CreateUi() {
     host_services_.menu = menu_.get();
     island_ = std::make_unique<IslandWindow>(graphics_, media_, clipboard_, screenshots_,
                                              library_service_->staging(), *icons_, environment_,
-                                             *file_status_);
+                                             *file_status_, theme, system_tone);
     host_services_.island = island_.get();
     if (!island_->CreateInstance()) {
         return false;
@@ -325,14 +318,11 @@ void App::Shutdown() {
         KillTimer(host_, kEntranceDockTimer);
         KillTimer(host_, kIslandExitTimer);
         KillTimer(host_, kDisplayChangeTimer);
-        KillTimer(host_, kSceneTimer);
         KillTimer(host_, kMediaEventTimer);
+        KillTimer(host_, kMediaRecoverTimer);
         WTSUnRegisterSessionNotification(host_);
         if (lifecycle_coordinator_) {
             lifecycle_coordinator_->DisarmTimers();
-        }
-        if (scene_controller_) {
-            scene_controller_->DisarmRequest();
         }
     }
     if (tray_controller_) {
@@ -402,16 +392,13 @@ void App::Shutdown() {
     if (island_coordinator_) {
         island_coordinator_->Reset();
     }
-    if (scene_controller_) {
-        scene_controller_->StopProbe();
-    }
     dock_.reset();
     island_.reset();
     tooltip_.reset();
     menu_.reset();
     file_status_.reset();
     // 回调源与窗口均已停止，显式释放各模块
-    scene_controller_.reset();
+    appearance_controller_.reset();
     catalog_monitor_.reset();
     tray_controller_.reset();
     icon_service_.reset();
@@ -473,14 +460,27 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 catalog_monitor_->OnSettleTimer();
             } else if (wparam == kDisplayChangeTimer) {
                 lifecycle_coordinator_->OnDisplayChangeTimer();
-            } else if (wparam == kSceneTimer) {
-                scene_controller_->OnSceneTimer();
             } else if (wparam == kMediaEventTimer) {
                 KillTimer(host_, kMediaEventTimer);
+                media_event_armed_ = false;
+                const MediaEventKind kind = media_event_kind_;
+                media_event_kind_ = MediaEventKind::Transport;
                 // 合并窗口期间状态可能变化：到点按当前可见性与抑制重新裁决
                 if (!exiting_ && !shutting_down_ && preferences_.island_visible &&
                     GuardAvailability() == IslandAvailability::Clear) {
-                    media_.Refresh(true);
+                    if (kind == MediaEventKind::Full) {
+                        media_.Refresh();
+                    } else {
+                        media_.RefreshTransport();
+                    }
+                }
+            } else if (wparam == kMediaRecoverTimer) {
+                KillTimer(host_, kMediaRecoverTimer);
+                media_recover_armed_ = false;
+                // 自愈重查：只在服务自报未就绪时布防，成功后不会再有请求
+                if (!exiting_ && !shutting_down_ && preferences_.island_visible &&
+                    GuardAvailability() == IslandAvailability::Clear) {
+                    media_.Refresh();
                 }
             } else if (wparam == kClipboardRetryTimer) {
                 clipboard_.RetryPending();
@@ -494,22 +494,22 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 (lstrcmpiW(area, L"WorkArea") == 0 || lstrcmpiW(area, L"Display") == 0)) {
                 lifecycle_coordinator_->ScheduleDisplayConfigurationCheck();
             }
-            scene_controller_->OnSystemSettingsChanged(area);
+            appearance_controller_->OnSystemSettingsChanged(area);
             return 0;
         }
         case WM_DISPLAYCHANGE:
             environment_.Invalidate();
             clipboard_.RefreshMonitorSizes();
-            scene_controller_->OnDisplayChanged();
+            appearance_controller_->OnDisplayChanged();
             return 0;
         case WM_POWERBROADCAST:
             if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
-                scene_controller_->OnResume();
+                appearance_controller_->OnResume();
             }
             return TRUE;
         case WM_WTSSESSION_CHANGE:
             if (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_UNLOCK) {
-                scene_controller_->OnSessionChanged();
+                appearance_controller_->OnSessionChanged();
             }
             return 0;
         case msg::kImmersiveChanged:
@@ -523,7 +523,6 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             if (island_) {
                 island_->ApplyEnvironmentGeometry();
             }
-            scene_controller_->RequestSceneSample();
             return 0;
         case msg::kTrayCallback: {
             const UINT event = static_cast<UINT>(lparam);
@@ -549,7 +548,25 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             // 媒体会话事件只重置合并窗口：抑制与隐藏期不响应，恢复由既有仲裁触发刷新
             if (!exiting_ && !shutting_down_ && preferences_.island_visible &&
                 GuardAvailability() == IslandAvailability::Clear) {
-                SetTimer(host_, kMediaEventTimer, kMediaEventCoalesceMs, nullptr);
+                // 完整事件优先：同一窗口内既有传输态又有完整事件时按完整采集处理
+                media_event_kind_ = MergeMediaEventKind(
+                    media_event_kind_, MediaEventKindFromWparam(static_cast<std::uintptr_t>(wparam)));
+                // 已布防时不再推迟：密集事件下合并窗口也必须按最初截止时刻到期
+                if (!media_event_armed_ &&
+                    SetTimer(host_, kMediaEventTimer, kMediaEventCoalesceMs, nullptr) != 0) {
+                    media_event_armed_ = true;
+                }
+            }
+            return 0;
+        case msg::kMediaRecover:
+            // 服务自报未就绪：布防一次性重查，已在布防中则不推迟既有闹钟
+            if (!exiting_ && !shutting_down_ && preferences_.island_visible &&
+                GuardAvailability() == IslandAvailability::Clear && !media_recover_armed_) {
+                const UINT delay = static_cast<UINT>(ClampRecoverDelayMs(
+                    static_cast<std::uint64_t>(wparam), kMediaRecoverMinMs, kMediaRecoverMaxMs));
+                if (SetTimer(host_, kMediaRecoverTimer, delay, nullptr) != 0) {
+                    media_recover_armed_ = true;
+                }
             }
             return 0;
         case msg::kClipboardChanged:
@@ -577,12 +594,7 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             if (dock_) {
                 dock_->OnForegroundChanged();
             }
-            // 前台应用变化意味着窗口背后的场景变化，环境光需要立即复核。
-            scene_controller_->RequestSceneSample();
             island_coordinator_->GuardRequestProbe();
-            return 0;
-        case msg::kSceneSampleReady:
-            scene_controller_->ApplySceneSamples();
             return 0;
         case msg::kFileStatusReady:
             if (island_) {
@@ -620,10 +632,10 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
 
 void App::OnPollTimer() {
     // 只刷新仍在显示的服务，隐藏的界面不产生后台轮询开销。
+    // 媒体状态不在这里刷新：它由系统会话事件与显示边沿驱动，没有周期采集。
     const IslandAvailability availability = GuardAvailability();
     if (preferences_.island_visible) {
         if (availability == IslandAvailability::Clear) {
-            media_.Refresh();
             // 闲置看护每秒结算一次：纯时间判定，交互与否都由窗口自身状态裁决
             if (island_) {
                 island_->TickIdleWatch();
@@ -632,7 +644,10 @@ void App::OnPollTimer() {
     }
     catalog_monitor_->OnPollTick();
     const uint64_t now = GetTickCount64();
-    scene_controller_->OnPollTick(now);
+    // 图标重试与轮询共用同一时钟：退避到期的需求在这里重新提交，不额外增加唤醒。
+    if (icon_service_) {
+        icon_service_->Tick(now);
+    }
 }
 
 void App::SetDockVisible(bool visible) {
@@ -641,31 +656,23 @@ void App::SetDockVisible(bool visible) {
     }
     preferences_.dock_visible = visible;
     library_service_->QueuePreferencesSave();
-    island_coordinator_->SyncImmersiveGuardEnabled();
-    scene_controller_->SyncBackdropProbe();
-    scene_controller_->UpdateProbeState();
-    scene_controller_->RequestSceneSample();
     if (!dock_) {
         return;
     }
     if (visible) {
         dock_->ShowAnimated();
         catalog_.Refresh(true);
-        scene_controller_->RequestSceneSample();
     } else {
         dock_->HideAnimated();
     }
 }
 
 void App::SetAppearance(ThemeKind kind) {
-    if (lifecycle_coordinator_->Exiting() || scene_controller_->appearance() == kind) {
+    if (lifecycle_coordinator_->Exiting() || appearance_controller_->kind() == kind) {
         return;
     }
-    scene_controller_->SetThemeKind(kind);
+    appearance_controller_->SetThemeKind(kind);
     library_service_->QueuePreferencesSave();
-    island_coordinator_->SyncImmersiveGuardEnabled();
-    scene_controller_->ApplyAppearance(true, true);
-    scene_controller_->SyncBackdropProbe();
 }
 
 void App::BeginExit() {
@@ -678,10 +685,26 @@ void App::RebuildDock() {
         return;
     }
     const auto snapshot = catalog_.Current();
-    DockModel model = BuildDockModel(library_service_->pinned(), snapshot.get(), *icons_, 96);
+    DockModel model =
+        BuildDockModel(library_service_->pinned(), snapshot.get(), *icons_, kShellIconBitmapSize);
+    // 视口是应用图标的唯一消费者：缺图标的条目在这里显式声明给图标服务，
+    // 由其按退避重试补齐，不依赖固定项预载是否恰好覆盖到该身份形式。
+    std::vector<IconNeed> needs;
+    for (const auto& app : model.apps) {
+        if (app.icon) {
+            continue;
+        }
+        IconNeed need;
+        need.source = DockIconSource(app);
+        need.aumid = app.aumid;
+        need.size = kShellIconBitmapSize;
+        if (need.source.empty() && need.aumid.empty()) {
+            continue;
+        }
+        needs.push_back(std::move(need));
+    }
+    icon_service_->SyncDockNeeds(needs);
     dock_->SetModel(std::move(model));
-    // 任务栏宽度随模型变化，外沿环带需要按新矩形重新取样。
-    scene_controller_->RequestSceneSample();
 }
 
 void App::ShowTrayMenu() {
@@ -742,63 +765,9 @@ bool App::SettleStartupIsland() {
     return island_coordinator_ && island_coordinator_->SettleStartupPending();
 }
 
-void App::OnOcclusionChanged(bool session_occluding) {
-    if (scene_controller_) {
-        scene_controller_->OnOcclusionChanged(session_occluding);
-    }
-}
-
-void App::SyncBackdropProbe() {
-    if (scene_controller_) {
-        scene_controller_->SyncBackdropProbe();
-    }
-}
-
-void App::UpdateProbeState() {
-    if (scene_controller_) {
-        scene_controller_->UpdateProbeState();
-    }
-}
-
-void App::RequestSceneSample() {
-    if (scene_controller_) {
-        scene_controller_->RequestSceneSample();
-    }
-}
-
-void App::ResetSceneBaselines() {
-    if (scene_controller_) {
-        scene_controller_->ResetSceneBaselines();
-    }
-}
-
-void App::ResetIslandGovernor() {
-    if (scene_controller_) {
-        scene_controller_->ResetIslandGovernor();
-    }
-}
-
-void App::ClearIslandSceneForSuppression() {
-    if (scene_controller_) {
-        scene_controller_->ClearIslandSceneForSuppression();
-    }
-}
-
-void App::SettleDeferredSceneApply() {
-    if (scene_controller_) {
-        scene_controller_->SettleDeferredSceneApply();
-    }
-}
-
 void App::QueuePreferencesSave() {
     if (library_service_) {
         library_service_->QueuePreferencesSave();
-    }
-}
-
-void App::PreloadPinnedIcons() {
-    if (icon_service_) {
-        icon_service_->PreloadPinnedIcons();
     }
 }
 
@@ -809,7 +778,7 @@ void App::ScheduleDisplayConfigurationCheck() {
 }
 
 ThemeKind App::Appearance() const {
-    return scene_controller_ ? scene_controller_->appearance() : ThemeKind::Adaptive;
+    return appearance_controller_ ? appearance_controller_->kind() : ThemeKind::Glass;
 }
 
 const PinnedStore& App::Pinned() const {

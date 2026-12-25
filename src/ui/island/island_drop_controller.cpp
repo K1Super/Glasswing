@@ -226,7 +226,7 @@ bool IslandDropController::TryBeginDragOut() {
     if (peers_.state_machine->IsSurfaceActive()) {
         if (domains_.presentation.theme_apply_deferred_) {
             // 延迟令牌在模态循环外一次应用，不启动额外动画与帧。
-            peers_.content_controller->ApplyRoleTokens(false);
+            peers_.content_controller->ApplyTokens(false);
         }
         host_.Invalidate();
         // 拖拽期间帧循环已停止：收尾即恢复，待呈现的提示与悬停过渡立即接管

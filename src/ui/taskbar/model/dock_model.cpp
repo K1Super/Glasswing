@@ -30,6 +30,10 @@ bool SameRunningIdentity(const PinnedItem& item, const RunningApp& running) {
 
 }  // namespace
 
+std::wstring DockIconSource(const DockApp& app) {
+    return app.target.empty() ? app.exe : app.target;
+}
+
 const RunningApp* FindRunningApp(const CatalogSnapshot& catalog,
                                  const std::wstring& aumid,
                                  const std::wstring& exe) {
@@ -75,7 +79,9 @@ DockModel BuildDockModel(const PinnedStore& pinned,
             }
         }
         if (!app.icon) {
-            app.icon = icons.Peek(IconKey(item.target, item.aumid, icon_size));
+            // 合并后按与图标服务完全一致的来源规则回读缓存：
+            // 固定项与运行项合并后 exe 已是运行中的可执行文件身份，不能再退回 item.exe。
+            app.icon = icons.Peek(IconKey(DockIconSource(app), app.aumid, icon_size));
         }
         if (app.name.empty()) {
             app.name = L"应用";
@@ -96,6 +102,11 @@ DockModel BuildDockModel(const PinnedStore& pinned,
         app.aumid = running[i]->aumid;
         app.exe = running[i]->exe_path;
         app.icon = running[i]->icon;
+        if (!app.icon) {
+            // 目录快照的图标可能尚未提取成功：回读图标缓存，避免 IconService
+            // 已补齐的图标在 kImagesReady 触发的模型重建中被旧快照遮蔽。
+            app.icon = icons.Peek(IconKey(DockIconSource(app), app.aumid, icon_size));
+        }
         app.running = true;
         app.windows = running[i]->windows;
         if (app.name.empty()) {

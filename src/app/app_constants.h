@@ -3,6 +3,7 @@
 // 应用层定时器 ID 与预算常量：由 App 与各友元模块共用，值与原实现逐项一致。
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace gw {
@@ -37,20 +38,21 @@ inline constexpr int kTrayCommandAutostart = 3;
 inline constexpr int kTrayCommandExit = 4;
 inline constexpr int kTrayCommandThemeGlass = 5;
 inline constexpr int kTrayCommandThemeFrost = 6;
-inline constexpr int kTrayCommandThemeReflection = 7;
-inline constexpr int kTrayCommandThemeAdaptive = 8;
-inline constexpr int kTrayCommandThemePrism = 9;
-// 环境光采样：事件统一置脏后合并一次请求，兜底周期按输入活跃度自适应
-inline constexpr UINT kSceneTimer = 6;
-inline constexpr UINT kSceneCoalesceMs = 100;
-inline constexpr uint64_t kSceneActiveFallbackMs = 2000;
-inline constexpr uint64_t kSceneIdleFallbackMs = 30000;
-inline constexpr uint32_t kSceneIdleInputMs = 30000;
-inline constexpr uint64_t kSceneReportIntervalMs = 60000;
-inline constexpr uint32_t kSceneReportCommitThreshold = 4;
-// 媒体会话事件合并：同一动作的多条事件折叠成一次强制刷新
+inline constexpr int kTrayCommandThemePrism = 7;
+inline constexpr int kTrayCommandThemeReflection = 8;
+// 媒体会话事件合并：同一动作的多条事件折叠成一次刷新
 inline constexpr UINT kMediaEventTimer = 7;
 inline constexpr UINT kMediaEventCoalesceMs = 80;
-inline constexpr uint64_t kIconRetryCooldownMs = 30000;
+// 媒体服务自愈：仅在订阅或封面未就绪时布防一次延迟重查，夹取到定时器可承受的上下界
+inline constexpr UINT kMediaRecoverTimer = 8;
+inline constexpr UINT kMediaRecoverMinMs = 1000;
+inline constexpr UINT kMediaRecoverMaxMs = 60000;
+// 图标提取失败重试：首次失败 2 秒后重试，逐次翻倍并封顶 60 秒。
+// 只有真实提取失败进入退避；队列背压只安排下一轮立即重试，不抬高退避。
+inline constexpr uint64_t kIconRetryInitialMs = 2000;
+inline constexpr uint64_t kIconRetryMaxMs = 60000;
+// 文件图标需求：暂存条目移走后不再收到请求，超期记录淘汰，集合规模与暂存条目数同级
+inline constexpr uint64_t kFileIconNeedTtlMs = 120000;
+inline constexpr std::size_t kFileIconNeedCapacity = 64;
 
 }  // namespace gw

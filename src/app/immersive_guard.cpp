@@ -24,10 +24,6 @@ void IslandImmersiveGuard::SetChangeCallback(ChangeCallback callback) {
     change_callback_ = std::move(callback);
 }
 
-void IslandImmersiveGuard::SetOcclusionCallback(OcclusionCallback callback) {
-    occlusion_callback_ = std::move(callback);
-}
-
 void IslandImmersiveGuard::SetEnabled(bool enabled) {
     if (in_callback_) {
         has_deferred_enable_change_ = true;
@@ -59,7 +55,6 @@ void IslandImmersiveGuard::SetEnabledInternal(bool enabled) {
         if (latest.settled && latest.generation == active_generation_) {
             // 探针进入异常终态时保持终态快照，直接收敛，避免滞留在 Pending。
             snapshot_ = latest;
-            UpdateOcclusionFromSnapshot(latest);
             ApplySnapshot(latest);
         }
         return;
@@ -75,7 +70,6 @@ void IslandImmersiveGuard::SetEnabledInternal(bool enabled) {
         CanResumeIslandProbe(snapshot.settled, snapshot.suppressed,
                              snapshot.session_occluding)) {
         snapshot_ = snapshot;
-        UpdateOcclusionFromSnapshot(snapshot);
         DisableNow();
         return;
     }
@@ -107,14 +101,11 @@ void IslandImmersiveGuard::OnProbeMessage() {
         if (pending_disable_ || !desired_enabled_) {
             if (CanResumeIslandProbe(snapshot.settled, snapshot.suppressed,
                                      snapshot.session_occluding)) {
-                UpdateOcclusionFromSnapshot(snapshot);
                 DisableNow();
             } else {
-                UpdateOcclusionFromSnapshot(snapshot);
                 ApplySnapshot(snapshot);
             }
         } else {
-            UpdateOcclusionFromSnapshot(snapshot);
             ApplySnapshot(snapshot);
         }
     }
@@ -191,16 +182,6 @@ void IslandImmersiveGuard::ApplySnapshot(const ImmersiveSnapshot& snapshot) {
         ResolveIslandAvailability(actual_enabled_, snapshot.settled, snapshot.suppressed);
     if (next != availability_) {
         ApplyAvailability(next);
-    }
-}
-
-void IslandImmersiveGuard::UpdateOcclusionFromSnapshot(const ImmersiveSnapshot& snapshot) {
-    if (snapshot.session_occluding == last_occlusion_) {
-        return;
-    }
-    last_occlusion_ = snapshot.session_occluding;
-    if (occlusion_callback_) {
-        occlusion_callback_(last_occlusion_);
     }
 }
 

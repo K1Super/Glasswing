@@ -95,8 +95,6 @@ gw_add_target(gw_platform_runtime RANK 1 DIR platform/runtime DEPS gw_base)
 gw_add_target(gw_platform_imaging RANK 1 DIR platform/imaging DEPS gw_base
     SYSTEM_LIBS windowscodecs)
 gw_add_target(gw_platform_dragdrop RANK 1 DIR platform/dragdrop DEPS gw_base)
-gw_add_target(gw_platform_backdrop RANK 2 DIR platform/backdrop DEPS gw_base gw_platform_runtime
-    SYSTEM_LIBS dxgi d3d11)
 gw_add_target(gw_platform_media RANK 2 DIR platform/media
     DEPS gw_base gw_platform_runtime gw_platform_imaging
     SYSTEM_LIBS WindowsApp)
@@ -153,7 +151,7 @@ gw_add_target(gw_shell RANK 14 DIR shell DEPS gw_base)
 
 gw_add_target(gw_app RANK 15 DIR app
     DEPS gw_base
-         gw_platform_runtime gw_platform_imaging gw_platform_dragdrop gw_platform_backdrop
+         gw_platform_runtime gw_platform_imaging gw_platform_dragdrop
          gw_platform_media gw_platform_shell gw_platform_storage gw_platform_desktop
          gw_platform_capture gw_platform_clipboard gw_platform_immersive
          gw_ui_core_geometry gw_ui_core_motion gw_ui_core_theme gw_ui_core_render
@@ -183,7 +181,7 @@ add_test(NAME gw_gate_real
             -DGW_GATE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/src
             -DGW_GATE_MIN_FILES=200
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gate_check.cmake)
-foreach(_kind closure unresolved rank dup unowned nonroot thread)
+foreach(_kind closure unresolved rank dup unowned nonroot thread sampling)
     add_test(NAME gw_gate_neg_${_kind}
         COMMAND ${CMAKE_COMMAND}
                 -DGW_NEGATIVE_KIND=${_kind}

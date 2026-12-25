@@ -38,6 +38,14 @@ inline bool MediaContentIdentityChanged(const MediaSnapshot& left,
            left.source_app != right.source_app;
 }
 
+// 元数据读取失败时是否沿用上一份展示：会话一致、上一份在场且确有标题才继承，
+// 否则退回占位文案。一次读取超时不应把已经正确的曲目降级成占位内容。
+inline bool CanCarryPreviousMedia(bool previous_available,
+                                  bool same_source,
+                                  bool previous_has_title) {
+    return previous_available && same_source && previous_has_title;
+}
+
 // 封面缓存迁移决策：身份变化时必须清空缓存并重新加载，首帧不能出现新标题配旧封面；
 // 无封面且冷却到期只重试加载，不清空已缓存的封面。
 struct MediaArtworkDecision {

@@ -193,6 +193,10 @@ void DropState::Reset(ResetKind kind) {
 void MediaState::Reset(ResetKind kind, bool media_present, bool has_artwork) {
     pending_seek_seconds_ = -1.0;
     pending_seek_until_ = 0.0;
+    // 播放键形态在复位后必须重新与真实播放态对齐：下一次同步直接吸附，
+    // 不让上一场会话的暂停/播放姿态带进新的展示
+    play_visual_valid_ = false;
+    play_visual_started_ = 0.0;
     if (kind == ResetKind::Compact) {
         // 复位即吸附到当前事实：下一次展示不带入场过渡，也不保留上一场残影
         presence_target_ = media_present ? 1.0f : 0.0f;

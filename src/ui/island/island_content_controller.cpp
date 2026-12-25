@@ -62,6 +62,28 @@ bool IslandContentController::DisplayPlayingVisual() const {
     return display != nullptr && display->available && display->playing;
 }
 
+void IslandContentController::SyncPlayVisual() {
+    const float target = peers_.content_controller->DisplayPlayingVisual() ? 1.0f : 0.0f;
+    if (domains_.media.play_visual_valid_ && target == domains_.media.play_visual_target_) {
+        return;
+    }
+    const bool known = domains_.media.play_visual_valid_;
+    domains_.media.play_visual_valid_ = true;
+    domains_.media.play_visual_target_ = target;
+    domains_.media.play_visual_from_ = domains_.media.play_visual_;
+    domains_.media.play_visual_started_ = AnimationClockSeconds();
+    if (!known || !AnimationsEnabled() ||
+        std::abs(target - domains_.media.play_visual_) <= 0.001f) {
+        // 首次对齐与减少动效场景直接吸附：启动时不停在中间能量档
+        domains_.media.play_visual_ = target;
+        domains_.media.play_visual_from_ = target;
+        return;
+    }
+    if (peers_.state_machine->IsSurfaceActive()) {
+        host_.RequestFrames();
+    }
+}
+
 void IslandContentController::SyncArtworkSpan(bool animate) {
     const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
     const float target = snapshot != nullptr && snapshot->artwork != nullptr ? 1.0f : 0.0f;
@@ -265,6 +287,9 @@ void IslandContentController::ActivateHit(const IslandHit& hit) {
                 domains_.media.optimistic_playing_ = next_playing;
                 domains_.media.optimistic_active_ = true;
                 domains_.media.optimistic_until_ = AnimationClockSeconds() + 1.6;
+                // 乐观态同时驱动跳动能量：点击瞬间就开始跳动与静止的交接，
+                // 不必等系统回读快照，避免指示滞后于操作
+                peers_.content_controller->SyncPlayVisual();
                 peers_.state_machine->UpdateTimelineTimer();
                 peers_.feedback->StartFeedbackTimer(1600);
                 host_.RequestFrames();
@@ -284,7 +309,7 @@ void IslandContentController::ActivateHit(const IslandHit& hit) {
             if (snapshot != nullptr && snapshot->can_previous && !services_.media.SkipPrevious()) {
                 // 命令未被系统接受：保持真实快照，同时给出明确失败反馈
                 peers_.feedback->ShowToast(L"切换失败", false);
-                services_.media.Refresh(true);
+                services_.media.Refresh();
             }
             return;
         }
@@ -292,7 +317,7 @@ void IslandContentController::ActivateHit(const IslandHit& hit) {
             const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
             if (snapshot != nullptr && snapshot->can_next && !services_.media.SkipNext()) {
                 peers_.feedback->ShowToast(L"切换失败", false);
-                services_.media.Refresh(true);
+                services_.media.Refresh();
             }
             return;
         }
@@ -438,6 +463,8 @@ void IslandContentController::OnMediaChanged() {
     peers_.content_controller->SyncMediaPresence(peers_.state_machine->IsSurfaceActive());
     // 封面槽目标跟随快照：播放中切歌的无封面/有封面切换必须连续过渡
     peers_.content_controller->SyncArtworkSpan(peers_.state_machine->IsSurfaceActive());
+    // 播放键指示形态跟随播放态：暂停/播放切换走显式形态交接
+    peers_.content_controller->SyncPlayVisual();
     // 快照已经反映点击结果：乐观状态立即退场，交还给真实的播放态
     if (domains_.media.optimistic_active_ && now != nullptr && now->playing == domains_.media.optimistic_playing_) {
         domains_.media.optimistic_active_ = false;
@@ -582,36 +609,23 @@ void IslandContentController::OnFileStatusChanged() {
     }
 }
 
-void IslandContentController::SetAppearance(ThemeKind kind, Tone system_tone,
-                                 const SceneSample& capsule_scene,
-                                 const SceneSample& panel_scene, bool animate) {
+void IslandContentController::SetAppearance(ThemeKind kind, Tone system_tone, bool animate) {
     domains_.appearance.kind_ = kind;
     domains_.appearance.system_tone_ = system_tone;
-    domains_.appearance.capsule_scene_ = capsule_scene;
-    domains_.appearance.panel_scene_ = panel_scene;
-    peers_.content_controller->ApplyRoleTokens(animate);
+    peers_.content_controller->ApplyTokens(animate);
 }
 
-void IslandContentController::SetSceneSample(const SceneSample& capsule_scene,
-                                  const SceneSample& panel_scene, bool animate) {
-    domains_.appearance.capsule_scene_ = capsule_scene;
-    domains_.appearance.panel_scene_ = panel_scene;
-    peers_.content_controller->ApplyRoleTokens(animate);
-}
-
-void IslandContentController::ApplyRoleTokens(bool animate) {
+void IslandContentController::ApplyTokens(bool animate) {
     if (domains_.presentation.immersive_suppressed_ || domains_.drop.drag_out_active_) {
         // 抑制与拖出模态期间禁止重入绘制：令牌变更留到恢复或收尾后统一应用
         domains_.presentation.theme_apply_deferred_ = true;
         return;
     }
     domains_.presentation.theme_apply_deferred_ = false;
-    const bool panel = domains_.presentation.state_ == IslandState::Expanded;
-    const SurfaceRole role = panel ? SurfaceRole::IslandPanel : SurfaceRole::IslandCapsule;
-    const SceneSample& sample = panel ? domains_.appearance.panel_scene_ : domains_.appearance.capsule_scene_;
-    const ThemeTokens tokens =
-        ResolveTheme(domains_.appearance.kind_, domains_.appearance.system_tone_, role, sample, domains_.appearance.preferred_tone_);
-    domains_.appearance.preferred_tone_ = tokens.tone;
+    // 灵动岛只有一套材质：胶囊、速览与展开面板共用同一表面角色，不随形态切换令牌。
+    const ThemeTokens tokens = ResolveTheme(domains_.appearance.kind_,
+                                            domains_.appearance.system_tone_,
+                                            SurfaceRole::IslandCapsule);
     host_.ApplyThemeTokens(tokens, animate);
 }
 

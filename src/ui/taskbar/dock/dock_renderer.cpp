@@ -162,7 +162,7 @@ void DockRenderer::DrawCells(Painter& painter, const EntrancePhases& entrance) {
                 (domains_.appearance.palette_.indicator_min_alpha +
                  (1.0f - domains_.appearance.palette_.indicator_min_alpha) * level) *
                 presence * item_alpha;
-            constexpr float kIndicatorHeight = 2.5f;
+            constexpr float kIndicatorHeight = 2.0f;
             const float line_top = cell.cell.bottom - 5.0f;
             painter.FillRounded({center_x - line_width * 0.5f, line_top,
                                  center_x + line_width * 0.5f, line_top + kIndicatorHeight},

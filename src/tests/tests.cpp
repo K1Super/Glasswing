@@ -1,7 +1,6 @@
 #include "platform/shell/icon_cache.h"
+#include "platform/shell/shell_icon.h"
 #include "platform/shell/app_identity.h"
-#include "platform/backdrop/backdrop_probe.h"
-#include "platform/backdrop/backdrop_stats.h"
 #include "platform/desktop/catalog_events.h"
 #include "base/bounded_map.h"
 #include "base/image.h"
@@ -12,6 +11,7 @@
 #include "platform/clipboard/clipboard_index.h"
 #include "platform/clipboard/clipboard_internal.h"
 #include "app/support/lifecycle_support.h"
+#include "app/icon_service.h"
 #include "app/theme_menu.h"
 #include "platform/dragdrop/drag_source.h"
 #include "platform/dragdrop/drop_files.h"
@@ -69,6 +69,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 struct SignalTestSummary {
@@ -95,12 +96,6 @@ struct RuntimeTestSummary {
 };
 RuntimeTestSummary RunRuntimeTests();
 
-struct SceneTestSummary {
-    int checks{0};
-    int failures{0};
-};
-SceneTestSummary RunSceneTests();
-
 struct GovernanceTestSummary {
     int checks{0};
     int failures{0};
@@ -124,6 +119,12 @@ struct DockStateTestSummary {
     int failures{0};
 };
 DockStateTestSummary RunDockStateTests();
+
+struct SpectrumTestSummary {
+    int checks{0};
+    int failures{0};
+};
+SpectrumTestSummary RunSpectrumTests();
 
 namespace {
 
@@ -1151,7 +1152,7 @@ void TestMenuLifetimeToken() {
 
 // T4.10：主题菜单表与命令分发一一对应，单选范围连续。
 void TestThemeMenuTable() {
-    Check(std::size(gw::kThemeMenuEntries) == 5, "主题菜单表覆盖全部主题");
+    Check(std::size(gw::kThemeMenuEntries) == 4, "主题菜单表覆盖全部主题");
     Check(gw::kThemeMenuCommandLast - gw::kThemeMenuCommandFirst + 1 ==
               static_cast<int>(std::size(gw::kThemeMenuEntries)),
           "主题命令连续且与表项一一对应");
@@ -1159,8 +1160,7 @@ void TestThemeMenuTable() {
         Check(gw::ThemeKindForCommand(entry.command) == entry.kind, "命令反查主题一致");
         Check(gw::ThemeCommandForKind(entry.kind) == entry.command, "主题反查命令一致");
     }
-    Check(gw::ThemeKindForCommand(0) == gw::ThemeKind::Adaptive,
-          "未知命令回退自适应主题");
+    Check(gw::ThemeKindForCommand(0) == gw::ThemeKind::Glass, "未知命令回退默认主题");
     Check(gw::ThemeCommandForKind(gw::ThemeKind::Glass) == gw::kTrayCommandThemeGlass,
           "玻璃主题使用固定命令");
 }
@@ -1263,6 +1263,12 @@ void TestMediaSnapshotPolicy() {
     Check(!artwork_plan.clear_cached && !artwork_plan.reload, "已有封面不因冷却重试");
     artwork_plan = gw::PlanArtworkRefresh(false, false, false, false);
     Check(!artwork_plan.clear_cached && !artwork_plan.reload, "无封面未到冷却不重试");
+
+    // 元数据失败是否沿用上一份展示：仅当上一份在场、来源一致且确有标题时继承
+    Check(gw::CanCarryPreviousMedia(true, true, true), "同源有效标题允许沿用上一份媒体");
+    Check(!gw::CanCarryPreviousMedia(false, true, true), "上一份不在场不得沿用");
+    Check(!gw::CanCarryPreviousMedia(true, false, true), "来源不同不得沿用");
+    Check(!gw::CanCarryPreviousMedia(true, true, false), "上一份无标题不得沿用");
 }
 
 void TestMediaSubscriptionPolicy() {
@@ -1270,6 +1276,60 @@ void TestMediaSubscriptionPolicy() {
     Check(!gw::SubscriptionRetryDue(1000, 2000), "冷却期内不再尝试订阅");
     Check(gw::SubscriptionRetryDue(2000, 2000), "冷却到期允许补挂");
     Check(gw::SubscriptionRetryDue(5000, 2000), "冷却过期后继续允许重试");
+
+    // 事件种类：只有约定的传输态取值才降级为轻量采集，未知取值按完整事件处理
+    Check(gw::MediaEventKindFromWparam(0) == gw::MediaEventKind::Full,
+          "完整事件默认走完整采集");
+    Check(gw::MediaEventKindFromWparam(1) == gw::MediaEventKind::Transport,
+          "时间轴事件只回读传输态");
+    Check(gw::MediaEventKindFromWparam(7) == gw::MediaEventKind::Full,
+          "未知种类退化为完整采集");
+    // 合并窗口：完整事件优先，避免标题与封面落后于传输态变化
+    Check(gw::MergeMediaEventKind(gw::MediaEventKind::Transport,
+                                  gw::MediaEventKind::Full) == gw::MediaEventKind::Full,
+          "后到的完整事件提升合并结果");
+    Check(gw::MergeMediaEventKind(gw::MediaEventKind::Full,
+                                  gw::MediaEventKind::Transport) == gw::MediaEventKind::Full,
+          "已排队的完整事件不被传输态覆盖");
+    Check(gw::MergeMediaEventKind(gw::MediaEventKind::Transport,
+                                  gw::MediaEventKind::Transport) ==
+              gw::MediaEventKind::Transport,
+          "连续传输态事件保持轻量采集");
+
+    // 自愈延迟夹取：服务给出的建议值必须落在定时器可承受区间内
+    Check(gw::ClampRecoverDelayMs(0, 1000, 60000) == 1000, "过短的自愈延迟抬到下限");
+    Check(gw::ClampRecoverDelayMs(15000, 1000, 60000) == 15000, "合法延迟原样保留");
+    Check(gw::ClampRecoverDelayMs(500000, 1000, 60000) == 60000, "过长延迟压到上限");
+    Check(gw::ClampRecoverDelayMs(9000, 5000, 2000) == 5000, "上下界倒置时退化为下限");
+
+    // 传输态刷新升级条件：有待执行完整刷新或没有可用快照时必须升级为完整采集
+    Check(gw::TransportRefreshNeedsFull(false, false), "无快照时传输态刷新必须升级为完整采集");
+    Check(!gw::TransportRefreshNeedsFull(false, true), "有快照且无完整意图时保持轻量采集");
+    Check(gw::TransportRefreshNeedsFull(true, true), "存在完整刷新意图时必须升级");
+    Check(gw::TransportRefreshNeedsFull(true, false), "完整意图与缺快照同时成立时升级");
+}
+
+void TestIconRetryPolicy() {
+    Check(gw::IconRetryDelayMs(0) == 0, "无失败不产生退避延迟");
+    Check(gw::IconRetryDelayMs(1) == gw::kIconRetryInitialMs, "首次失败按初始延迟退避");
+    Check(gw::IconRetryDelayMs(2) == gw::kIconRetryInitialMs * 2, "第二次失败延迟翻倍");
+    Check(gw::IconRetryDelayMs(3) == gw::kIconRetryInitialMs * 4, "第三次失败继续翻倍");
+    Check(gw::IconRetryDelayMs(5) == 32000, "第五次失败延迟为 32 秒");
+    Check(gw::IconRetryDelayMs(6) == gw::kIconRetryMaxMs, "第六次失败到达 60 秒上限");
+    Check(gw::IconRetryDelayMs(30) == gw::kIconRetryMaxMs, "更多失败次数保持 60 秒封顶");
+
+    gw::IconRetryState retry;
+    Check(retry.Due(0), "初始状态允许立即提交");
+    retry.OnExtractionFailed(1000);
+    Check(retry.failures == 1 && retry.next_due_ms == 3000, "真实失败提升退避并记录到期时刻");
+    Check(!retry.Due(2999) && retry.Due(3000), "退避到期前后判定正确");
+    retry.OnDeferred(5000);
+    Check(retry.failures == 1 && retry.next_due_ms == 5000, "队列背压不抬高失败次数");
+    retry.OnExtractionFailed(6000);
+    Check(retry.failures == 2 && retry.next_due_ms == 10000, "连续失败按次数累加退避");
+    retry.OnSucceeded();
+    Check(retry.failures == 0 && retry.next_due_ms == 0 && retry.Due(0),
+          "提取成功清零退避并恢复立即提交");
 }
 
 void TestIslandLayout() {
@@ -1325,8 +1385,8 @@ void TestIslandLayout() {
     const gw::PeekMediaLayout compact_no_art =
         gw::ComputePeekMediaLayout(0.0f, compact_w, compact_h, 0.0f);
     CheckNear(compact_no_art.title.left, 48.0f, 0.01f, "无封面时标题贴到徽记右侧");
-    Check(compact_no_art.title.width() >= 84.0f - 0.01f, "无封面时常驻标题带不少于 84dip");
-    Check(compact_art.title.width() >= 64.0f - 0.01f, "有封面时常驻标题带保持 64dip");
+    Check(compact_no_art.title.width() >= 75.0f - 0.01f, "无封面时常驻标题带不少于 75dip");
+    Check(compact_art.title.width() >= 55.0f - 0.01f, "有封面时常驻标题带保持 55dip");
 
     const gw::PeekMediaLayout peek_art =
         gw::ComputePeekMediaLayout(1.0f, peek.width, peek.height, 1.0f);
@@ -1953,7 +2013,7 @@ void TestDockLayoutOverflow() {
           "滚动后末尾图标可命中");
 }
 
-void TestDockModel() {
+void TestDockModel(const std::filesystem::path& root) {
     gw::PinnedStore pinned;
     gw::PinnedItem calculator{L"aumid:calc", L"计算器", L"", L"Microsoft.WindowsCalculator"};
     gw::PinnedItem editor{L"path:c:\\tools\\editor.exe", L"编辑器", L"C:\\Tools\\Editor.exe",
@@ -2041,6 +2101,50 @@ void TestDockModel() {
     Check(gw::FindRunningApp(identity_snapshot, L"", L"D:\\Software\\Chat\\Chat.exe") != nullptr,
           "按可执行文件身份查找运行项");
     Check(gw::FindRunningApp(identity_snapshot, L"", L"") == nullptr, "空身份不命中任何运行项");
+    Check(gw::DockIconSource(model.apps[2]) == packaged.exe_path,
+          "打包运行项的图标来源退回可执行文件路径");
+    Check(gw::DockIconSource(identity_model.apps[0]) == shortcut_item.target,
+          "合并固定项的图标来源优先使用目标路径");
+
+    // 图标服务恢复后的缓存回读：运行中应用与合并固定项都必须命中同一缓存键
+    const std::wstring icon_file = (root / L"fallback-icon-source.txt").wstring();
+    Check(gw::store::WriteLines(icon_file, {L"icon"}), "回退图标源文件创建成功");
+    gw::IconCache cached_icons;
+    const std::wstring running_key = gw::IconKey(icon_file, L"", 96);
+    Check(cached_icons.Ensure(running_key, icon_file, L"", 96, 0) != nullptr,
+          "运行中应用测试图标写入缓存");
+    gw::CatalogSnapshot fallback_snapshot;
+    gw::RunningApp fallback_running;
+    fallback_running.key = L"path:fallback";
+    fallback_running.name = L"回退应用";
+    fallback_running.exe_path = icon_file;
+    fallback_snapshot.apps = {fallback_running};
+    const gw::DockModel fallback_model =
+        gw::BuildDockModel(gw::PinnedStore{}, &fallback_snapshot, cached_icons, 96);
+    Check(fallback_model.apps.size() == 1 && fallback_model.apps[0].icon != nullptr,
+          "运行中应用图标可从缓存回读");
+    Check(gw::DockIconSource(fallback_model.apps[0]) == icon_file,
+          "运行中应用图标来源使用可执行文件路径");
+
+    gw::PinnedStore merged_pinned;
+    gw::PinnedItem merged_item{L"aumid:merged.app", L"合并应用", L"", L"Merged.App"};
+    merged_pinned.SetItemsForTest({merged_item});
+    gw::CatalogSnapshot merged_snapshot;
+    gw::RunningApp merged_running;
+    merged_running.key = L"aumid:merged.app";
+    merged_running.name = L"合并应用";
+    merged_running.aumid = L"Merged.App";
+    merged_running.exe_path = icon_file;
+    merged_snapshot.apps = {merged_running};
+    const std::wstring merged_key = gw::IconKey(icon_file, L"Merged.App", 96);
+    Check(cached_icons.Ensure(merged_key, icon_file, L"Merged.App", 96, 0) != nullptr,
+          "合并固定项测试图标写入缓存");
+    const gw::DockModel merged_model =
+        gw::BuildDockModel(merged_pinned, &merged_snapshot, cached_icons, 96);
+    Check(merged_model.apps.size() == 1 && merged_model.apps[0].pinned &&
+              merged_model.apps[0].running,
+          "固定项与运行项按 AUMID 合并");
+    Check(merged_model.apps[0].icon != nullptr, "合并固定项图标可从缓存回读");
 }
 
 void TestDockIndicator() {
@@ -2290,8 +2394,7 @@ void TestContrastMath() {
 void TestThemeBaseline() {
     for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
         const gw::ThemeTokens dock =
-            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::Dock,
-                             gw::SceneSample{}, tone);
+            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::Dock);
         Check(dock.surface.glass.a > 0.0f && dock.surface.glass.a < 0.01f,
               "光感任务栏保持近乎全透");
         Check(dock.surface.glass.r == dock.surface.glass.g &&
@@ -2304,8 +2407,7 @@ void TestThemeBaseline() {
               "悬停、选中与按压反馈逐级增强");
 
         const gw::ThemeTokens island =
-            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::IslandCapsule,
-                             gw::SceneSample{}, tone);
+            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::IslandCapsule);
         Check(island.island.surface.a > 0.2f && island.island.surface.a < 0.5f,
               "光感灵动岛表面必须可辨识");
         Check(island.island.surface.r == island.island.surface.g &&
@@ -2313,8 +2415,7 @@ void TestThemeBaseline() {
               "光感灵动岛表面必须中性");
 
         const gw::ThemeTokens menu =
-            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::Menu,
-                             gw::SceneSample{}, tone);
+            gw::ResolveTheme(gw::ThemeKind::Glass, tone, gw::SurfaceRole::Menu);
         Check(menu.surface.glass.a >= 0.45f, "光感浮层必须比主界面更实");
         const gw::Palette menu_palette = gw::MakeWindowPalette(menu);
         Check(menu_palette.glass_overlay.a == menu.surface.glass.a,
@@ -2326,10 +2427,10 @@ void TestFrostMaterial() {
     for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
         for (const gw::SurfaceRole role :
              {gw::SurfaceRole::Dock, gw::SurfaceRole::IslandCapsule,
-              gw::SurfaceRole::IslandPanel, gw::SurfaceRole::Menu,
-              gw::SurfaceRole::Tooltip, gw::SurfaceRole::Preview}) {
+              gw::SurfaceRole::Menu, gw::SurfaceRole::Tooltip,
+              gw::SurfaceRole::Preview}) {
             const gw::ThemeTokens tokens =
-                gw::ResolveTheme(gw::ThemeKind::Frost, tone, role, gw::SceneSample{}, tone);
+                gw::ResolveTheme(gw::ThemeKind::Frost, tone, role);
             Check(tokens.surface.blur, "磨砂主题必须启用背板模糊");
             Check(tokens.surface.grain_alpha > 0.0f, "磨砂主题必须有静态颗粒");
             const float fill = gw::contrast::RelativeLuminance(tokens.surface.glass);
@@ -2354,75 +2455,9 @@ void TestFrostMaterial() {
     }
 }
 
-void TestAdaptiveGovernor() {
-    for (const float center : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
-        for (const float spread : {0.0f, 0.2f, 0.5f}) {
-            gw::SceneSample sample;
-            sample.p10 = std::max(0.0f, center - spread * 0.5f);
-            sample.p50 = center;
-            sample.p90 = std::min(1.0f, center + spread * 0.5f);
-            sample.spread = sample.p90 - sample.p10;
-            sample.valid = true;
-            for (const gw::SurfaceRole role :
-                 {gw::SurfaceRole::Dock, gw::SurfaceRole::IslandCapsule,
-                  gw::SurfaceRole::IslandPanel}) {
-                const gw::ThemeTokens tokens = gw::ResolveTheme(
-                    gw::ThemeKind::Adaptive, gw::Tone::Dark, role, sample, gw::Tone::Dark);
-                const float background = tokens.surface.luminance;
-                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.primary), background) >=
-                          4.5f,
-                      "自适应主文字必须达标");
-                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.secondary),
-                                                  background) >= 4.5f,
-                      "自适应副文字必须达标");
-                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.tertiary),
-                                                  background) >= 3.2f,
-                      "自适应三级文字必须达标");
-                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.danger), background) >=
-                          3.0f,
-                      "自适应危险色必须达标");
-                Check(gw::contrast::ContrastRatio(Luminance(tokens.ink.success), background) >=
-                          3.0f,
-                      "自适应成功色必须达标");
-                Check(tokens.surface.glass.a <= 0.53f, "自适应遮盖不得超过角色上限");
-            }
-        }
-    }
-}
-
-void TestToneHysteresis() {
-    gw::SceneSample bright;
-    bright.p10 = 0.9f;
-    bright.p50 = 0.95f;
-    bright.p90 = 1.0f;
-    bright.spread = 0.1f;
-    bright.valid = true;
-    const gw::ThemeTokens forced_dark = gw::ResolveTheme(
-        gw::ThemeKind::Adaptive, gw::Tone::Light, gw::SurfaceRole::Dock, bright,
-        gw::Tone::Light);
-    Check(forced_dark.tone == gw::Tone::Dark, "亮背景即使偏好浅色也必须改判深墨");
-
-    gw::SceneSample dark;
-    dark.p10 = 0.0f;
-    dark.p50 = 0.05f;
-    dark.p90 = 0.1f;
-    dark.spread = 0.1f;
-    dark.valid = true;
-    const gw::ThemeTokens forced_light = gw::ResolveTheme(
-        gw::ThemeKind::Adaptive, gw::Tone::Dark, gw::SurfaceRole::Dock, dark,
-        gw::Tone::Dark);
-    Check(forced_light.tone == gw::Tone::Light, "暗背景即使偏好深墨也必须改判浅墨");
-
-    const gw::ThemeTokens again = gw::ResolveTheme(
-        gw::ThemeKind::Adaptive, gw::Tone::Dark, gw::SurfaceRole::Dock, bright,
-        forced_dark.tone);
-    Check(again.tone == forced_dark.tone, "连续解析必须稳定在同一色调");
-}
-
 void TestMatteFallback() {
     const gw::ThemeTokens frost =
-        gw::ResolveTheme(gw::ThemeKind::Frost, gw::Tone::Dark, gw::SurfaceRole::Dock,
-                         gw::SceneSample{}, gw::Tone::Dark);
+        gw::ResolveTheme(gw::ThemeKind::Frost, gw::Tone::Dark, gw::SurfaceRole::Dock);
     const gw::ThemeTokens matte = gw::MatteFallback(frost);
     Check(!matte.surface.blur, "哑光回退必须关闭模糊开关");
     CheckNear(matte.surface.glass.a, frost.surface.glass.a + 0.04f, 0.001f,
@@ -2433,8 +2468,7 @@ void TestMatteFallback() {
 
 void TestReflectionTheme() {
     const gw::ThemeTokens dock = gw::ResolveTheme(
-        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::Dock,
-        gw::SceneSample{}, gw::Tone::Dark);
+        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::Dock);
     Check(dock.surface.glass.a < 0.001f, "浮影任务栏不得铺任何背景");
     Check(dock.surface.border.a < 0.001f, "浮影任务栏不得保留可见边框");
     Check(dock.surface.grain_alpha < 0.001f, "浮影任务栏不得有颗粒");
@@ -2443,15 +2477,13 @@ void TestReflectionTheme() {
     Check(dock.ink.primary.a > 0.9f, "浮影任务栏仍必须保留可读墨色");
 
     const gw::ThemeTokens island = gw::ResolveTheme(
-        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::IslandCapsule,
-        gw::SceneSample{}, gw::Tone::Dark);
+        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::IslandCapsule);
     Check(island.island.surface.a > 0.2f, "浮影主题灵动岛必须保持光感玻璃");
     const gw::ThemeTokens menu = gw::ResolveTheme(
-        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::Menu,
-        gw::SceneSample{}, gw::Tone::Dark);
+        gw::ThemeKind::Reflection, gw::Tone::Dark, gw::SurfaceRole::Menu);
     Check(menu.surface.glass.a > 0.4f, "浮影主题浮层必须保留可读背景");
 
-    gw::ThemeKind parsed = gw::ThemeKind::Adaptive;
+    gw::ThemeKind parsed = gw::ThemeKind::Glass;
     Check(gw::ParseThemePreference(L"reflection", &parsed) &&
               parsed == gw::ThemeKind::Reflection,
           "浮影主题偏好键必须可解析");
@@ -2462,8 +2494,7 @@ void TestReflectionTheme() {
           "浮影主题显示名必须正确");
 
     const gw::ThemeTokens glass = gw::ResolveTheme(
-        gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Dock,
-        gw::SceneSample{}, gw::Tone::Dark);
+        gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Dock);
     const gw::ThemeTokens midway = gw::MixTokens(dock, glass, 0.5f);
     CheckNear(midway.surface.reflection_alpha, 0.10f, 0.002f,
               "浮影倒影强度必须参与主题过渡");
@@ -2472,8 +2503,7 @@ void TestReflectionTheme() {
 void TestPrismTheme() {
     // 棱镜主题材质恒为深色玻璃配浅墨：即使系统为浅色或调用方指定浅色也不翻转。
     const gw::ThemeTokens dock = gw::ResolveTheme(
-        gw::ThemeKind::Prism, gw::Tone::Light, gw::SurfaceRole::Dock,
-        gw::SceneSample{}, gw::Tone::Light);
+        gw::ThemeKind::Prism, gw::Tone::Light, gw::SurfaceRole::Dock);
     Check(dock.tone == gw::Tone::Dark, "棱镜主题始终为深色玻璃配浅墨");
     CheckNear(dock.surface.glass.a, 0.10f, 0.002f, "棱镜底栏玻璃密度对齐既定基线");
     Check(dock.surface.glass.r == dock.surface.glass.g &&
@@ -2497,29 +2527,22 @@ void TestPrismTheme() {
           "棱镜胶囊内沿高光必须上亮下弱");
 
     const gw::ThemeTokens capsule = gw::ResolveTheme(
-        gw::ThemeKind::Prism, gw::Tone::Dark, gw::SurfaceRole::IslandCapsule,
-        gw::SceneSample{}, gw::Tone::Dark);
-    const gw::ThemeTokens panel = gw::ResolveTheme(
-        gw::ThemeKind::Prism, gw::Tone::Dark, gw::SurfaceRole::IslandPanel,
-        gw::SceneSample{}, gw::Tone::Dark);
+        gw::ThemeKind::Prism, gw::Tone::Dark, gw::SurfaceRole::IslandCapsule);
     const gw::ThemeTokens menu = gw::ResolveTheme(
-        gw::ThemeKind::Prism, gw::Tone::Dark, gw::SurfaceRole::Menu,
-        gw::SceneSample{}, gw::Tone::Dark);
+        gw::ThemeKind::Prism, gw::Tone::Dark, gw::SurfaceRole::Menu);
     Check(capsule.island.surface.a > dock.surface.glass.a &&
-              panel.island.surface.a > capsule.island.surface.a &&
-              menu.surface.glass.a > panel.island.surface.a,
-          "棱镜材质按底栏、胶囊、面板、浮层层层加密");
+              menu.surface.glass.a >= capsule.island.surface.a,
+          "棱镜材质按底栏、灵动岛、浮层逐层加密，灵动岛只有一套表面");
     Check(capsule.island.fill.a > 0.0f && capsule.island.fill_strong.a > 0.0f,
           "棱镜灵动岛填充令牌必须可见");
 
     // 其余主题保持平色胶囊：渐变端点与内沿高光全透明，绘制层退化为原平色填充。
     const gw::ThemeTokens glass = gw::ResolveTheme(
-        gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Dock,
-        gw::SceneSample{}, gw::Tone::Dark);
+        gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Dock);
     Check(glass.interaction.chip.lead.a < 0.001f && glass.surface.rim_glow.a < 0.001f,
           "非棱镜主题不得启用玻璃胶囊装饰");
 
-    gw::ThemeKind parsed = gw::ThemeKind::Adaptive;
+    gw::ThemeKind parsed = gw::ThemeKind::Glass;
     Check(gw::ParseThemePreference(L"prism", &parsed) && parsed == gw::ThemeKind::Prism,
           "棱镜主题偏好键必须可解析");
     Check(std::wstring(gw::ThemePreferenceValue(gw::ThemeKind::Prism)) == L"prism",
@@ -2539,13 +2562,164 @@ void TestPrismTheme() {
     Check(!gw::SameTokens(dock, midway), "过渡状态必须与端点令牌可区分");
 }
 
+// 单一材质设计：灵动岛只有一套表面，胶囊与展开面板共用同一令牌；
+// 不存在文字底板、双色指示或按形态切换的第二套背景。
+void TestThemeSingleDesign() {
+    Check(static_cast<int>(gw::SurfaceRole::Dock) == 0 &&
+              static_cast<int>(gw::SurfaceRole::IslandCapsule) == 1 &&
+              static_cast<int>(gw::SurfaceRole::Menu) == 2 &&
+              static_cast<int>(gw::SurfaceRole::Tooltip) == 3 &&
+              static_cast<int>(gw::SurfaceRole::Preview) == 4,
+          "表面角色必须恰好五类且不存在独立的展开面板角色");
+    for (const gw::ThemeKind kind : {gw::ThemeKind::Glass, gw::ThemeKind::Frost,
+                                     gw::ThemeKind::Prism, gw::ThemeKind::Reflection}) {
+        for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
+            const gw::ThemeTokens island =
+                gw::ResolveTheme(kind, tone, gw::SurfaceRole::IslandCapsule);
+            // 灵动岛壳体令牌与表面材质逐通道同源，展开时只改变几何，不更换材质。
+            Check(island.island.surface.r == island.surface.glass.r &&
+                      island.island.surface.g == island.surface.glass.g &&
+                      island.island.surface.b == island.surface.glass.b &&
+                      island.island.surface.a == island.surface.glass.a,
+                  "灵动岛壳体令牌必须与表面材质逐通道一致");
+            const gw::IslandPalette view = gw::MakeIslandPaletteView(island);
+            Check(view.surface.a == island.island.surface.a &&
+                      view.glass.a == island.island.surface.a,
+                  "灵动岛绘制视图必须忠实映射唯一表面材质");
+            Check(island.surface.glass.r == island.surface.glass.g &&
+                      island.surface.glass.g == island.surface.glass.b,
+                  "灵动岛材质必须为中性灰");
+            Check(island.interaction.indicator.a > 0.5f,
+                  "运行指示必须为单一可见颜色");
+            // 缩略图宿主是 GDI 不透明底色：必须为中性灰，不得引入彩色或半透。
+            Check(island.surface.well.a >= 0.999f, "缩略图宿主底色必须完全不透明");
+            Check(island.surface.well.r == island.surface.well.g &&
+                      island.surface.well.g == island.surface.well.b,
+                  "缩略图宿主底色必须为中性灰");
+            // 频谱五条必须自带可辨色带：三段令牌不透明可用，两端存在明显色差；
+            // 绘制层只按条序插值，不允许回退到单一墨色
+            const float band_span =
+                std::abs(view.spectrum_lead.r - view.spectrum_tail.r) +
+                std::abs(view.spectrum_lead.g - view.spectrum_tail.g) +
+                std::abs(view.spectrum_lead.b - view.spectrum_tail.b);
+            Check(view.spectrum_lead.a > 0.9f && view.spectrum_tail.a > 0.9f &&
+                      view.spectrum_crest.a > 0.9f,
+                  "频谱色带令牌必须不透明可用");
+            Check(band_span > 0.2f, "频谱色带两端必须存在可辨色差");
+        }
+    }
+    // 透明主题的灵动岛保持通透玻璃，不因展开而换成致密深色板。
+    for (const gw::ThemeKind kind :
+         {gw::ThemeKind::Glass, gw::ThemeKind::Prism, gw::ThemeKind::Reflection}) {
+        for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
+            const gw::ThemeTokens island =
+                gw::ResolveTheme(kind, tone, gw::SurfaceRole::IslandCapsule);
+            Check(island.surface.glass.a >= 0.28f && island.surface.glass.a <= 0.36f,
+                  "透明主题灵动岛必须保持通透玻璃材质");
+            Check(island.interaction.indicator.r == island.ink.secondary.r &&
+                      island.interaction.indicator.g == island.ink.secondary.g &&
+                      island.interaction.indicator.b == island.ink.secondary.b,
+                  "透明主题运行指示必须使用单一副墨颜色");
+        }
+    }
+    // 磨砂主题灵动岛与浮层同为材质自承托，不出现两套密度。
+    for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
+        const gw::ThemeTokens capsule =
+            gw::ResolveTheme(gw::ThemeKind::Frost, tone, gw::SurfaceRole::IslandCapsule);
+        const gw::ThemeTokens menu =
+            gw::ResolveTheme(gw::ThemeKind::Frost, tone, gw::SurfaceRole::Menu);
+        CheckNear(capsule.surface.glass.a, menu.surface.glass.a, 0.0005f,
+                  "磨砂主题灵动岛与浮层必须使用同一材质密度");
+        Check(capsule.interaction.indicator.r == capsule.ink.primary.r &&
+                  capsule.interaction.indicator.g == capsule.ink.primary.g &&
+                  capsule.interaction.indicator.b == capsule.ink.primary.b,
+              "磨砂主题运行指示必须使用单一主墨颜色");
+    }
+}
+
+void TestThemeTokenInitialization() {
+    // 所有主题/色调/表面角色解析出的令牌颜色字段必须是确定且有效的归一化值，
+    // 防止任一分支遗漏颜色赋值后把栈上未初始化值带进绘制与过渡。
+    for (const gw::ThemeKind kind : {gw::ThemeKind::Glass, gw::ThemeKind::Frost,
+                                     gw::ThemeKind::Prism, gw::ThemeKind::Reflection}) {
+        for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
+            for (const gw::SurfaceRole role :
+                 {gw::SurfaceRole::Dock, gw::SurfaceRole::IslandCapsule,
+                  gw::SurfaceRole::Menu, gw::SurfaceRole::Tooltip,
+                  gw::SurfaceRole::Preview}) {
+                const gw::ThemeTokens tokens = gw::ResolveTheme(kind, tone, role);
+                bool valid = true;
+                gw::VisitThemeTokens(tokens, [&valid](const auto& field) {
+                    using Field = std::decay_t<decltype(field)>;
+                    if constexpr (std::is_same_v<Field, D2D1_COLOR_F>) {
+                        const float channels[] = {field.r, field.g, field.b, field.a};
+                        for (const float channel : channels) {
+                            valid = valid && std::isfinite(channel) && channel >= 0.0f &&
+                                    channel <= 1.0f;
+                        }
+                    }
+                });
+                Check(valid, "令牌所有颜色字段必须为确定有效值");
+            }
+        }
+    }
+    for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
+        const gw::ThemeTokens dock =
+            gw::ResolveTheme(gw::ThemeKind::Reflection, tone, gw::SurfaceRole::Dock);
+        Check(dock.surface.rim_glow.r == 0.0f && dock.surface.rim_glow.g == 0.0f &&
+                  dock.surface.rim_glow.b == 0.0f && dock.surface.rim_glow.a == 0.0f,
+              "浮影任务栏不得携带内沿柔光");
+    }
+}
+
+void TestThemeCatalog() {
+    // 主题数量恒为 4 且枚举顺序冻结：任何新增主题都必须同时更新本用例与单一材质用例。
+    Check(static_cast<int>(gw::ThemeKind::Glass) == 0 &&
+              static_cast<int>(gw::ThemeKind::Frost) == 1 &&
+              static_cast<int>(gw::ThemeKind::Prism) == 2 &&
+              static_cast<int>(gw::ThemeKind::Reflection) == 3,
+          "主题枚举必须恰好四套且顺序冻结");
+    std::vector<std::wstring> names;
+    for (const gw::ThemeKind kind : {gw::ThemeKind::Glass, gw::ThemeKind::Frost,
+                                     gw::ThemeKind::Prism, gw::ThemeKind::Reflection}) {
+        const std::wstring name = gw::ThemeDisplayName(kind);
+        Check(!name.empty(), "每套主题必须有显示名");
+        Check(std::find(names.begin(), names.end(), name) == names.end(),
+              "主题显示名必须互不重复");
+        names.push_back(name);
+        gw::ThemeKind parsed = gw::ThemeKind::Glass;
+        Check(gw::ParseThemePreference(gw::ThemePreferenceValue(kind), &parsed) &&
+                  parsed == kind,
+              "主题偏好键必须可完整往返");
+    }
+    Check(names.size() == 4, "主题目录必须恰好四套");
+    gw::ThemeKind rejected = gw::ThemeKind::Glass;
+    Check(!gw::ParseThemePreference(L"adaptive", &rejected) &&
+              rejected == gw::ThemeKind::Glass,
+          "自适应主题已删除，偏好键必须被拒绝");
+    Check(!gw::ParseThemePreference(L"adaptive", nullptr),
+          "空输出指针必须被拒绝");
+    // 解析为纯函数：同一输入两次解析必须全字段一致。
+    for (const gw::ThemeKind kind : {gw::ThemeKind::Glass, gw::ThemeKind::Frost,
+                                     gw::ThemeKind::Prism, gw::ThemeKind::Reflection}) {
+        for (const gw::Tone tone : {gw::Tone::Dark, gw::Tone::Light}) {
+            for (const gw::SurfaceRole role :
+                 {gw::SurfaceRole::Dock, gw::SurfaceRole::IslandCapsule,
+                  gw::SurfaceRole::Menu, gw::SurfaceRole::Tooltip,
+                  gw::SurfaceRole::Preview}) {
+                Check(gw::SameTokens(gw::ResolveTheme(kind, tone, role),
+                                     gw::ResolveTheme(kind, tone, role)),
+                      "同一输入两次解析必须得到相同令牌");
+            }
+        }
+    }
+}
+
 void TestThemeTransition() {
     const gw::ThemeTokens glass =
-        gw::ResolveTheme(gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Menu,
-                         gw::SceneSample{}, gw::Tone::Dark);
+        gw::ResolveTheme(gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Menu);
     const gw::ThemeTokens frost =
-        gw::ResolveTheme(gw::ThemeKind::Frost, gw::Tone::Dark, gw::SurfaceRole::Menu,
-                         gw::SceneSample{}, gw::Tone::Dark);
+        gw::ResolveTheme(gw::ThemeKind::Frost, gw::Tone::Dark, gw::SurfaceRole::Menu);
     gw::ThemeTransition transition;
     transition.Snap(glass);
     transition.Start(frost, 1.0, true);
@@ -2591,7 +2765,7 @@ void TestPreferencesAppearance(const std::filesystem::path& root) {
               "非法主题值写入成功");
         gw::Preferences preferences;
         Check(preferences.Load(invalid) == gw::store::ReadStatus::Ok, "非法主题值仍可读取");
-        Check(preferences.appearance == L"adaptive", "非法主题值必须回退默认");
+        Check(preferences.appearance == L"glass", "非法主题值必须回退默认");
     }
     {
         const std::wstring reflection_path = (root / L"appearance-reflection.txt").wstring();
@@ -2603,60 +2777,6 @@ void TestPreferencesAppearance(const std::filesystem::path& root) {
               "浮影主题偏好读取成功");
         Check(loaded.appearance == L"reflection", "浮影主题偏好必须被持久化接受");
     }
-}
-
-void TestBackdropStats() {
-    constexpr int kSize = 32;
-    std::vector<std::uint8_t> white(static_cast<size_t>(kSize) * kSize * 4, 0xFF);
-    const auto white_stats = gw::ComputeLuminanceStats(white.data(), kSize, kSize, kSize * 4, 4,
-                                                       false, {}, 1);
-    Check(white_stats.valid, "纯白缓冲统计有效");
-    CheckNear(white_stats.p10, 1.0f, 0.01f, "纯白 p10");
-    CheckNear(white_stats.p90, 1.0f, 0.01f, "纯白 p90");
-
-    std::vector<std::uint8_t> split(static_cast<size_t>(kSize) * kSize * 4, 0xFF);
-    for (int y = 0; y < kSize; ++y) {
-        for (int x = 0; x < kSize / 2; ++x) {
-            std::uint8_t* pixel = split.data() + (static_cast<size_t>(y) * kSize + x) * 4;
-            pixel[0] = 0;
-            pixel[1] = 0;
-            pixel[2] = 0;
-        }
-    }
-    const auto split_stats = gw::ComputeLuminanceStats(split.data(), kSize, kSize, kSize * 4,
-                                                       4, false, {}, 1);
-    CheckNear(split_stats.p10, 0.0f, 0.01f, "半黑半白 p10 为黑");
-    CheckNear(split_stats.p90, 1.0f, 0.01f, "半黑半白 p90 为白");
-    CheckNear(split_stats.spread, 1.0f, 0.02f, "半黑半白离散度接近 1");
-
-    const std::vector<gw::PixelRect> excluded = {
-        gw::PixelRect{0, 0, kSize, kSize}};
-    const auto excluded_stats = gw::ComputeLuminanceStats(
-        split.data(), kSize, kSize, kSize * 4, 4, false, excluded, 1);
-    Check(!excluded_stats.valid, "全部剔除后必须返回无效样本");
-
-    std::vector<std::uint8_t> fp16(static_cast<size_t>(kSize) * kSize * 8, 0);
-    for (size_t index = 0; index < static_cast<size_t>(kSize) * kSize; ++index) {
-        std::uint16_t* pixel = reinterpret_cast<std::uint16_t*>(
-            fp16.data() + index * 8);
-        pixel[0] = 0x3C00;  // 1.0
-        pixel[1] = 0x3C00;
-        pixel[2] = 0x3C00;
-        pixel[3] = 0x3C00;
-    }
-    const auto fp16_stats = gw::ComputeLuminanceStats(fp16.data(), kSize, kSize, kSize * 8,
-                                                      8, true, {}, 1);
-    Check(fp16_stats.valid, "FP16 缓冲统计有效");
-    CheckNear(fp16_stats.p50, 1.0f, 0.01f, "FP16 纯白亮度正确");
-}
-
-// 环境光探针构造即持有共享状态：暂停、取结果与析构都不得访问空指针。
-void TestBackdropProbeLifetime() {
-    gw::BackdropProbe probe;
-    probe.SetPaused(true);
-    Check(probe.TakeResults().empty(), "探针暂停后无残留结果");
-    probe.SetPaused(false);
-    Check(probe.TakeResults().empty(), "探针恢复后仍无结果");
 }
 
 void TestDropFilesBuffer() {
@@ -3210,7 +3330,7 @@ int main() {
     TestIslandDismissSurfaceProperty();
     TestDockLayout();
     TestDockLayoutOverflow();
-    TestDockModel();
+    TestDockModel(root);
     TestDockIndicator();
     TestEntranceTimeline();
     TestDropFilesBuffer();
@@ -3229,9 +3349,11 @@ int main() {
     TestThemeTransition();
     TestReflectionTheme();
     TestPrismTheme();
+    TestThemeSingleDesign();
+    TestThemeTokenInitialization();
+    TestThemeCatalog();
+    TestIconRetryPolicy();
     TestPreferencesAppearance(root);
-    TestBackdropStats();
-    TestBackdropProbeLifetime();
     TestMatteFallback();
     const DisplayTestSummary display_summary = RunDisplayTests();
     g_checks += display_summary.checks;
@@ -3245,9 +3367,6 @@ int main() {
     const ImmersiveTestSummary immersive_summary = RunImmersiveTests();
     g_checks += immersive_summary.checks;
     g_failures += immersive_summary.failures;
-    const SceneTestSummary scene_summary = RunSceneTests();
-    g_checks += scene_summary.checks;
-    g_failures += scene_summary.failures;
     const GovernanceTestSummary governance_summary = RunGovernanceTests();
     g_checks += governance_summary.checks;
     g_failures += governance_summary.failures;
@@ -3260,6 +3379,9 @@ int main() {
     const DockStateTestSummary dock_state_summary = RunDockStateTests();
     g_checks += dock_state_summary.checks;
     g_failures += dock_state_summary.failures;
+    const SpectrumTestSummary spectrum_summary = RunSpectrumTests();
+    g_checks += spectrum_summary.checks;
+    g_failures += spectrum_summary.failures;
     std::error_code error;
     std::filesystem::remove_all(root, error);
     if (SUCCEEDED(ole)) {

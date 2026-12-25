@@ -3,7 +3,7 @@
 #include "app/host_services.h"
 
 // 灵动岛协调：可见性仲裁、沉浸抑制协调器、单实例打开、拖出收尾与延迟恢复。
-// 仅持有抑制协调器与打开/恢复状态，场景动作经 App 转发到场景控制器。
+// 仅持有抑制协调器与打开/恢复状态，主题下发由 AppearanceController 直接完成。
 #include "platform/immersive/immersive_probe.h"
 #include "ui/island/island_presentation.h"
 
@@ -40,7 +40,6 @@ public:
     void GuardRequestProbe();
     void GuardOnProbeMessage();
     void GuardNotifyDisplayConfigurationChanged();
-    void OnOcclusionChanged(bool session_occluding);
     void RequestStop();
     void JoinFor(unsigned timeout_ms);
     void Reset();

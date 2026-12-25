@@ -20,7 +20,7 @@ class Painter;
 // 窗口预览玻璃面板：只负责展示与命中，出现时机、指针驻留与模型同步由编排器驱动。
 class PreviewWindow : public CompositedWindow {
 public:
-    explicit PreviewWindow(Graphics& graphics);
+    PreviewWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
     ~PreviewWindow() override;
 
     bool CreateInstance();

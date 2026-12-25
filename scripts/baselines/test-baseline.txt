@@ -20,8 +20,32 @@
 # Review repair round: +4 media checks (artwork migration plan replaces the reload-only
 # predicate, subscription retry cooldown predicate); concurrent workspace changes shifted
 # the remaining suites, totals recorded below.
+# Event-driven media governance (periodic refresh removed): +10 checks (event kind decoding
+# and merge precedence, self-heal delay clamping).
+# Media review repair (metadata timeout keeps last known content; pending full refresh is not
+# lost to the single refresh slot): +8 checks. The total below also reflects concurrently
+# expanded suites in this working tree.
 # Note: immersive test suite was restructured in the working tree before phase 1
 # (checks changed from 2116 to 2013 for existing suites). Keep this file updated
 # together with any intentional test restructuring; counts must not decrease silently.
-checks=3017
+# Theme system rebuild S0 frozen value: 3017 checks measured on commit 2a60094
+# (pre-change worktree, clean Release build). S1/S2 deleted the adaptive/scene suites
+# (scene_tests.cpp plus TestAdaptiveGovernor/TestToneHysteresis/TestBackdropStats/
+# TestBackdropProbeLifetime and the sampled theme matrices): net -47 checks.
+# S3 added +473 checks (4x2x6x5 theme contrast matrix including the opaque neutral
+# thumbnail well, 15-row matrix reproduction, theme enumeration/parse purity).
+# v1.5 product ruling (single material, no local text backing, no dual-tone indicator):
+# removed the contrast matrix and 15-row baseline, trimmed the extra IslandPanel role
+# iterations, added TestThemeSingleDesign; net -358 checks. 3443 - 358 = 3085.
+# Readability is no longer a gate; keep the single-material invariants.
+# First-launch fix: +4 checks (TestInitialThemeNotification: OnThemeApplied must fire on
+# the first applied tokens even when identical to the constructor-injected tokens).
+# Review repair round: +72 checks (theme token color validity for all 40 combinations and
+# Reflection dock rim_glow zero; media carry/transport-upgrade truth tables; icon retry
+# backoff and state transitions; DockIconSource and cached-icon fallback for running and
+# merged pinned apps). 3089 + 72 = 3161.
+# Playing-indicator spectrum motion: +15 checks (five-bar model: bar count boundaries and
+# null buffer, valid range with no saturation, 90fps frame continuity, center-axis envelope,
+# per-bar dynamic range). 3161 + 15 = 3176.
+checks=3176
 failures=0

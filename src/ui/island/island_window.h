@@ -80,7 +80,9 @@ public:
                  StagingStore& staging,
                  IconCache& icons,
                  ShellEnvironmentCache& environment,
-                 FileStatusCache& file_status);
+                 FileStatusCache& file_status,
+                 ThemeKind kind,
+                 Tone system_tone);
     ~IslandWindow() override;
 
     bool CreateInstance();
@@ -102,10 +104,8 @@ public:
     // 关机强制隐藏：同步失活并停下全部定时器与钩子；拖出模态期间只登记硬隐藏待定。
     void HardHide();
     // 应用层下发主题与环境光样本；胶囊与面板分别解析，形变时由基类过渡令牌。
-    void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& capsule_scene,
-                       const SceneSample& panel_scene, bool animate);
-    void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene,
-                        bool animate);
+    // 外观由应用层下发主题与系统色调，窗口内部按当前状态解析胶囊或面板令牌。
+    void SetAppearance(ThemeKind kind, Tone system_tone, bool animate);
 
     void OnMediaChanged();
     void OnClipboardChanged();

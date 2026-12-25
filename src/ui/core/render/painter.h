@@ -53,6 +53,10 @@ public:
     void FillRect(const RectF& rect, const D2D1_COLOR_F& color);
     void FillEllipse(float center_x, float center_y, float radius_x, float radius_y,
                      const D2D1_COLOR_F& color);
+    // 纵向渐变胶囊条：中段矩形与上下半圆端帽共用一条纵向色轴，顶部为 head、底部为 foot。
+    // 高度收敛到条宽时退化为单枚圆点，此时直接取 foot 色，不给两个物理像素塞入无效渐变
+    void FillGradientPin(const RectF& rect, float radius, const D2D1_COLOR_F& head,
+                         const D2D1_COLOR_F& foot);
     void FillTriangle(float x1, float y1, float x2, float y2, float x3, float y3,
                       const D2D1_COLOR_F& color);
     void DrawLine(float x1, float y1, float x2, float y2,
@@ -138,6 +142,10 @@ private:
         std::array<std::uint32_t, 8> bits{};
         bool operator<(const ChipRimKey& other) const { return bits < other.bits; }
     };
+    struct PinGradientKey {
+        std::array<std::uint32_t, 8> bits{};
+        bool operator<(const PinGradientKey& other) const { return bits < other.bits; }
+    };
     struct GradientBrushEntry {
         Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stops;
         Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brush;
@@ -151,6 +159,8 @@ private:
                                             const D2D1_COLOR_F& tail);
     ID2D1LinearGradientBrush* ChipRimBrush(const D2D1_COLOR_F& top,
                                            const D2D1_COLOR_F& bottom);
+    ID2D1LinearGradientBrush* PinGradientBrush(const D2D1_COLOR_F& head,
+                                               const D2D1_COLOR_F& foot);
     bool EnsureGrain(const D2D1_COLOR_F& color);
     ID2D1Bitmap* BitmapFor(const ImageRef& image);
     IDWriteTextLayout* LayoutFor(const std::wstring& text,
@@ -185,6 +195,8 @@ private:
     // 玻璃胶囊渐变画刷按三段/两段颜色缓存：静态选中态复用，过渡态随透明度自然重建
     std::map<ChipFillKey, GradientBrushEntry> chip_fill_brushes_;
     std::map<ChipRimKey, GradientBrushEntry> chip_rim_brushes_;
+    // 频谱条渐变按两条端点色缓存：条高逐帧变化只移动色轴，不重建画刷
+    std::map<PinGradientKey, GradientBrushEntry> pin_gradient_brushes_;
     // 位图与文本布局按最近使用淘汰：容量触顶时只释放最久未用的少量条目，
     // 不再整体清空后逐帧重建。
     struct BitmapEntry {

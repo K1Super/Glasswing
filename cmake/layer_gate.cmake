@@ -19,6 +19,14 @@ set(GW_GATE_DELETE_ALLOWED
     "platform/clipboard/clipboard_image.cpp=5"     # 图片/PNG 写失败与捕获失败回滚
 )
 
+# 禁用采样符号：主题解析必须是纯函数，运行时屏幕/环境采样链路禁止回流。
+set(GW_GATE_BANNED_TOKENS
+    "SceneSample" "SceneGovernor" "SceneAvailabilityWatch" "BackdropProbe" "ProbeRequest"
+    "ProbeResult" "ProbeSurface" "ProbeStatus" "LuminanceStats" "ComputeLuminanceStats"
+    "PixelRect" "SceneController" "UsesSceneSample" "RingPixels" "SystemInputIdle"
+    "DXGI_OUTDUPL" "kSceneSampleReady"
+)
+
 function(gw_gate_spec_from_table out)
     set(${out} "${GW_TARGET_TABLE}" PARENT_SCOPE)
 endfunction()
@@ -167,6 +175,29 @@ function(gw_gate_scan src_root targets_spec out_var)
                 list(APPEND _errors
                     "layer violation: delete: ${_rel} (${_delete_count} raw DeleteFileW, allowed ${_delete_allowed})")
             endif()
+        endif()
+        # 禁用采样符号：源码行里出现任一样式即拒绝，注释与预处理行不参与判定。
+        file(STRINGS "${src_root}/${_rel}" _banned_lines)
+        set(_banned_hit "")
+        foreach(_code_line IN LISTS _banned_lines)
+            string(STRIP "${_code_line}" _banned_stripped)
+            if(_banned_stripped MATCHES "^(//|/\\*|\\*|#)")
+                continue()
+            endif()
+            foreach(_token IN LISTS GW_GATE_BANNED_TOKENS)
+                if(_banned_stripped MATCHES "${_token}")
+                    set(_banned_hit "${_token}")
+                    break()
+                endif()
+            endforeach()
+            if(NOT _banned_hit STREQUAL "")
+                break()
+            endif()
+        endforeach()
+        if(NOT _banned_hit STREQUAL "")
+            list(APPEND _errors
+                "layer violation: sampling: ${_rel} (banned token ${_banned_hit})")
+            continue()
         endif()
         # 手写 extern：绕过 include 校验的跨模块声明一律拒绝（extern "C" 除外）。
         file(STRINGS "${src_root}/${_rel}" _extern_lines REGEX "^[ \t]*extern[ \t]")

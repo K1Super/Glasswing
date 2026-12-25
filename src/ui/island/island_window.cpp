@@ -187,6 +187,8 @@ bool IslandWindow::OnFrame(float delta_seconds) {
         return false;
     }
     const double now = AnimationClockSeconds();
+    // 播放键指示形态与真实播放态逐帧对齐：乐观态到期与系统回读都在此收敛
+    content_controller_.SyncPlayVisual();
     bool busy = false;
     // 入场/退场时间线：内容先隐，壳体在延迟之后向上收回；与底部任务栏镜像
     if (domains_.presentation.exit_slide_pending_) {
@@ -428,6 +430,31 @@ bool IslandWindow::OnFrame(float delta_seconds) {
         busy = true;
     }
 
+    // 频谱跳动能量交接：跳动与静止共用一条进度轴，收敛后吸附目标
+    if (domains_.media.play_visual_ != domains_.media.play_visual_target_) {
+        const float unit = motion::SmoothStepUnit(motion::ElapsedUnit(
+            static_cast<float>(now - domains_.media.play_visual_started_),
+            island_timing::kPlayVisualSeconds));
+        domains_.media.play_visual_ =
+            domains_.media.play_visual_from_ +
+            (domains_.media.play_visual_target_ - domains_.media.play_visual_from_) * unit;
+        if (unit >= 1.0f) {
+            domains_.media.play_visual_ = domains_.media.play_visual_target_;
+        }
+        busy = true;
+    }
+
+    // 播放中的频谱由时钟连续采样：媒体在场且指示完全展开时逐帧推进；
+    // 暂停、退场、切到非媒体页签或壳体收进顶端边缘条后帧循环自然收束
+    const bool spectrum_face =
+        domains_.presentation.state_ != IslandState::Expanded ||
+        domains_.content.tab_ == IslandTab::Media;
+    if (AnimationsEnabled() && spectrum_face && content_controller_.DisplayPlayingVisual() &&
+        domains_.media.play_visual_ >= 0.999f && domains_.media.presence_ > 0.001f &&
+        domains_.presentation.dock_hidden_ < 0.999f) {
+        busy = true;
+    }
+
     if (signal_presenter_.AdvanceSignalFrame(now)) {
         busy = true;
     }
@@ -455,8 +482,11 @@ IslandWindow::IslandWindow(Graphics& graphics,
                            StagingStore& staging,
                            IconCache& icons,
                            ShellEnvironmentCache& environment,
-                           FileStatusCache& file_status)
-    : CompositedWindow(graphics, kIslandClass),
+                           FileStatusCache& file_status,
+                           ThemeKind kind,
+                           Tone system_tone)
+    : CompositedWindow(graphics, kIslandClass,
+                       ResolveTheme(kind, system_tone, SurfaceRole::IslandCapsule)),
       services_{media, clipboard, screenshots, staging, icons, environment, file_status, nullptr},
       state_machine_(domains_, *this, services_, peers_),
       geometry_(domains_, *this, services_, peers_),
@@ -485,12 +515,11 @@ IslandWindow::IslandWindow(Graphics& graphics,
     peers_.click_away = &click_away_;
     peers_.menu_controller = &menu_controller_;
     domains_.presentation.entrance_ = EntranceTimeline(IslandEntranceSpec());
-    SetThemeTokens(ResolveTheme(ThemeKind::Glass, Tone::Dark,
-                                SurfaceRole::IslandCapsule, SceneSample{}, Tone::Dark),
-                   false);
-    domains_.appearance.island_ = MakeIslandPaletteView(theme_tokens());
     domains_.presentation.metrics_ = MetricsFor(IslandState::Compact);
     domains_.presentation.metrics_from_ = domains_.presentation.metrics_;
+    // 首帧令牌由内容协调者按当前表面角色（常驻胶囊）解析，与注入的主题完全一致；
+    // 外观域同时登记主题与系统色调，后续状态切换沿用同一解析路径。
+    content_controller_.SetAppearance(kind, system_tone, false);
 }
 
 IslandWindow::~IslandWindow() {
@@ -515,15 +544,8 @@ void IslandWindow::RegisterDeferredRestore() { state_machine_.RegisterDeferredRe
 
 void IslandWindow::HardHide() { state_machine_.HardHide(); }
 
-void IslandWindow::SetAppearance(ThemeKind kind, Tone system_tone,
-                                 const SceneSample& capsule_scene,
-                                 const SceneSample& panel_scene, bool animate) {
-    content_controller_.SetAppearance(kind, system_tone, capsule_scene, panel_scene, animate);
-}
-
-void IslandWindow::SetSceneSample(const SceneSample& capsule_scene,
-                                  const SceneSample& panel_scene, bool animate) {
-    content_controller_.SetSceneSample(capsule_scene, panel_scene, animate);
+void IslandWindow::SetAppearance(ThemeKind kind, Tone system_tone, bool animate) {
+    content_controller_.SetAppearance(kind, system_tone, animate);
 }
 
 void IslandWindow::OnMediaChanged() { content_controller_.OnMediaChanged(); }

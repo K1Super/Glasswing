@@ -65,16 +65,7 @@ struct AppHostServices {
     std::function<void()> guard_notify_display_changed;
     std::function<void()> on_island_exit_cancelled;
     std::function<bool()> settle_startup_island;
-    std::function<void(bool)> on_occlusion_changed;
-    std::function<void()> sync_backdrop_probe;
-    std::function<void()> update_probe_state;
-    std::function<void()> request_scene_sample;
-    std::function<void()> reset_scene_baselines;
-    std::function<void()> reset_island_governor;
-    std::function<void()> clear_island_scene_for_suppression;
-    std::function<void()> settle_deferred_scene_apply;
     std::function<void()> queue_preferences_save;
-    std::function<void()> preload_pinned_icons;
     std::function<void()> schedule_display_configuration_check;
 };
 

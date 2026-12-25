@@ -33,8 +33,15 @@ public:
     void DrawHeader(Painter& painter, const IslandLayout& layout);
     void DrawToast(Painter& painter, const IslandLayout& layout);
     void DrawEmptyMedia(Painter& painter, const IslandLayout& layout, float alpha = 1.0f);
+    // 播放/暂停图标：播放为双竖线，暂停为三角。只用于速览与展开面板的完整控制键，
+    // 常驻胶囊的指示不使用该形态。
     void DrawPlayGlyph(Painter& painter, const RectF& rect, bool playing,
                        const D2D1_COLOR_F& color, float scale);
+    // 常驻胶囊的播放态指示：五条色带在播放时跳动、暂停时收敛成点阵。
+    // 每条色带自带纵向渐变，五条合起来是一条从 lead 到 tail 的连续色带；
+    // 体系中不存在三角形或双竖线形态的播放/暂停图标。
+    void DrawSpectrumIndicator(Painter& painter, const RectF& rect, bool playing,
+                               float alpha, float scale);
     void DrawSkipGlyph(Painter& painter, const RectF& rect, bool forward,
                        const D2D1_COLOR_F& color);
 

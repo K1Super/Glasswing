@@ -207,3 +207,117 @@ EXTRA|4|DibPixelLayout
 # 媒体快照身份判定纯函数落在既有策略头文件内。
 MISSING|4|void Reset(ResetKind kind, bool has_artwork);
 EXTRA|4|file:src/platform/media/media_snapshot_policy.h
+
+# 媒体事件驱动（本次）：删除周期刷新，Refresh 去掉 force 形参；
+# 新增传输态刷新入口、事件种类与自愈延迟常量，以及订阅策略头内的纯函数。
+MISSING|4|src/platform/media/media_session.h|public|void Refresh(bool force = false);
+EXTRA|4|src/platform/media/media_session.h|public|void Refresh();
+EXTRA|4|src/platform/media/media_session.h|public|void RefreshTransport();
+EXTRA|4|file:src/platform/media/media_subscription_policy.h
+# 事件种类随 wparam 传递，自愈请求携带建议延迟
+EXTRA|4|kMediaRecover
+
+# 任务栏图标断链根治（本次）：图标提取改为视口需求驱动 + 指数退避重试。
+# 失败冷却改由调用方按自身上报策略裁定，位图尺寸收敛为单一常量。
+MISSING|4|inline constexpr uint64_t kIconRetryCooldownMs = 30000;
+MISSING|4|std::function<void()> preload_pinned_icons;
+MISSING|4|ImageRef Ensure(const std::wstring& key, const std::wstring& source, const std::wstring& aumid, int size);
+EXTRA|4|ImageRef Ensure(const std::wstring& key, const std::wstring& source, const std::wstring& aumid, int size, std::uint64_t failure_cooldown_ms = kIconDefaultFailureCooldownMs);
+EXTRA|4|inline constexpr int kShellIconBitmapSize = 96;
+EXTRA|4|inline constexpr std::uint64_t kIconDefaultFailureCooldownMs = 30000;
+# 整项等价比较：视图分层 diff 不再逐个字段枚举。
+EXTRA|4|bool operator==(const DockApp& other) const = default;
+
+# 主题体系重建（四套静态主题，删除自适应与环境光采样）：先逐符号登记再重生成基线。
+# 删除的采样链路头文件整体移除。
+MISSING|4|file:src/platform/backdrop/backdrop_probe.h
+MISSING|4|file:src/platform/backdrop/backdrop_stats.h
+MISSING|4|file:src/ui/core/theme/scene_governor.h
+MISSING|4|file:src/app/support/scene_support.h
+# 托盘主题命令收敛为四套：自适应命令删除，棱镜与浮影重新编号。
+MISSING|4|inline constexpr int kTrayCommandThemeAdaptive = 8;
+MISSING|4|inline constexpr int kTrayCommandThemePrism = 9;
+MISSING|4|inline constexpr int kTrayCommandThemeReflection = 7;
+MISSING|4|inline constexpr int kThemeMenuCommandLast = kTrayCommandThemePrism;
+# 采样定时器、消息与空闲判据全部删除。
+MISSING|4|inline constexpr UINT kSceneCoalesceMs = 100;
+MISSING|4|inline constexpr UINT kSceneTimer = 6;
+MISSING|4|inline constexpr uint32_t kSceneIdleInputMs = 30000;
+MISSING|4|inline constexpr uint32_t kSceneReportCommitThreshold = 4;
+MISSING|4|inline constexpr uint64_t kSceneActiveFallbackMs = 2000;
+MISSING|4|inline constexpr uint64_t kSceneIdleFallbackMs = 30000;
+MISSING|4|inline constexpr uint64_t kSceneReportIntervalMs = 60000;
+MISSING|4|inline constexpr UINT kSceneSampleReady = WM_APP + 217;
+MISSING|4|class SceneController;
+# 宿主服务中的采样回调与遮挡回调删除。
+MISSING|4|clear_island_scene_for_suppression;
+MISSING|4|request_scene_sample;
+MISSING|4|reset_island_governor;
+MISSING|4|reset_scene_baselines;
+MISSING|4|settle_deferred_scene_apply;
+MISSING|4|sync_backdrop_probe;
+MISSING|4|update_probe_state;
+MISSING|4|std::function<void(bool)> on_occlusion_changed;
+MISSING|4|using OcclusionCallback = std::function<void(bool session_occluding)>;
+MISSING|4|void SetOcclusionCallback(OcclusionCallback callback);
+# 偏好默认值由自适应改为光感。
+MISSING|4|std::wstring appearance{L"adaptive"};
+EXTRA|4|std::wstring appearance{L"glass"};
+# 状态域删除采样与偏好色调字段。
+MISSING|4|SceneSample capsule_scene_{};
+MISSING|4|SceneSample panel_scene_{};
+MISSING|4|SceneSample scene_{};
+MISSING|4|ThemeKind kind_{ThemeKind::Adaptive};
+MISSING|4|Tone preferred_tone_{Tone::Dark};
+# 窗口族构造与主题下发签名收敛为（主题, 系统色调），不再携带采样。
+MISSING|4|IslandWindow(Graphics& graphics, MediaSession& media, ClipboardHistory& clipboard, ScreenshotStore& screenshots, StagingStore& staging, IconCache& icons, ShellEnvironmentCache& environment, FileStatusCache& file_status);
+MISSING|4|void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& capsule_scene, const SceneSample& panel_scene, bool animate);
+MISSING|4|void SetSceneSample(const SceneSample& capsule_scene, const SceneSample& panel_scene, bool animate);
+MISSING|4|void SetAppearance(ThemeKind kind, Tone system_tone, const SceneSample& sample, bool animate);
+MISSING|4|void SetSceneSample(const SceneSample& sample, bool animate);
+MISSING|4|bool ProbePaused() const;
+MISSING|4|explicit MenuWindow(Graphics& graphics);
+MISSING|4|explicit TooltipWindow(Graphics& graphics);
+MISSING|4|explicit PreviewWindow(Graphics& graphics);
+MISSING|4|DockPreview(Graphics& graphics, HWND dock_window, ShellEnvironmentCache& environment);
+MISSING|4|DockWindow(Graphics& graphics, DockHost& host, IconCache& icons, ShellEnvironmentCache& environment);
+# 新增外观控制器（主题解析、系统色调、显示与会话事件）与底板几何。
+EXTRA|4|file:src/app/appearance_controller.h
+EXTRA|4|RectF BackingRect(const RectF& text_union, float pad, const RectF& content);
+EXTRA|4|IslandWindow(Graphics& graphics, MediaSession& media, ClipboardHistory& clipboard, ScreenshotStore& screenshots, StagingStore& staging, IconCache& icons, ShellEnvironmentCache& environment, FileStatusCache& file_status, ThemeKind kind, Tone system_tone);
+EXTRA|4|void SetAppearance(ThemeKind kind, Tone system_tone, bool animate);
+EXTRA|4|MenuWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
+EXTRA|4|TooltipWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
+EXTRA|4|PreviewWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
+EXTRA|4|DockPreview(Graphics& graphics, HWND dock_window, ShellEnvironmentCache& environment, ThemeKind kind, Tone system_tone);
+EXTRA|4|DockWindow(Graphics& graphics, DockHost& host, IconCache& icons, ShellEnvironmentCache& environment, ThemeKind kind, Tone system_tone);
+
+# 主题体系回退（v1.5 产品裁决：单一材质、禁止局部底板与多套背景）。
+# 删除文字底板字段/几何/度量、双色指示字段与独立展开面板角色。
+MISSING|4|D2D1_COLOR_F backing;
+MISSING|4|float backing_radius{0.0f};
+MISSING|4|float backing_pad{0.0f};
+MISSING|4|D2D1_COLOR_F indicator_halo;
+MISSING|4|enum class SurfaceRole { Dock, IslandCapsule, IslandPanel, Menu, Tooltip, Preview };
+MISSING|4|RectF BackingRect(const RectF& text_union, float pad, const RectF& content);
+MISSING|4|constexpr float kTextBackingPad = 3.0f;
+MISSING|4|constexpr float kTextBackingRadiusInset = 2.0f;
+MISSING|4|void DrawEmptyHint(Painter& painter, const EntrancePhases& entrance, const RectF& content);
+MISSING|4|void ApplyRoleTokens(bool animate);
+# 恢复后的公开面：无展开面板角色、底栏空态提示无底板参数、令牌应用入口改名。
+EXTRA|4|enum class SurfaceRole { Dock, IslandCapsule, Menu, Tooltip, Preview };
+EXTRA|4|void DrawEmptyHint(Painter& painter, const EntrancePhases& entrance);
+EXTRA|4|void ApplyTokens(bool animate);
+
+# 审查修复：SurfaceTokens 颜色字段默认初始化；图标来源规则统一；删除不再使用的超时判定。
+EXTRA|4|D2D1_COLOR_F glass{};
+EXTRA|4|D2D1_COLOR_F border{};
+EXTRA|4|D2D1_COLOR_F inner_shade{};
+EXTRA|4|D2D1_COLOR_F rim_glow{};
+EXTRA|4|D2D1_COLOR_F well{};
+EXTRA|4|D2D1_COLOR_F grain_color{};
+EXTRA|4|std::wstring DockIconSource(const DockApp& app);
+MISSING|4|inline constexpr uint64_t kIconInFlightTimeoutMs = 15000;
+MISSING|4|inline constexpr uint64_t kIconStartTimeoutMs = 60000;
+# 播放态频谱指示：新增纯动效模型头文件，采样入口与区间常量随该文件一次性登记。
+EXTRA|4|file:src/ui/core/motion/spectrum_motion.h

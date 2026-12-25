@@ -181,16 +181,18 @@ private:
     DrawFailureDomain last_domain_{DrawFailureDomain::Surface};
 };
 
-CompositedWindow::CompositedWindow(Graphics& graphics, std::wstring class_name)
-    : CompositedWindow(graphics, std::move(class_name), nullptr) {}
+CompositedWindow::CompositedWindow(Graphics& graphics, std::wstring class_name,
+                                   const ThemeTokens& initial_tokens)
+    : CompositedWindow(graphics, std::move(class_name), initial_tokens, nullptr) {}
 
 CompositedWindow::CompositedWindow(Graphics& graphics,
                                    std::wstring class_name,
+                                   const ThemeTokens& initial_tokens,
                                    std::unique_ptr<RenderBackend> backend)
     : graphics_(graphics), class_name_(std::move(class_name)), backend_(std::move(backend)) {
-    // 窗口创建前先持有一份完整令牌：任何提前绘制都不会出现透明或未初始化颜色。
-    theme_tokens_ = ResolveTheme(ThemeKind::Glass, Tone::Dark, SurfaceRole::Dock,
-                                 SceneSample{}, Tone::Dark);
+    // 窗口创建前先持有调用方按表面角色解析的完整令牌：
+    // 任何提前绘制都不会出现透明、未初始化或与当前主题不一致的颜色。
+    theme_tokens_ = initial_tokens;
     theme_transition_.Snap(theme_tokens_);
     if (!backend_) {
         backend_ = std::make_unique<WindowBackend>(*this);
@@ -519,8 +521,9 @@ void CompositedWindow::ApplyThemeSample(double now) {
         // 窗口尚未创建：保留模糊意图，创建后由首次区域提交挂载。
         sample.surface.blur = true;
     }
-    if (!SameTokens(sample, theme_tokens_)) {
+    if (!theme_notified_ || !SameTokens(sample, theme_tokens_)) {
         theme_tokens_ = sample;
+        theme_notified_ = true;
         OnThemeApplied(theme_tokens_);
         if (hwnd_ != nullptr && IsWindowVisible(hwnd_) != FALSE) {
             Refresh();

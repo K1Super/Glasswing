@@ -74,6 +74,10 @@ constexpr float kMediaPresenceInSeconds = 0.22f;
 constexpr float kMediaPresenceOutSeconds = 0.18f;
 constexpr float kMediaSwapSeconds = 0.18f;
 
+// 频谱指示的跳动能量交接：跳动与静止在同一条进度轴上收敛，
+// 与换曲交叉淡化同节奏，避免两套节奏在同一枚指示里并存
+constexpr float kPlayVisualSeconds = 0.18f;
+
 // 长标题轮播：横向速度与两份内容间隔。
 // 运动由合成器条带按速度与周期推进，体系内不存在重绘帧率与循环预算。
 

@@ -155,10 +155,8 @@ struct DockInteractionState {
 
 // 外观域：主题解析结果与语义色板。
 struct DockAppearanceState {
-    ThemeKind kind_{ThemeKind::Adaptive};
+    ThemeKind kind_{ThemeKind::Glass};
     Tone system_tone_{Tone::Dark};
-    Tone preferred_tone_{Tone::Dark};
-    SceneSample scene_{};
     Palette palette_{};
     LogoMotion logo_motion_{};
 };

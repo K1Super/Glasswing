@@ -136,6 +136,9 @@ void IslandFeedback::OnFeedbackTimer() {
     // 播放键乐观状态到期仍未见匹配快照：放弃假设，回到真实播放态
     if (domains_.media.optimistic_active_ && now >= domains_.media.optimistic_until_) {
         domains_.media.optimistic_active_ = false;
+        // 回收乐观态会翻转播放键语义：指示形态必须同步交接，
+        // 否则指示会停在错误的跳动/静止状态直到下一次媒体事件
+        peers_.content_controller->SyncPlayVisual();
         peers_.state_machine->UpdateTimelineTimer();
         changed = true;
     }

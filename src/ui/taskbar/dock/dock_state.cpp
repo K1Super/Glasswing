@@ -15,16 +15,11 @@ void DockCommandQueue::Drain() {
 
 namespace {
 
-bool SameWindows(const std::vector<RunningWindow>& left, const std::vector<RunningWindow>& right) {
-    if (left.size() != right.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < left.size(); ++i) {
-        if (left[i].hwnd != right[i].hwnd || left[i].title != right[i].title) {
-            return false;
-        }
-    }
-    return true;
+// 身份、固定顺序与目标决定布局与稳定键；任何一项变化都必须重建布局。
+bool SameLayoutIdentity(const DockApp& left, const DockApp& right) {
+    return left.key == right.key && left.target == right.target &&
+           left.aumid == right.aumid && left.exe == right.exe &&
+           left.pinned == right.pinned && left.pinned_index == right.pinned_index;
 }
 
 }  // namespace
@@ -39,14 +34,12 @@ DockModelChange ClassifyDockModelChange(const DockModel& previous, const DockMod
     for (size_t i = 0; i < previous.apps.size(); ++i) {
         const DockApp& before = previous.apps[i];
         const DockApp& after = next.apps[i];
-        // 身份、固定顺序与目标决定布局与稳定键；任何一项变化都必须重建
-        if (before.key != after.key || before.target != after.target ||
-            before.aumid != after.aumid || before.exe != after.exe ||
-            before.pinned != after.pinned || before.pinned_index != after.pinned_index) {
+        if (!SameLayoutIdentity(before, after)) {
             return DockModelChange::Structural;
         }
-        if (before.name != after.name || before.running != after.running ||
-            before.active != after.active || !SameWindows(before.windows, after.windows)) {
+        // 内容判定走整项等价比较：图标等全部字段都参与，
+        // 任何一项真实变化都会落到 ContentOnly，不会被当成无变化丢弃。
+        if (!(before == after)) {
             content_changed = true;
         }
     }

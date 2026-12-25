@@ -48,7 +48,11 @@ public:
 
     void SetNotifyWindow(HWND window);
     MediaSnapshotRef Current();
-    void Refresh(bool force = false);
+    // 完整刷新：读取会话、传输态与元数据，并按需补封面。
+    // 媒体状态没有周期刷新：所有调用都来自系统会话事件、播放命令或显示边沿。
+    void Refresh();
+    // 传输态刷新：时间轴事件只回读播放态与进度，不重读元数据与封面
+    void RefreshTransport();
 
     bool TogglePlayPause();
     bool SkipNext();

@@ -244,11 +244,8 @@ struct MenuSessionState {
 
 // 外观域：主题解析结果与语义色板。
 struct AppearanceState {
-    ThemeKind kind_{ThemeKind::Adaptive};
+    ThemeKind kind_{ThemeKind::Glass};
     Tone system_tone_{Tone::Dark};
-    Tone preferred_tone_{Tone::Dark};
-    SceneSample capsule_scene_{};
-    SceneSample panel_scene_{};
     IslandPalette island_{};
 };
 
@@ -310,6 +307,13 @@ struct MediaState {
     float artwork_span_target_{0.0f};
     float artwork_span_from_{0.0f};
     double artwork_span_started_{0.0};
+    // 频谱指示的跳动能量：0 为暂停静止基线，1 为按模型自由跳动。
+    // valid 为假表示尚未与真实播放态对齐，下一次同步直接吸附，不补过渡。
+    float play_visual_{0.0f};
+    float play_visual_from_{0.0f};
+    float play_visual_target_{0.0f};
+    double play_visual_started_{0.0};
+    bool play_visual_valid_{false};
     double pending_seek_seconds_{-1.0};
     double pending_seek_until_{0.0};
     bool optimistic_active_{false};

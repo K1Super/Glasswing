@@ -25,6 +25,10 @@ struct DockApp {
     bool active{false};
     int pinned_index{-1};
     std::vector<RunningWindow> windows;
+
+    // 整项等价比较：视图分层 diff 用它判定内容是否变化，新增字段自动纳入，
+    // 不再依赖逐项枚举，避免漏比字段导致内容更新被判成无变化。
+    bool operator==(const DockApp& other) const = default;
 };
 
 struct DockModel {
@@ -34,6 +38,10 @@ struct DockModel {
 
     bool empty() const { return apps.empty(); }
 };
+
+// 图标缓存来源：目标为空时退回可执行文件身份；模型构建与图标服务需求共用同一规则，
+// 保证提取成功写入的缓存键与视口回读使用的键完全一致。
+std::wstring DockIconSource(const DockApp& app);
 
 // 固定项与运行中应用按稳定身份合并：固定项保持用户顺序，未固定的应用追加在后。
 DockModel BuildDockModel(const PinnedStore& pinned,

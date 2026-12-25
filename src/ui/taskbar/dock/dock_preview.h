@@ -19,7 +19,8 @@ struct DockModel;
 // 所有定时器挂在任务栏宿主窗口上，本对象不额外创建消息窗口。
 class DockPreview {
 public:
-    DockPreview(Graphics& graphics, HWND dock_window, ShellEnvironmentCache& environment);
+    DockPreview(Graphics& graphics, HWND dock_window, ShellEnvironmentCache& environment,
+                ThemeKind kind, Tone system_tone);
     ~DockPreview();
 
     DockPreview(const DockPreview&) = delete;
@@ -56,8 +57,8 @@ private:
     Graphics& graphics_;
     ShellEnvironmentCache& environment_;
     std::unique_ptr<PreviewWindow> panel_;
+    // 预览面板令牌：构造期按当前主题解析，面板重建时直接复用，不会回退到默认主题。
     ThemeTokens tokens_{};
-    bool tokens_set_{false};
     std::wstring key_;
     RECT icon_rect_{};
     HWND foreground_{nullptr};

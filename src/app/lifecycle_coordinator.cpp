@@ -162,8 +162,6 @@ void LifecycleCoordinator::OnDisplayChangeTimer() {
     KillTimer(*services_.host, kDisplayChangeTimer);
     display_change_armed_ = false;
     services_.guard_notify_display_changed();
-    // 分辨率、缩放与显示拓扑都会改写环带几何：冻结样本必须重判
-    services_.reset_scene_baselines();
 }
 
 void LifecycleCoordinator::ScheduleDisplayConfigurationCheck() {

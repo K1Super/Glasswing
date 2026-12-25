@@ -97,7 +97,6 @@ void LibraryService::ApplyPinDropResult(PinDropResult& result) {
     }
     QueuePinnedSave();
     services_.rebuild_dock();
-    services_.preload_pinned_icons();
 }
 
 void LibraryService::AddStagedFiles(const std::vector<std::wstring>& paths) {
@@ -266,7 +265,6 @@ void LibraryService::DockPin(const DockApp& app) {
     pinned_.Add(item);
     QueuePinnedSave();
     services_.rebuild_dock();
-    services_.preload_pinned_icons();
 }
 
 void LibraryService::DockUnpin(const std::wstring& key) {

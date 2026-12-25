@@ -25,7 +25,7 @@ enum class MenuPlacement { AboveAnchor, AtAnchor };
 // 自定义玻璃菜单：上下文动作的单一层级列表，与浮层材质一致，不使用系统菜单外观。
 class MenuWindow : public CompositedWindow {
 public:
-    explicit MenuWindow(Graphics& graphics);
+    MenuWindow(Graphics& graphics, ThemeKind kind, Tone system_tone);
     ~MenuWindow() override = default;
 
     bool CreateInstance();
