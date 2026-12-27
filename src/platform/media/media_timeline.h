@@ -9,6 +9,22 @@
 
 namespace gw {
 
+// 进度语义：时长未知（直播或元数据缺失）时不画轨道、不显示剩余时间与时间标签；
+// seek 仅在已知时长且系统声明可跳转时开放。
+struct MediaProgressSemantics {
+    bool track_visible{false};
+    bool remaining_visible{false};
+    bool seekable{false};
+    bool live{false};
+
+    bool operator==(const MediaProgressSemantics& other) const = default;
+};
+
+inline MediaProgressSemantics ResolveMediaProgress(bool has_duration, bool can_seek) {
+    const bool known = has_duration;
+    return MediaProgressSemantics{known, known, known && can_seek, !known};
+}
+
 // playing 为 false 时位置冻结在快照值；
 // 时钟回跳（now 早于捕获时刻）不外推，避免进度倒退。
 inline double ProjectMediaPosition(const MediaSnapshot& snapshot, bool playing,

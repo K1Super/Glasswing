@@ -224,4 +224,21 @@ RECT PreviewRectToPixels(const RectF& rect, int origin_x, int origin_y, unsigned
     return result;
 }
 
+bool PreviewMarqueeNeedsMeasure(int cached_window,
+                                const std::wstring& cached_title,
+                                unsigned cached_dpi,
+                                int window_index,
+                                const std::wstring& title,
+                                unsigned dpi) {
+    // 窗口切换、标题变化或测量 DPI 变化都必须重测宽度并从起点重新计时；
+    // 缓存窗口为 -1 表示尚未测量，绝不能沿用上一次的宽度与起点
+    if (cached_window < 0 || cached_window != window_index) {
+        return true;
+    }
+    if (cached_title != title) {
+        return true;
+    }
+    return cached_dpi != (dpi > 0 ? dpi : 96);
+}
+
 }  // namespace gw

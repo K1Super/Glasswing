@@ -5,6 +5,7 @@
 #include "platform/runtime/async_job.h"
 #include "platform/runtime/notify_target.h"
 #include "platform/shell/icon_cache.h"
+#include "base/i18n/strings.h"
 #include "base/log.h"
 #include "platform/shell/shell_icon.h"
 #include "base/win_util.h"
@@ -378,7 +379,7 @@ std::shared_ptr<const CatalogSnapshot> WindowCatalog::Impl::Build() {
     for (GroupBuild* group : ordered) {
         RunningApp& app = group->app;
         if (app.name.empty()) {
-            app.name = L"应用";
+            app.name = i18n::Text(i18n::StringId::AppFallbackName);
         }
         const std::wstring icon_key = IconKey(app.exe_path, app.aumid, kShellIconBitmapSize);
         if (icons != nullptr) {

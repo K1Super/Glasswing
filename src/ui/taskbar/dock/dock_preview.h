@@ -40,18 +40,19 @@ public:
     void OnHoverChanged(const DockApp* app);
     void OnModelChanged(const DockModel& model);
     void OnForegroundChanged();
-    void Dismiss(bool immediate);
+    void Dismiss();
     bool OnTimer(UINT timer_id);
     bool occupying() const;
     bool holding(const std::wstring& key) const;
     bool suppressed(const std::wstring& key) const;
+    // Esc 关闭后抑制同一图标重开，直到指针离开或抑制到期
+    void SuppressCurrent();
     void Reanchor(POINT anchor, const RECT& icon_rect);
 
 private:
     void StartWatch();
     void StopWatch();
     void WatchTick();
-    void SuppressCurrent();
 
     HWND dock_window_{nullptr};
     Graphics& graphics_;

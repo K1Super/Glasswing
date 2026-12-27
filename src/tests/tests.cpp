@@ -44,8 +44,11 @@
 #include "ui/core/theme/theme.h"
 #include "ui/core/theme/theme_transition.h"
 #include "ui/island/island_click_away.h"
+#include "ui/island/island_clipboard_text.h"
 #include "ui/island/island_draw_util.h"
 #include "ui/island/island_layout.h"
+#include "ui/overlay/menu_window.h"
+#include "ui/overlay/overlay_placement.h"
 #include "ui/taskbar/dock/dock_indicator.h"
 #include "ui/taskbar/dock/dock_layout.h"
 #include "ui/taskbar/model/dock_model.h"
@@ -125,7 +128,11 @@ struct SpectrumTestSummary {
     int failures{0};
 };
 SpectrumTestSummary RunSpectrumTests();
-
+// P0 策略层：Esc、会话冻结、键盘路由、焦点步进与运行标记
+void RunP0PolicyTests(int* checks, int* failures);
+void RunI18nTests(const std::filesystem::path& root, int* checks, int* failures);
+// P3 验收矩阵：主题 × DPI × 高对比、布局命中、绘制预算与边界缺口
+void RunP3AcceptanceTests(const std::filesystem::path& root, int* checks, int* failures);
 namespace {
 
 int g_failures = 0;
@@ -314,9 +321,10 @@ void TestStagingStore(const std::filesystem::path& root) {
     gw::StagingStore store;
     const std::wstring path = (root / L"staging.txt").wstring();
     store.Load(path);
-    Check(store.Add(L"C:\\Data\\report.pdf"), "新增暂存文件");
-    Check(!store.Add(L"c:\\data\\REPORT.pdf"), "大小写不同视为同一文件");
-    Check(store.Add(L"D:\\图片\\雨.png"), "新增中文路径");
+    Check(store.Add(L"C:\\Data\\report.pdf") == gw::StagingAddResult::Added, "新增暂存文件");
+    Check(store.Add(L"c:\\data\\REPORT.pdf") == gw::StagingAddResult::Duplicate,
+          "大小写不同视为同一文件并返回重复");
+    Check(store.Add(L"D:\\图片\\雨.png") == gw::StagingAddResult::Added, "新增中文路径");
     Check(store.Save(), "暂存保存成功");
     gw::StagingStore loaded;
     Check(loaded.Load(path) == gw::store::ReadStatus::Ok, "暂存加载成功");
@@ -899,6 +907,18 @@ void TestStartupSmoke() {
           "进程映像路径与模块路径一致");
     Check(gw::app_support::ProcessImagePath(0).empty(), "零进程号不查询映像路径");
     Check(gw::app_support::QuitMatchingInstances() == 0, "--quit 无同路径实例时返回 0");
+
+    // 退出清理时机：拖出模态内只登记待办，收口后仅在退出仍有效时执行
+    using gw::app_support::PlanExitCleanup;
+    const gw::app_support::ExitCleanupPlan immediate = PlanExitCleanup(false, true);
+    Check(immediate.run_now && !immediate.defer, "非拖出时退出清理立即执行");
+    const gw::app_support::ExitCleanupPlan deferred = PlanExitCleanup(true, true);
+    Check(!deferred.run_now && deferred.defer, "拖出模态内只登记退出清理待办");
+    const gw::app_support::ExitCleanupPlan cancelled = PlanExitCleanup(false, false);
+    Check(!cancelled.run_now && !cancelled.defer, "退出取消后不执行清理");
+    const gw::app_support::ExitCleanupPlan drag_cancelled = PlanExitCleanup(true, false);
+    Check(!drag_cancelled.run_now && drag_cancelled.defer,
+          "拖出中取消仍只登记，收口时不再执行");
 }
 
 // T4.3：日志轮转边界、崩溃环形缓冲与转储写出；合成异常注入不终止测试进程。
@@ -1148,6 +1168,19 @@ void TestMenuLifetimeToken() {
     other.Revoke();
     Check(!gw::TokenAlive(other.token()), "撤销后生命周期令牌失效");
     Check(!gw::TokenAlive(std::weak_ptr<std::atomic<bool>>()), "空令牌视为失效");
+
+    // 清理全部的清空确认：不可逆动作首击只布防，再次激活才执行；
+    // 普通项或已确认项直接执行
+    using gw::DecideMenuItemActivation;
+    using gw::MenuItemActivation;
+    Check(DecideMenuItemActivation(true, false) == MenuItemActivation::ArmConfirmation,
+          "不可逆动作首次激活只布防确认");
+    Check(DecideMenuItemActivation(true, true) == MenuItemActivation::Execute,
+          "确认后再次激活执行");
+    Check(DecideMenuItemActivation(false, false) == MenuItemActivation::Execute,
+          "普通项不进入确认态");
+    Check(DecideMenuItemActivation(false, true) == MenuItemActivation::Execute,
+          "普通项不受确认标记影响");
 }
 
 // T4.10：主题菜单表与命令分发一一对应，单选范围连续。
@@ -1163,6 +1196,13 @@ void TestThemeMenuTable() {
     Check(gw::ThemeKindForCommand(0) == gw::ThemeKind::Glass, "未知命令回退默认主题");
     Check(gw::ThemeCommandForKind(gw::ThemeKind::Glass) == gw::kTrayCommandThemeGlass,
           "玻璃主题使用固定命令");
+    // 托盘重建后命令仍有效：基础命令固定且与主题区间不重叠，重建菜单不会误分发
+    Check(gw::kTrayCommandIsland < gw::kTrayCommandDock &&
+              gw::kTrayCommandDock < gw::kTrayCommandAutostart &&
+              gw::kTrayCommandAutostart < gw::kTrayCommandExit,
+          "托盘基础命令保持固定且唯一");
+    Check(gw::kTrayCommandExit < gw::kThemeMenuCommandFirst,
+          "主题命令区间与基础命令不重叠");
 }
 
 void TestMediaTimeline() {
@@ -1370,53 +1410,103 @@ void TestIslandLayout() {
     Check(media.previous.right < media.play.left && media.next.left > media.play.right,
           "媒体控制按钮互不重叠");
 
+    // 面板内标题策略：固定单行省略号裁剪；标题带与页签、进度、播放控件全部不相交，
+    // 长标题只在标题带内收束，不可能遮挡任何按钮
+    Check(gw::kPanelTitleSingleLineEllipsis, "面板内标题采用单行省略号裁剪");
+    const auto overlaps = [](const gw::RectF& left, const gw::RectF& right) {
+        return left.left < right.right && right.left < left.right &&
+               left.top < right.bottom && right.top < left.bottom;
+    };
+    CheckNear(media.title.height(), 26.0f, 0.01f, "媒体标题带为单行高度");
+    for (int i = 0; i < gw::kIslandTabCount; ++i) {
+        Check(!overlaps(media.title, media.tab[i]), "媒体标题带不与页签相交");
+    }
+    Check(!overlaps(media.title, media.progress_hit), "媒体标题带不与进度条相交");
+    Check(!overlaps(media.title, media.play), "媒体标题带不与播放键相交");
+    Check(!overlaps(media.title, media.previous), "媒体标题带不与上一首相交");
+    Check(!overlaps(media.title, media.next), "媒体标题带不与下一首相交");
+    // 宽度扫描：任意面板宽度下标题带仍位于内容区内、页签下方且不压任何控件
+    for (float width = 300.0f; width <= 720.0f; width += 20.0f) {
+        const gw::IslandLayout panel = gw::ComputeLayout(
+            gw::IslandState::Expanded, gw::IslandTab::Media, width, expanded.height, 0);
+        Check(panel.title.left >= panel.content.left - 0.01f &&
+                  panel.title.right <= panel.content.right + 0.01f,
+              "标题带横向不越出内容区");
+        Check(panel.title.top > panel.segmented.bottom, "标题带位于页签行下方");
+        Check(panel.title.bottom <= panel.play.top, "标题带位于播放控件上方");
+        for (int i = 0; i < gw::kIslandTabCount; ++i) {
+            Check(!overlaps(panel.title, panel.tab[i]), "扫描宽度下标题带不压页签");
+        }
+        Check(!overlaps(panel.title, panel.progress_hit) &&
+                  !overlaps(panel.title, panel.play) &&
+                  !overlaps(panel.title, panel.previous) &&
+                  !overlaps(panel.title, panel.next),
+              "扫描宽度下标题带不压任何控件");
+    }
+
     const gw::RectF row = gw::ListRowRect(clipboard, 1, 10.0f);
     CheckNear(row.top, clipboard.list.top + (clipboard.row_height + clipboard.row_gap) - 10.0f,
               0.01f, "列表行滚动偏移");
 
-    // 媒体条：封面槽只在有封面时占位，缺封面时宽度归还标题
-    const float compact_w = compact.width;
-    const float compact_h = compact.height;
-    const gw::PeekMediaLayout compact_art =
-        gw::ComputePeekMediaLayout(0.0f, compact_w, compact_h, 1.0f);
-    CheckNear(compact_art.artwork.left, 40.0f, 0.01f, "常驻封面槽左边界沿用现状");
-    CheckNear(compact_art.artwork.right, 58.0f, 0.01f, "常驻封面槽右边界沿用现状");
-    CheckNear(compact_art.title.left, 68.0f, 0.01f, "常驻标题左边界沿用现状");
-    const gw::PeekMediaLayout compact_no_art =
-        gw::ComputePeekMediaLayout(0.0f, compact_w, compact_h, 0.0f);
-    CheckNear(compact_no_art.title.left, 48.0f, 0.01f, "无封面时标题贴到徽记右侧");
-    Check(compact_no_art.title.width() >= 75.0f - 0.01f, "无封面时常驻标题带不少于 75dip");
-    Check(compact_art.title.width() >= 55.0f - 0.01f, "有封面时常驻标题带保持 55dip");
-
-    const gw::PeekMediaLayout peek_art =
-        gw::ComputePeekMediaLayout(1.0f, peek.width, peek.height, 1.0f);
-    CheckNear(peek_art.artwork.left, 52.0f, 0.01f, "速览封面槽左边界沿用现状");
-    CheckNear(peek_art.artwork.right, 86.0f, 0.01f, "速览封面槽右边界沿用现状");
-    CheckNear(peek_art.artwork_radius, 9.0f, 0.01f, "速览封面圆角沿用现状");
-    CheckNear(peek_art.title.left, 96.0f, 0.01f, "速览标题左边界沿用现状");
-    const gw::PeekMediaLayout peek_no_art =
-        gw::ComputePeekMediaLayout(1.0f, peek.width, peek.height, 0.0f);
-    CheckNear(peek_no_art.title.left, 50.0f, 0.01f, "速览无封面标题贴到徽记右侧");
-    Check(peek_no_art.title.width() >= 228.0f - 0.01f, "无封面时速览标题带不少于 228dip");
-
-    // 任意时刻标题带都不得压住右侧播放键与指示
-    Check(peek_art.title.right <= gw::HoverPlayButton(peek).left - 6.0f,
-          "速览标题带不侵入播放键");
-    Check(compact_art.title.right <= compact_art.indicator.left - 6.0f,
+    // 媒体条：封面接管徽记槽，标题左轴固定贴在身份槽右侧，不随封面出现/消失移动
+    const gw::PeekMediaLayout compact_media =
+        gw::ComputePeekMediaLayout(0.0f, compact.width, compact.height);
+    CheckNear(compact_media.title.left, 48.0f, 0.01f, "常驻标题固定贴到身份槽右侧");
+    Check(compact_media.title.width() >= 75.0f - 0.01f, "常驻标题带不少于 75dip");
+    Check(compact_media.title.right <= compact_media.indicator.left - 6.0f,
           "常驻标题带不侵入播放态指示");
-    const gw::PeekMediaLayout half =
-        gw::ComputePeekMediaLayout(0.5f, peek.width, peek.height, 0.5f);
-    Check(half.title.left > compact_no_art.title.left &&
-              half.title.left < peek_art.title.left,
-          "封面槽进度插值位于两端之间");
-    CheckNear(gw::PeekTitleFadeDip(84.0f), 10.0f, 0.01f, "字幕淡出受上限约束");
-    CheckNear(gw::PeekTitleFadeDip(10.0f), 3.0f, 0.01f, "窄标题带淡出按比例收敛");
-    CheckNear(gw::PeekTitleFadeDip(0.0f), 0.0f, 0.01f, "零宽标题带不产生淡出");
-    Check(gw::PeekTitleFadeDip(84.0f) * 2.0f <= 84.0f, "两端淡出不超过标题带宽度");
+
+    const gw::PeekMediaLayout peek_media =
+        gw::ComputePeekMediaLayout(1.0f, peek.width, peek.height);
+    CheckNear(peek_media.title.left, 50.0f, 0.01f, "速览标题固定贴到身份槽右侧");
+    Check(peek_media.title.width() >= 228.0f - 0.01f, "速览标题带不少于 228dip");
+    Check(peek_media.title.right <= gw::HoverPlayButton(peek).left - 6.0f,
+          "速览标题带不侵入播放键");
+
+    // 滚动窗口由两侧实体承接：进场贴住频谱或播放键、退场贴住身份槽右缘，
+    // 静止前缀与静态标题左轴一致，滚动文字不再从悬空玻璃里裁切进出
+    CheckNear(compact_media.marquee.left, 36.0f, 0.01f, "常驻滚动窗口左界贴住身份槽");
+    CheckNear(compact_media.marquee.right, compact_media.indicator.left, 0.01f,
+              "常驻滚动窗口右界贴住频谱指示");
+    CheckNear(compact_media.marquee_lead, 12.0f, 0.01f, "常驻静止前缀与静态标题对齐");
+    CheckNear(compact_media.marquee.top, compact_media.title.top, 0.01f,
+              "滚动窗口与标题带同高");
+    CheckNear(peek_media.marquee.left, 38.0f, 0.01f, "速览滚动窗口左界贴住身份槽");
+    CheckNear(peek_media.marquee.right, peek_media.play_button.left, 0.01f,
+              "速览滚动窗口右界贴住播放键");
+    CheckNear(peek_media.marquee_lead, 12.0f, 0.01f, "速览静止前缀与静态标题对齐");
+    Check(peek_media.marquee.width() > peek_media.title.width(),
+          "滚动窗口宽于静态标题带");
 
     Check(gw::FormatDuration(65.0) == L"1:05", "时长格式化");
     Check(gw::FormatDuration(0.0) == L"0:00", "零时长格式化");
     Check(gw::FormatDuration(-3.0) == L"0:00", "负时长归零");
+
+    // 主屏快照定位：切屏后重新居中，顶部避让原生任务栏，隐藏只保留边缘条
+    const RECT primary{0, 0, 1920, 1080};
+    const RECT compact_rect =
+        gw::ComputeIslandWindowRect(primary, 0, 96, compact, 0.0f);
+    Check((compact_rect.left + compact_rect.right) / 2 == 960,
+          "灵动岛水平居中于主屏");
+    Check(compact_rect.top > primary.top, "灵动岛顶部保留固定间距");
+    const RECT bar_rect = gw::ComputeIslandWindowRect(primary, 48, 96, compact, 0.0f);
+    Check(bar_rect.top == compact_rect.top + 48, "原生任务栏厚度整体下移避让");
+    const RECT secondary{1920, 0, 3840, 1440};
+    const RECT secondary_rect =
+        gw::ComputeIslandWindowRect(secondary, 0, 96, compact, 0.0f);
+    Check((secondary_rect.left + secondary_rect.right) / 2 == 2880,
+          "切到副屏后水平居中于新主屏");
+    Check(secondary_rect.left >= secondary.left &&
+              secondary_rect.right <= secondary.right,
+          "副屏窗口不越出主屏边界");
+    const RECT hidpi_rect = gw::ComputeIslandWindowRect(primary, 0, 144, compact, 0.0f);
+    Check(std::abs((hidpi_rect.right - hidpi_rect.left) * 2 -
+                   (compact_rect.right - compact_rect.left) * 3) <= 2,
+          "150% DPI 下窗口宽度按物理像素放大");
+    const RECT hidden_rect = gw::ComputeIslandWindowRect(primary, 0, 96, compact, 1.0f);
+    Check(hidden_rect.top < primary.top && hidden_rect.bottom > primary.top &&
+              hidden_rect.bottom <= primary.top + 12,
+          "完全收起时只保留顶部边缘条");
 }
 
 void TestMediaSource() {
@@ -1508,7 +1598,7 @@ void TestMediaPresenceTransition() {
     CheckNear(gw::MediaSwapOutAlpha(1.0f), 0.0f, 0.001f, "换曲旧内容终点透明");
     CheckNear(gw::MediaSwapInAlpha(1.0f), 1.0f, 0.001f, "换曲新内容终点完整");
 
-    // 曲目身份只看标题/歌手/来源，封面由封面槽相位负责
+    // 曲目身份只看标题/歌手/来源，封面由身份槽接管相位负责
     gw::MediaSnapshot first;
     first.available = true;
     first.title = L"第一首";
@@ -1550,22 +1640,26 @@ void TestMarqueeStrip() {
     CheckNear(gw::ComputeMarqueeStripGeometry(200.0f, 26.0f, -3.0f).cycle_dip, 200.0f, 0.001f,
               "负间隔按零处理");
 
-    // 遮罩停靠点：两端固定 0 → 1 → 1 → 0，淡出宽度按视口宽折算
-    const gw::MarqueeFadeStops stops = gw::ComputeMarqueeFadeStops(100.0f, 10.0f);
-    CheckNear(stops.offset[0], 0.0f, 0.0001f, "遮罩起点停靠 0");
-    CheckNear(stops.offset[1], 0.1f, 0.0001f, "左淡出结束停靠 fade/width");
-    CheckNear(stops.offset[2], 0.9f, 0.0001f, "右淡出开始停靠 1-fade/width");
-    CheckNear(stops.offset[3], 1.0f, 0.0001f, "遮罩终点停靠 1");
-    Check(stops.alpha[0] == 0.0f && stops.alpha[1] == 1.0f && stops.alpha[2] == 1.0f &&
-              stops.alpha[3] == 0.0f,
-          "遮罩透明度两端为 0、中段为 1");
-    const gw::MarqueeFadeStops narrow = gw::ComputeMarqueeFadeStops(20.0f, 30.0f);
-    Check(narrow.offset[1] <= 0.5f + 0.0001f && narrow.offset[2] >= 0.5f - 0.0001f,
-          "窄视口淡出封顶在一半宽度");
-    const gw::MarqueeFadeStops no_fade = gw::ComputeMarqueeFadeStops(100.0f, 0.0f);
-    Check(no_fade.alpha[0] == 1.0f && no_fade.alpha[3] == 1.0f, "零淡出保持完全不透明");
-    const gw::MarqueeFadeStops zero_width = gw::ComputeMarqueeFadeStops(0.0f, 10.0f);
-    Check(zero_width.offset[3] >= zero_width.offset[0], "零宽视口停靠点保持单调");
+    // 两端固定淡出：alpha 0 → 1 → 1 → 0，视口两端连续归零，
+    // 中间保留实心可读区；退化羽化只能回落静态，不能变成二值硬裁。
+    const gw::MarqueeFadeStops fade = gw::ComputeMarqueeFadeStops(200.0f, 10.0f);
+    CheckNear(fade.offset[1], 0.05f, 1e-4f, "淡出起点按视口宽归一");
+    CheckNear(fade.offset[2], 0.95f, 1e-4f, "淡出终点与起点对称");
+    CheckNear(fade.alpha[0], 0.0f, 1e-4f, "视口左端完全透明");
+    CheckNear(fade.alpha[1], 1.0f, 1e-4f, "左侧淡出后进入实心区");
+    CheckNear(fade.alpha[2], 1.0f, 1e-4f, "实心区持续到右侧淡出前");
+    CheckNear(fade.alpha[3], 0.0f, 1e-4f, "视口右端完全透明");
+    const gw::MarqueeFadeStops narrow = gw::ComputeMarqueeFadeStops(20.0f, 10.0f);
+    CheckNear(narrow.offset[1], 0.5f, 1e-4f, "窄视口淡出宽度按半宽封顶");
+    CheckNear(narrow.offset[2], 0.5f, 1e-4f, "半宽封顶时两侧停靠点重合");
+    Check(!gw::MarqueeFadeValid(200.0f, 0.0f), "零淡出不是有效羽化");
+    Check(!gw::MarqueeFadeValid(20.0f, 10.0f), "淡出占满半宽不是有效羽化");
+    Check(gw::MarqueeFadeValid(200.0f, 10.0f), "常规视口接受固定淡出");
+    Check(gw::MarqueeFadeValid(20.0f, 6.0f), "窄视口仍保留实心可读区");
+    CheckNear(gw::PeekTitleFadeDip(200.0f), 10.0f, 1e-4f, "常规视口淡出封顶十 dip");
+    CheckNear(gw::PeekTitleFadeDip(20.0f), 6.0f, 1e-4f, "窄视口按比例收缩淡出");
+    CheckNear(gw::PeekTitleFadeDip(0.0f), 0.0f, 1e-4f, "零宽视口不产生淡出");
+    CheckNear(gw::PeekTitleFadeDip(-5.0f), 0.0f, 1e-4f, "负宽视口不产生淡出");
 
     // 条带接管裁决：仅标题溢出、动效开启、形态稳定且条带就绪四项全满足才接管
     Check(gw::MarqueeStripOwnsTitle(true, true, true, true), "条件齐备时条带接管标题");
@@ -1578,6 +1672,15 @@ void TestMarqueeStrip() {
                                                     (mask & 4) != 0, (mask & 8) != 0);
         Check(owns == (mask == 15), "任意条件缺失都不得由条带接管标题");
     }
+
+    // 滚动溢出以静态标题带宽度为唯一基准：静态放不下的标题必须滚动，
+    // 静态放得下的标题永不滚动，不存在超出静态带宽却达不到滚动门槛的省略死区
+    Check(!gw::MarqueeTitleOverflows(75.0f, 75.0f), "恰好放得下不滚动");
+    Check(!gw::MarqueeTitleOverflows(76.0f, 75.0f), "容差内的微溢出仍按放得下处理");
+    Check(gw::MarqueeTitleOverflows(77.0f, 75.0f), "超过静态带宽即滚动");
+    Check(gw::MarqueeTitleOverflows(82.85f, 75.0f),
+          "此前落在省略死区的宽度必须滚动");
+    Check(gw::MarqueeTitleOverflows(241.0f, 228.0f), "速览态沿用同一判据");
 
     // 条带失败退避：首次 2s，逐次翻倍，封顶 60s，避免瞬时故障永久降级或重建风暴
     Check(gw::StripRetryDelayMs(0) == 2000 && gw::StripRetryDelayMs(1) == 2000,
@@ -1592,7 +1695,7 @@ void TestMarqueeStrip() {
     gw::StripRetryState state;
     gw::StripRetryDecision decision = gw::StripRetryStep(state, false, false, 1000);
     Check(!decision.rebuild && decision.wait_ms == 0 && state.due_ms == 0,
-          "编译中不登记退避");
+          "未就绪且未失败不登记退避");
     decision = gw::StripRetryStep(state, false, true, 1000);
     Check(!decision.rebuild && decision.wait_ms == 2000 && state.due_ms == 3000,
           "首次失败登记两秒等待");
@@ -1612,7 +1715,114 @@ void TestMarqueeStrip() {
     decision = gw::StripRetryStep(state, true, false, 6000);
     Check(!decision.rebuild && decision.wait_ms == 0 && state.attempt == 0 &&
               state.due_ms == 0,
-          "工厂就绪立即清零退避");
+          "就绪立即清零退避");
+}
+
+void TestMarqueeDpiPhaseContinuity() {
+    constexpr float kSpeed = 26.0f;
+    constexpr float kTextWidth = 199.4f;
+    constexpr float kGap = 28.0f;
+    const float raw_cycle = kTextWidth + kGap;
+    const unsigned kDpis[] = {96, 120, 144, 168, 192};
+    float quantized[5]{};
+    for (int i = 0; i < 5; ++i) {
+        quantized[i] = gw::QuantizeMarqueeCycleDip(raw_cycle, kDpis[i]);
+        const float pixels = quantized[i] * static_cast<float>(kDpis[i]) / 96.0f;
+        CheckNear(pixels, std::round(pixels), 1e-3f, "量化周期落在物理像素网格");
+        Check(std::fabs(quantized[i] - raw_cycle) <=
+                  96.0f / static_cast<float>(kDpis[i]) * 0.5f + 1e-3f,
+              "周期量化误差不超过半像素");
+    }
+    Check(quantized[0] != quantized[4], "不同 DPI 档位产生不同量化周期");
+
+    // 运行中逐档切换：可见相位只允许整周期折算，绝不归零重置
+    gw::MarqueePhaseClock clock;
+    gw::MarqueeClockReset(clock, 0.0);
+    gw::MarqueeClockRebaseCycle(clock, quantized[0], 0.0, kSpeed);
+    gw::MarqueeClockResume(clock, 0.0);
+    double now = 0.0;
+    for (int i = 1; i < 5; ++i) {
+        now += 3.7;
+        const float before = gw::MarqueeClockPhaseAt(clock, now, kSpeed);
+        gw::MarqueeClockRebaseCycle(clock, quantized[i], now, kSpeed);
+        const float after = gw::MarqueeClockPhaseAt(clock, now, kSpeed);
+        const bool unchanged = std::fabs(after - before) <= 1e-3f;
+        const bool wrapped = before >= quantized[i] - 1e-3f &&
+                             std::fabs(before - after - quantized[i]) <= 1e-3f;
+        Check(unchanged || wrapped, "DPI 切换只允许整周期折算");
+        Check(after > 1e-3f || before <= 1e-3f, "DPI 切换不得把相位归零");
+        // 切换后继续推进：一个步长的位移必须等于速度乘时间，速率不跳变
+        const double step_time = 0.25;
+        const float advanced = gw::MarqueeClockPhaseAt(clock, now + step_time, kSpeed);
+        float expected = after + kSpeed * static_cast<float>(step_time);
+        if (expected >= quantized[i]) {
+            expected -= quantized[i];
+        }
+        CheckNear(advanced, expected, 1e-2f, "DPI 切换后推进速率不跳变");
+        now += step_time;
+    }
+
+    // 中段切换：新周期与旧周期仅差亚像素，可见相位必须原样保持
+    gw::MarqueePhaseClock mid_clock;
+    gw::MarqueeClockReset(mid_clock, 0.0);
+    gw::MarqueeClockRebaseCycle(mid_clock, quantized[4], 0.0, kSpeed);
+    gw::MarqueeClockResume(mid_clock, 0.0);
+    const float mid_before = gw::MarqueeClockPhaseAt(mid_clock, 4.0, kSpeed);
+    Check(mid_before > quantized[4] * 0.2f && mid_before < quantized[4] * 0.8f,
+          "中段采样点确实位于周期中段");
+    gw::MarqueeClockRebaseCycle(mid_clock, quantized[0], 4.0, kSpeed);
+    CheckNear(gw::MarqueeClockPhaseAt(mid_clock, 4.0, kSpeed), mid_before, 1e-3f,
+              "中段切换可见相位完全保持");
+
+    // 周期边界切换：只允许回绕一个新周期，回绕后位置连续且不为零起点
+    gw::MarqueePhaseClock edge_clock;
+    gw::MarqueeClockReset(edge_clock, 0.0);
+    gw::MarqueeClockRebaseCycle(edge_clock, quantized[4], 0.0, kSpeed);
+    gw::MarqueeClockResume(edge_clock, 0.0);
+    const double edge_time = (quantized[4] - 0.2) / kSpeed;
+    const float edge_before = gw::MarqueeClockPhaseAt(edge_clock, edge_time, kSpeed);
+    Check(edge_before >= quantized[0], "边界采样点位于旧周期末端");
+    gw::MarqueeClockRebaseCycle(edge_clock, quantized[0], edge_time, kSpeed);
+    const float edge_after = gw::MarqueeClockPhaseAt(edge_clock, edge_time, kSpeed);
+    CheckNear(edge_before - edge_after, quantized[0], 1e-2f, "边界切换只回绕一个新周期");
+    CheckNear(edge_after, edge_before - quantized[0], 1e-2f, "回绕后可见位置连续");
+
+    // 冻结态：冻结值不随后台时间推进，周期切换也不推进，恢复后从冻结值接续
+    gw::MarqueeClockFreeze(clock, now, kSpeed);
+    const float frozen = gw::MarqueeClockPhaseAt(clock, now, kSpeed);
+    CheckNear(gw::MarqueeClockPhaseAt(clock, now + 12.0, kSpeed), frozen, 1e-4f,
+              "冻结后相位不随后台时间推进");
+    gw::MarqueeClockRebaseCycle(clock, quantized[0], now + 12.0, kSpeed);
+    const float frozen_rebased = gw::MarqueeClockPhaseAt(clock, now + 12.0, kSpeed);
+    const bool frozen_unchanged = std::fabs(frozen_rebased - frozen) <= 1e-3f;
+    const bool frozen_wrapped =
+        frozen >= quantized[0] - 1e-3f &&
+        std::fabs(frozen - frozen_rebased - quantized[0]) <= 1e-3f;
+    Check(frozen_unchanged || frozen_wrapped, "冻结态周期切换不推进相位");
+    gw::MarqueeClockResume(clock, now + 12.0);
+    CheckNear(gw::MarqueeClockPhaseAt(clock, now + 12.0, kSpeed), frozen_rebased, 1e-4f,
+              "恢复瞬间相位与冻结值一致");
+    const float resumed = gw::MarqueeClockPhaseAt(clock, now + 12.5, kSpeed);
+    float expected_resume = frozen_rebased + kSpeed * 0.5f;
+    if (expected_resume >= quantized[0]) {
+        expected_resume -= quantized[0];
+    }
+    CheckNear(resumed, expected_resume, 1e-2f, "恢复后位移不含冻结区间");
+
+    // 同周期重定基不改变相位与锚点：逐帧调用不产生额外漂移
+    gw::MarqueePhaseClock stable_clock;
+    gw::MarqueeClockReset(stable_clock, 0.0);
+    gw::MarqueeClockRebaseCycle(stable_clock, quantized[2], 0.0, kSpeed);
+    gw::MarqueeClockResume(stable_clock, 0.0);
+    const float stable_before = gw::MarqueeClockPhaseAt(stable_clock, 2.0, kSpeed);
+    gw::MarqueeClockRebaseCycle(stable_clock, quantized[2], 2.0, kSpeed);
+    CheckNear(gw::MarqueeClockPhaseAt(stable_clock, 2.0, kSpeed), stable_before, 1e-4f,
+              "同周期重定基不改变相位");
+
+    // 复位语义：换标题回到起点并停表，等待下一次接续
+    gw::MarqueeClockReset(stable_clock, 5.0);
+    CheckNear(gw::MarqueeClockPhaseAt(stable_clock, 9.0, kSpeed), 0.0f, 1e-4f,
+              "复位后停在起点");
 }
 
 void TestIslandInteractions() {
@@ -2111,6 +2321,11 @@ void TestDockModel(const std::filesystem::path& root) {
     Check(gw::store::WriteLines(icon_file, {L"icon"}), "回退图标源文件创建成功");
     gw::IconCache cached_icons;
     const std::wstring running_key = gw::IconKey(icon_file, L"", 96);
+    // 缓存键必须包含尺寸：DPI 变化后的不同像素尺寸请求不得共用同一张位图
+    Check(running_key != gw::IconKey(icon_file, L"", 48),
+          "图标缓存键必须包含尺寸");
+    Check(running_key == gw::IconKey(icon_file, L"", 96),
+          "同源同尺寸图标键保持稳定");
     Check(cached_icons.Ensure(running_key, icon_file, L"", 96, 0) != nullptr,
           "运行中应用测试图标写入缓存");
     gw::CatalogSnapshot fallback_snapshot;
@@ -2342,6 +2557,19 @@ void TestGeometryAndMotion() {
     CheckNear(gw::DipToPx(12.0f, 144), 18.0f, 0.01f, "DPI 换算");
     Check(gw::ClampAxis(10, 20, 5) == 20, "倒置区间按下界收敛");
 
+    // 像素到 DIP 的唯一换算：拖拽收尾与命中在 DPI 变化后使用同一入口
+    for (const unsigned dpi : {96u, 120u, 144u, 168u, 192u}) {
+        const POINT dip = gw::DipPointFromPixels(POINT{192, 288}, dpi);
+        CheckNear(static_cast<float>(dip.x), 192.0f * 96.0f / static_cast<float>(dpi),
+                  0.51f, "像素换 DIP 横向按当前 DPI 折算");
+        CheckNear(static_cast<float>(dip.y), 288.0f * 96.0f / static_cast<float>(dpi),
+                  0.51f, "像素换 DIP 纵向按当前 DPI 折算");
+    }
+    const POINT zero_dpi = gw::DipPointFromPixels(POINT{96, 48}, 0);
+    Check(zero_dpi.x == 96 && zero_dpi.y == 48, "零 DPI 按 96 归一");
+    const POINT negative = gw::DipPointFromPixels(POINT{-96, -48}, 192);
+    Check(negative.x == -48 && negative.y == -24, "负坐标同样按比例缩放");
+
     CheckNear(gw::motion::ClampUnit(1.5f), 1.0f, 0.001f, "单位进度上限");
     CheckNear(gw::motion::EaseOutCubic(0.0f), 0.0f, 0.001f, "缓动起点");
     CheckNear(gw::motion::EaseOutCubic(1.0f), 1.0f, 0.001f, "缓动终点");
@@ -2464,6 +2692,77 @@ void TestMatteFallback() {
               "哑光回退必须提高材质密度");
     CheckNear(matte.surface.grain_alpha, frost.surface.grain_alpha + 0.008f, 0.001f,
               "哑光回退必须略增颗粒");
+}
+
+void TestHighContrastTokens() {
+    const gw::ThemeTokens base = gw::ResolveTheme(
+        gw::ThemeKind::Glass, gw::Tone::Dark, gw::SurfaceRole::Menu);
+    gw::HighContrastColors off;
+    Check(gw::SameTokens(gw::HighContrastTokens(base, off), base),
+          "高对比关闭时令牌必须原样返回");
+
+    const auto rgba = [](float r, float g, float b) {
+        return D2D1_COLOR_F{r, g, b, 1.0f};
+    };
+    gw::HighContrastColors dark;
+    dark.enabled = true;
+    dark.window = rgba(0.0f, 0.0f, 0.0f);
+    dark.window_text = rgba(1.0f, 1.0f, 1.0f);
+    dark.gray_text = rgba(0.2f, 0.2f, 0.2f);
+    const gw::ThemeTokens dark_tokens = gw::HighContrastTokens(base, dark);
+    Check(dark_tokens.tone == gw::Tone::Dark, "深底高对比令牌为深色调");
+    CheckNear(dark_tokens.surface.glass.a, 1.0f, 1e-4f, "高对比材质必须完全不透明");
+    CheckNear(dark_tokens.surface.glass.r, 0.0f, 1e-4f, "材质退化为系统背景色");
+    Check(!dark_tokens.surface.blur, "高对比关闭背板模糊");
+    CheckNear(dark_tokens.surface.grain_alpha, 0.0f, 1e-4f, "高对比关闭颗粒");
+    CheckNear(dark_tokens.surface.rim_glow.a, 0.0f, 1e-4f, "高对比关闭内沿柔光");
+    CheckNear(dark_tokens.surface.reflection_alpha, 0.0f, 1e-4f, "高对比关闭倒影");
+    CheckNear(dark_tokens.ink.primary.g, 1.0f, 1e-4f, "主墨使用系统前景色");
+    CheckNear(dark_tokens.ink.tertiary.g, 1.0f, 1e-4f,
+              "系统灰字对比不足时三级墨退回主墨");
+    const float primary_ratio = gw::contrast::ContrastRatio(
+        gw::contrast::RelativeLuminance(dark_tokens.ink.primary),
+        gw::contrast::RelativeLuminance(dark_tokens.surface.glass));
+    Check(primary_ratio >= 7.0f, "高对比主文字对比度不低于 7:1");
+    Check(dark_tokens.interaction.hover.a < dark_tokens.interaction.selected.a &&
+              dark_tokens.interaction.selected.a < dark_tokens.interaction.pressed.a,
+          "高对比状态遮盖层级保持悬停小于选中小于按压");
+    CheckNear(dark_tokens.interaction.indicator.a, 1.0f, 1e-4f, "运行指示必须完全不透明");
+    CheckNear(dark_tokens.interaction.chip.lead.a, 0.0f, 1e-4f, "高对比禁用渐变胶囊");
+    CheckNear(dark_tokens.island.surface.a, 1.0f, 1e-4f, "灵动岛材质同样退化为系统色");
+    Check(dark_tokens.island.surface.r == dark_tokens.surface.glass.r &&
+              dark_tokens.island.surface.a == dark_tokens.surface.glass.a,
+          "高对比下灵动岛仍与主表面同源");
+
+    // 浅底深字：极性反转，文字与背景仍在系统对上
+    gw::HighContrastColors light;
+    light.enabled = true;
+    light.window = rgba(1.0f, 1.0f, 1.0f);
+    light.window_text = rgba(0.0f, 0.0f, 0.0f);
+    light.gray_text = rgba(0.6f, 0.6f, 0.6f);
+    const gw::ThemeTokens light_tokens = gw::HighContrastTokens(base, light);
+    Check(light_tokens.tone == gw::Tone::Light, "浅底高对比令牌为浅色调");
+    const float light_ratio = gw::contrast::ContrastRatio(
+        gw::contrast::RelativeLuminance(light_tokens.ink.primary),
+        gw::contrast::RelativeLuminance(light_tokens.surface.glass));
+    Check(light_ratio >= 7.0f, "浅底高对比主文字对比度不低于 7:1");
+    CheckNear(light_tokens.ink.tertiary.r, 0.0f, 1e-4f,
+              "浅底灰字对比不足时三级墨退回主墨");
+
+    // 系统灰字本身达标时保留层级，而不是一律压成主墨
+    gw::HighContrastColors readable_gray = dark;
+    readable_gray.gray_text = rgba(0.75f, 0.75f, 0.75f);
+    const gw::ThemeTokens gray_tokens = gw::HighContrastTokens(base, readable_gray);
+    CheckNear(gray_tokens.ink.tertiary.r, 0.75f, 1e-4f,
+              "系统灰字达标时保留三级墨层级");
+
+    // 纯函数：同一系统色快照重复映射必须完全一致；更换背景必须得到不同材质
+    Check(gw::SameTokens(gw::HighContrastTokens(base, dark),
+                         gw::HighContrastTokens(base, dark)),
+          "高对比映射必须为纯函数");
+    Check(!gw::SameTokens(gw::HighContrastTokens(base, dark),
+                          gw::HighContrastTokens(base, light)),
+          "不同系统色必须得到不同材质令牌");
 }
 
 void TestReflectionTheme() {
@@ -2634,6 +2933,29 @@ void TestThemeSingleDesign() {
                   capsule.interaction.indicator.g == capsule.ink.primary.g &&
                   capsule.interaction.indicator.b == capsule.ink.primary.b,
               "磨砂主题运行指示必须使用单一主墨颜色");
+    }
+
+    // 已打开浮层的主题刷新：菜单、提示与预览只按角色令牌重算调色板，
+    // 同一令牌必须得到完全一致的绘制视图，切换主题则材质与墨色立即变化；
+    // 该路径不触碰窗口几何，不存在重建闪烁。
+    for (const gw::SurfaceRole role :
+         {gw::SurfaceRole::Menu, gw::SurfaceRole::Tooltip, gw::SurfaceRole::Preview}) {
+        const gw::Palette glass = gw::MakeWindowPalette(
+            gw::ResolveTheme(gw::ThemeKind::Glass, gw::Tone::Dark, role));
+        const gw::Palette frost = gw::MakeWindowPalette(
+            gw::ResolveTheme(gw::ThemeKind::Frost, gw::Tone::Dark, role));
+        const gw::Palette repeated = gw::MakeWindowPalette(
+            gw::ResolveTheme(gw::ThemeKind::Glass, gw::Tone::Dark, role));
+        Check(glass.glass_overlay.a == repeated.glass_overlay.a &&
+                  glass.glass_overlay.r == repeated.glass_overlay.r &&
+                  glass.text_primary.r == repeated.text_primary.r &&
+                  glass.grain_alpha == repeated.grain_alpha,
+              "同一令牌重复刷新必须得到完全一致的浮层调色板");
+        Check(glass.glass_overlay.a != frost.glass_overlay.a ||
+                  glass.grain_alpha != frost.grain_alpha ||
+                  glass.text_primary.r != frost.text_primary.r,
+              "主题切换必须改变已打开浮层的材质与墨色");
+        Check(frost.well.a >= 0.999f, "浮层宿主底色保持不透明且可直接落盘到宿主");
     }
 }
 
@@ -3103,6 +3425,50 @@ void TestFileDisplayName() {
     Check(FileDisplayName(L"C:\\dir\\") == L"dir", "目录路径去掉尾部分隔符后保留名称");
 }
 
+void TestClipboardRowText() {
+    using gw::ClipEntry;
+    using gw::ClipKind;
+    const gw::i18n::Language previous = gw::i18n::CurrentLanguage();
+    gw::i18n::SetCurrentLanguage(gw::i18n::Language::Chinese);
+
+    ClipEntry text;
+    text.kind = ClipKind::Text;
+    text.preview = L"第一行预览";
+    Check(gw::island_draw::ClipboardRowPrimaryText(text) == L"第一行预览",
+          "文本条目直接使用内容预览");
+
+    ClipEntry image;
+    image.kind = ClipKind::Image;
+    image.preview = L"图片 1920 × 1080";
+    Check(gw::island_draw::ClipboardRowPrimaryText(image) == L"图片 1920 × 1080",
+          "旧图片预览在中文下按尺寸重建");
+    image.preview = L"800 × 600";
+    Check(gw::island_draw::ClipboardRowPrimaryText(image) == L"图片 800 × 600",
+          "中性图片预览补当前语言类型前缀");
+    image.preview = L"图片";
+    Check(gw::island_draw::ClipboardRowPrimaryText(image) == L"图片",
+          "无法解析尺寸时保留原预览");
+
+    ClipEntry files;
+    files.kind = ClipKind::Files;
+    files.files = {L"C:\\data\\report.pdf"};
+    files.preview = L"任意旧文本";
+    Check(gw::island_draw::ClipboardRowPrimaryText(files) == L"report.pdf",
+          "单文件主文本由文件列表重建");
+    files.files = {L"C:\\data\\report.pdf", L"C:\\data\\notes.txt", L"C:\\data\\plan.docx"};
+    Check(gw::island_draw::ClipboardRowPrimaryText(files) == L"report.pdf 等 3 个文件",
+          "多文件主文本按当前语言组合数量");
+
+    gw::i18n::SetCurrentLanguage(gw::i18n::Language::English);
+    image.preview = L"图片 1920 × 1080";
+    Check(gw::island_draw::ClipboardRowPrimaryText(image) == L"Image 1920 × 1080",
+          "旧图片预览在英文下重建");
+    files.files = {L"C:\\data\\report.pdf", L"C:\\data\\notes.txt", L"C:\\data\\plan.docx"};
+    Check(gw::island_draw::ClipboardRowPrimaryText(files) == L"report.pdf · 3 files",
+          "多文件主文本英文数量格式");
+    gw::i18n::SetCurrentLanguage(previous);
+}
+
 void TestDragGhostLayout() {
     using gw::drag_image::DragGhostLabelWidth;
     using gw::drag_image::DragGhostLayoutFor;
@@ -3284,6 +3650,75 @@ void TestPreviewLayout() {
     Check(pixels.left == 20 && pixels.top == 22 && pixels.right == 170 &&
               pixels.bottom == 97,
           "DIP 到像素换算包含原点偏移与 1.5 倍缩放");
+
+    // 轮播缓存键：窗口、标题、DPI 任一变化都必须重测宽度并重置起点；
+    // 尚未测量（缓存下标为 -1）同样必须进入测量路径
+    using gw::PreviewMarqueeNeedsMeasure;
+    Check(PreviewMarqueeNeedsMeasure(-1, L"", 0, 0, L"标题", 96),
+          "未测量时必须测量");
+    Check(!PreviewMarqueeNeedsMeasure(0, L"标题", 96, 0, L"标题", 96),
+          "窗口、标题与 DPI 一致时沿用缓存");
+    Check(PreviewMarqueeNeedsMeasure(0, L"标题", 96, 1, L"标题", 96),
+          "窗口下标变化必须重测");
+    Check(PreviewMarqueeNeedsMeasure(0, L"标题", 96, 0, L"新标题", 96),
+          "标题变化必须重测");
+    Check(PreviewMarqueeNeedsMeasure(0, L"标题", 96, 0, L"标题", 120),
+          "DPI 变化必须重测");
+    Check(PreviewMarqueeNeedsMeasure(0, L"标题", 0, 0, L"标题", 96),
+          "零 DPI 缓存视为 96 之前未记录，必须重测");
+    Check(!PreviewMarqueeNeedsMeasure(0, L"标题", 96, 0, L"标题", 0),
+          "零 DPI 入参按 96 归一后与缓存一致");
+    // 集合变化后旧下标可能指向另一窗口：失效缓存必须强制重测，不得沿用旧宽度
+    Check(PreviewMarqueeNeedsMeasure(-1, L"旧标题", 144, 1, L"旧标题", 144),
+          "集合变化后的失效缓存必须重测");
+}
+
+void TestOverlayPlacement() {
+    const RECT work{0, 0, 1920, 1080};
+    const RECT anchor{900, 1000, 940, 1040};
+    // 常规锚点：水平居中于锚点上方，保留间距，矩形尺寸不被裁剪
+    RECT rect = gw::PlaceOverlay(anchor, 300, 200, work, 8,
+                                 gw::OverlayAnchorMode::AboveAnchor);
+    Check(rect.right - rect.left == 300 && rect.bottom - rect.top == 200,
+          "浮层尺寸原样保留");
+    Check((rect.left + rect.right) / 2 == (anchor.left + anchor.right) / 2,
+          "上方定位水平居中于锚点");
+    Check(rect.bottom == anchor.top - 8, "上方定位保留固定间距");
+    Check(rect.top >= work.top + 4 && rect.bottom <= work.bottom - 4,
+          "常规浮层不越出工作区");
+
+    // 上方空间不足：翻转到锚点下方
+    const RECT low{900, 120, 940, 160};
+    rect = gw::PlaceOverlay(low, 300, 200, work, 8, gw::OverlayAnchorMode::AboveAnchor);
+    Check(rect.top == low.bottom + 8, "上方空间不足时翻转到锚点下方");
+
+    // 靠近右缘：夹取到工作区内，矩形仍有效
+    const RECT edge{1900, 1000, 1920, 1040};
+    rect = gw::PlaceOverlay(edge, 300, 200, work, 8, gw::OverlayAnchorMode::AboveAnchor);
+    Check(rect.right == work.right - 4, "越过右缘时夹取到工作区");
+
+    // 高 DPI：同一 DIP 浮层按两倍像素尺寸定位，仍完整落在工作区内
+    rect = gw::PlaceOverlay(anchor, 600, 400, work, 16,
+                            gw::OverlayAnchorMode::AboveAnchor);
+    Check(rect.right <= work.right - 4 && rect.top >= work.top + 4,
+          "高 DPI 尺寸仍不越界");
+
+    // 宽于工作区：贴左边界且不产生倒置矩形
+    rect = gw::PlaceOverlay(anchor, 2000, 200, work, 8,
+                            gw::OverlayAnchorMode::AboveAnchor);
+    Check(rect.left == work.left + 4 && rect.right > rect.left,
+          "超宽浮层贴左且矩形有效");
+
+    // 上下文菜单：左上角对齐锚点；靠近右下缘时整体夹取
+    const RECT menu_anchor{100, 100, 140, 140};
+    rect = gw::PlaceOverlay(menu_anchor, 300, 200, work, 8,
+                            gw::OverlayAnchorMode::AtAnchor);
+    Check(rect.left == menu_anchor.left && rect.top == menu_anchor.top,
+          "上下文菜单左上角对齐锚点");
+    const RECT corner{1910, 1070, 1920, 1080};
+    rect = gw::PlaceOverlay(corner, 300, 200, work, 8, gw::OverlayAnchorMode::AtAnchor);
+    Check(rect.right <= work.right - 4 && rect.bottom <= work.bottom - 4,
+          "上下文菜单同样夹取在工作区内");
 }
 
 }  // namespace
@@ -3308,6 +3743,7 @@ int main() {
     TestIdleHideDecision();
     TestMediaPresenceTransition();
     TestMarqueeStrip();
+    TestMarqueeDpiPhaseContinuity();
     TestPersistence(root);
     TestIndexWriter();
     TestStoreGate(root);
@@ -3340,9 +3776,11 @@ int main() {
     TestConfirmSourceMoved();
     TestClassifyRowDrag();
     TestFileDisplayName();
+    TestClipboardRowText();
     TestDragGhostLayout();
     TestFileGrid();
     TestPreviewLayout();
+    TestOverlayPlacement();
     TestCatalogEvents();
     TestGeometryAndMotion();
     TestLogoMotion();
@@ -3355,6 +3793,7 @@ int main() {
     TestIconRetryPolicy();
     TestPreferencesAppearance(root);
     TestMatteFallback();
+    TestHighContrastTokens();
     const DisplayTestSummary display_summary = RunDisplayTests();
     g_checks += display_summary.checks;
     g_failures += display_summary.failures;
@@ -3382,6 +3821,9 @@ int main() {
     const SpectrumTestSummary spectrum_summary = RunSpectrumTests();
     g_checks += spectrum_summary.checks;
     g_failures += spectrum_summary.failures;
+    RunP0PolicyTests(&g_checks, &g_failures);
+    RunI18nTests(root, &g_checks, &g_failures);
+    RunP3AcceptanceTests(root, &g_checks, &g_failures);
     std::error_code error;
     std::filesystem::remove_all(root, error);
     if (SUCCEEDED(ole)) {

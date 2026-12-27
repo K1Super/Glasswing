@@ -13,6 +13,8 @@ struct Preferences {
     bool island_visible{true};
     // 主题以稳定的字符串键持久化，平台层不依赖界面层的枚举定义。
     std::wstring appearance{L"glass"};
+    // 语言源：system / zh / en；缺失或未知值按跟随系统处理
+    std::wstring language{L"system"};
 
     store::ReadStatus Load(const std::wstring& path);
     bool Save(const std::wstring& path) const;

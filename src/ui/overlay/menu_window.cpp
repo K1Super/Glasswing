@@ -1,8 +1,10 @@
+#include "ui/core/window/input_policy.h"
 #include "ui/overlay/menu_window.h"
 #include "base/window_classes.h"
 
 #include "base/win_util.h"
 #include "ui/core/render/painter.h"
+#include "ui/overlay/overlay_placement.h"
 
 #include <algorithm>
 #include <cmath>
@@ -43,7 +45,7 @@ float ContentHeight(const std::vector<MenuItem>& items) {
 
 MenuWindow::MenuWindow(Graphics& graphics, ThemeKind kind, Tone system_tone)
     : CompositedWindow(graphics, kMenuClass,
-                       ResolveTheme(kind, system_tone, SurfaceRole::Menu)) {
+                       ResolveSystemTheme(kind, system_tone, SurfaceRole::Menu)) {
     palette_ = MakeWindowPalette(theme_tokens());
 }
 
@@ -60,51 +62,36 @@ void MenuWindow::OnThemeApplied(const ThemeTokens& tokens) {
     palette_ = MakeWindowPalette(tokens);
 }
 
+MenuWindow::~MenuWindow() {
+    // 析构即释放键盘让行：避免全局钩子继续认为菜单持有焦点
+    input::g_menu_open.store(false, std::memory_order_relaxed);
+}
+
 void MenuWindow::Open(POINT anchor_screen, std::vector<MenuItem> items,
-                      std::function<void(int)> on_select, MenuPlacement placement) {
+                      std::function<void(int)> on_select, MenuPlacement placement,
+                      std::function<std::vector<MenuItem>()> rebuild) {
     if (items.empty()) {
         return;
     }
     items_ = std::move(items);
     on_select_ = std::move(on_select);
+    rebuild_ = std::move(rebuild);
     hover_row_ = -1;
     pressed_row_ = -1;
     closing_ = false;
     height_dip_ = ContentHeight(items_);
     RebuildRows();
 
-    POINT anchor = anchor_screen;
-    HMONITOR monitor = MonitorAtPoint(anchor);
-    MONITORINFO info{};
-    info.cbSize = sizeof(info);
-    RECT work{};
-    if (GetMonitorInfoW(monitor, &info)) {
-        work = info.rcWork;
-    } else {
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    }
-    const float dpi_scale = static_cast<float>(GetMonitorDpi(monitor)) / 96.0f;
-    const float width_px = (metric::kMenuWidth + metric::kWindowPad * 2.0f) * dpi_scale;
-    const float height_px = (height_dip_ + metric::kWindowPad * 2.0f) * dpi_scale;
-    int x = anchor.x - static_cast<int>(width_px * 0.5f);
-    int y = anchor.y - static_cast<int>(height_px) - static_cast<int>(8 * dpi_scale);
-    if (placement == MenuPlacement::AtAnchor) {
-        // 与系统上下文菜单一致：面板左上角落在光标位置
-        x = anchor.x;
-        y = anchor.y;
-    } else if (y < work.top + 4) {
-        y = anchor.y + static_cast<int>(8 * dpi_scale);
-    }
-    x = ClampAxis(x, work.left + 4, work.right - static_cast<int>(width_px) - 4);
-    y = ClampAxis(y, work.top + 4, work.bottom - static_cast<int>(height_px) - 4);
-    SetGlassFrameInset(metric::kWindowPad, metric::kMenuRadius, x, y,
-                       static_cast<int>(std::lround(width_px)),
-                       static_cast<int>(std::lround(height_px)));
+    anchor_screen_ = anchor_screen;
+    placement_ = placement;
+    PlaceFloating();
     open_ = true;
+    // 菜单取得焦点期间全局钩子放行导航键：方向键与回车由窗口消息处理
+    input::g_menu_open.store(true, std::memory_order_relaxed);
     if (AnimationsEnabled()) {
-        Show(MakeRevealRequest(anchor, 0.62f, true, 0.16f));
+        Show(MakeRevealRequest(anchor_screen_, 0.62f, true, 0.16f));
     } else {
-        Show(MakeRevealRequest(anchor, 1.0f, false, 0.12f));
+        Show(MakeRevealRequest(anchor_screen_, 1.0f, false, 0.12f));
     }
     // 激活并取得焦点：方向键、回车与 Esc 直接由窗口消息驱动，不再轮询按键状态
     SetForegroundWindow(hwnd());
@@ -116,9 +103,96 @@ void MenuWindow::Close() {
         return;
     }
     open_ = false;
+    // 关闭即释放重建供应方：避免已销毁调用方被语言切换触达
+    rebuild_ = nullptr;
+    input::g_menu_open.store(false, std::memory_order_relaxed);
     closing_ = true;
     Exit(MakeExitRequest(MotionKind::Reveal));
     closing_ = false;
+}
+
+void MenuWindow::OnLanguageChanged() {
+    // 打开期间切换语言：按供应方重建条目并按新文案重测宽度，不打断菜单交互
+    if (open_ && rebuild_) {
+        std::vector<MenuItem> rebuilt = rebuild_();
+        if (!rebuilt.empty()) {
+            items_ = std::move(rebuilt);
+            hover_row_ = -1;
+            pressed_row_ = -1;
+            height_dip_ = ContentHeight(items_);
+            RebuildRows();
+            PlaceFloating();
+        }
+    }
+    CompositedWindow::OnLanguageChanged();
+}
+
+std::vector<a11y::Node> MenuWindow::AccessibilityItems() const {
+    std::vector<a11y::Node> nodes;
+    for (const MenuItem& item : items_) {
+        switch (item.kind) {
+            case MenuItem::Kind::Separator:
+                continue;
+            case MenuItem::Kind::Header: {
+                a11y::Node header;
+                header.name = item.label;
+                header.role = a11y::Role::Text;
+                header.focusable = false;
+                nodes.push_back(std::move(header));
+                break;
+            }
+            case MenuItem::Kind::Item:
+                nodes.push_back(a11y::MakeMenuItemNode(item.label));
+                break;
+        }
+    }
+    return nodes;
+}
+
+void MenuWindow::PlaceFloating() {
+    HMONITOR monitor = MonitorAtPoint(anchor_screen_);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    RECT work{};
+    if (GetMonitorInfoW(monitor, &info)) {
+        work = info.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
+    const float dpi_scale = static_cast<float>(GetMonitorDpi(monitor)) / 96.0f;
+    const int width_px =
+        static_cast<int>(std::lround((metric::kMenuWidth + metric::kWindowPad * 2.0f) *
+                                     dpi_scale));
+    const int height_px =
+        static_cast<int>(std::lround((height_dip_ + metric::kWindowPad * 2.0f) * dpi_scale));
+    const RECT anchor{anchor_screen_.x, anchor_screen_.y, anchor_screen_.x, anchor_screen_.y};
+    const OverlayAnchorMode mode = placement_ == MenuPlacement::AtAnchor
+                                       ? OverlayAnchorMode::AtAnchor
+                                       : OverlayAnchorMode::AboveAnchor;
+    const RECT rect =
+        PlaceOverlay(anchor, width_px, height_px, work,
+                     static_cast<int>(std::lround(8.0f * dpi_scale)), mode);
+    SetGlassFrameInset(metric::kWindowPad, metric::kMenuRadius, rect.left, rect.top,
+                       rect.right - rect.left, rect.bottom - rect.top);
+}
+
+void MenuWindow::OnDpiChanged(unsigned dpi) {
+    (void)dpi;
+    if (!open_) {
+        return;
+    }
+    // DPI 变化后按新缩放重算尺寸与位置，并重新夹取到当前工作区，避免越界
+    PlaceFloating();
+    Refresh();
+}
+
+void MenuWindow::OnDisplayChange() {
+    if (!open_) {
+        return;
+    }
+    // 显示器拓扑或工作区变化：同一锚点重新解析显示器并夹取
+    PlaceFloating();
+    Refresh();
 }
 
 void MenuWindow::RebuildRows() {
@@ -257,13 +331,8 @@ bool MenuWindow::OnLeftButtonUp(POINT point) {
     const int pressed = pressed_row_;
     pressed_row_ = -1;
     if (row >= 0 && row == pressed) {
-        const int item_index = rows_[static_cast<size_t>(row)].item_index;
-        const int command = items_[static_cast<size_t>(item_index)].command;
-        auto callback = on_select_;
-        Close();
-        if (callback) {
-            callback(command);
-        }
+        // 与键盘回车共用同一激活路径：不可逆动作先就地确认，再次激活才执行
+        ActivateRow(row);
         return true;
     }
     Refresh();
@@ -330,14 +399,34 @@ void MenuWindow::MoveHover(int delta) {
 }
 
 void MenuWindow::ActivateHovered() {
-    if (hover_row_ < 0 || hover_row_ >= static_cast<int>(rows_.size())) {
+    ActivateRow(hover_row_);
+}
+
+void MenuWindow::ActivateRow(int row) {
+    if (row < 0 || row >= static_cast<int>(rows_.size())) {
         return;
     }
-    const int item_index = rows_[static_cast<size_t>(hover_row_)].item_index;
-    if (item_index < 0) {
+    const int item_index = rows_[static_cast<size_t>(row)].item_index;
+    if (item_index < 0 || item_index >= static_cast<int>(items_.size())) {
         return;
     }
-    const int command = items_[static_cast<size_t>(item_index)].command;
+    MenuItem& item = items_[static_cast<size_t>(item_index)];
+    if (item.kind != MenuItem::Kind::Item) {
+        return;
+    }
+    if (DecideMenuItemActivation(item.requires_confirmation, item.confirmed) ==
+        MenuItemActivation::ArmConfirmation) {
+        // 不可逆动作先就地确认：菜单保持打开，同一项变为确认文案，
+        // 再次激活（鼠标或回车）才执行；Esc、失焦或点击外部关闭即视为放弃
+        item.confirmed = true;
+        if (!item.confirm_label.empty()) {
+            item.label = item.confirm_label;
+        }
+        RebuildRows();
+        Refresh();
+        return;
+    }
+    const int command = item.command;
     auto callback = on_select_;
     Close();
     if (callback) {

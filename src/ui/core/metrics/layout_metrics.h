@@ -31,7 +31,7 @@ constexpr float kMenuSeparatorHeight = 7.0f;
 
 // 窗口预览：一个窗口一张紧凑卡片，标题行在上、缩略图占满其余面积。
 constexpr float kPreviewPad = 6.0f;
-constexpr float kPreviewRadius = 12.0f;
+constexpr float kPreviewRadius = 8.0f;
 constexpr float kPreviewCardWidth = 192.0f;
 constexpr float kPreviewWellHeight = 112.0f;
 constexpr float kPreviewTitleHeight = 24.0f;

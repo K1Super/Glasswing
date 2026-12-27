@@ -65,4 +65,13 @@ bool PreviewWindowSetEquals(const std::vector<PreviewWindowEntry>& left,
 // 面板与缩略图宿主共用的唯一 DIP→像素换算入口。
 RECT PreviewRectToPixels(const RectF& rect, int origin_x, int origin_y, unsigned dpi);
 
+// 预览标题轮播缓存的唯一键：窗口下标、标题文本或测量 DPI 任一变化都必须
+// 重测宽度并从起点重新计时；缓存下标为 -1 表示尚未测量。
+bool PreviewMarqueeNeedsMeasure(int cached_window,
+                                const std::wstring& cached_title,
+                                unsigned cached_dpi,
+                                int window_index,
+                                const std::wstring& title,
+                                unsigned dpi);
+
 }  // namespace gw

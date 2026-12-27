@@ -2,7 +2,9 @@
 
 // 复制与截图紧凑提示的纯逻辑：文案、时间线采样、手势节拍与到达裁决。
 // 头文件内联实现，不依赖窗口、定时器或平台句柄，便于直接单测。
+#include "base/i18n/strings.h"
 #include "platform/capture/capture_notice.h"
+#include "ui/core/motion/motion_roles.h"
 #include "ui/island/island_layout.h"
 
 #include <algorithm>
@@ -25,33 +27,36 @@ inline SignalText FormatSignal(const CaptureNotice& notice) {
     switch (notice.kind) {
         case CaptureKind::Text:
         case CaptureKind::Image:
-            text.title = L"已复制";
+            text.title = i18n::Text(i18n::StringId::Copied);
             break;
         case CaptureKind::Files:
             if (notice.count <= 0) {
                 return {};
             }
-            text.title = L"已复制";
+            text.title = i18n::Text(i18n::StringId::Copied);
             break;
         case CaptureKind::Screenshot:
-            text.title = L"已截图";
+            text.title = i18n::Text(i18n::StringId::ScreenshotTaken);
             break;
     }
     return text;
 }
 
-inline constexpr float kSignalWakeDockSeconds = 0.30f;
+// 时长统一引用动效令牌表；kSignalWakeRevealAt 是呈现进度比例，不是时长
+inline constexpr float kSignalWakeDockSeconds = motion::duration::kSignalWakeDockSeconds;
 inline constexpr float kSignalWakeRevealAt = 0.25f;
-inline constexpr float kSignalEnterSeconds = 0.34f;
-inline constexpr float kSignalHoldSeconds = 1.50f;
-inline constexpr float kSignalExitSeconds = 0.24f;
-inline constexpr float kSignalResidentOutSeconds = 0.08f;
-inline constexpr float kSignalSwapOutSeconds = 0.08f;
-inline constexpr float kSignalRepeatGapSeconds = 0.30f;
-inline constexpr float kSignalPendingMaxSeconds = 1.20f;
-inline constexpr float kSignalHandoffOutSeconds = 0.12f;
-inline constexpr float kSignalHandoffResidentDelay = 0.12f;
-inline constexpr float kSignalHandoffResidentDuration = 0.16f;
+inline constexpr float kSignalEnterSeconds = motion::duration::kSignalEnterSeconds;
+inline constexpr float kSignalHoldSeconds = motion::dwell::kSignalHoldSeconds;
+inline constexpr float kSignalExitSeconds = motion::duration::kSignalExitSeconds;
+inline constexpr float kSignalResidentOutSeconds = motion::duration::kSignalResidentOutSeconds;
+inline constexpr float kSignalSwapOutSeconds = motion::duration::kSignalSwapOutSeconds;
+inline constexpr float kSignalRepeatGapSeconds = motion::dwell::kSignalRepeatGapSeconds;
+inline constexpr float kSignalPendingMaxSeconds = motion::dwell::kSignalPendingMaxSeconds;
+inline constexpr float kSignalHandoffOutSeconds = motion::duration::kSignalHandoffOutSeconds;
+inline constexpr float kSignalHandoffResidentDelay =
+    motion::duration::kSignalHandoffResidentDelay;
+inline constexpr float kSignalHandoffResidentDuration =
+    motion::duration::kSignalHandoffResidentDuration;
 
 inline float SignalSmoothStepUnit(float unit) {
     const float clamped = std::clamp(unit, 0.0f, 1.0f);
@@ -284,6 +289,12 @@ inline SignalArrival DecideSignalArrival(const SignalArrivalInput& input) {
         } else {
             result.action = SignalAction::HeaderToast;
         }
+        return result;
+    }
+    if (input.failure_toast_active) {
+        // 胶囊态失败提示优先：成功提示延后排队，超过新鲜度后自然丢弃，
+        // 不以成功信号覆盖尚未读完的失败文案
+        result.action = SignalAction::Defer;
         return result;
     }
     if (input.phase == SignalPhase::Exiting) {

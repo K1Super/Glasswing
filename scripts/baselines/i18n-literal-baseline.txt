@@ -1,0 +1,4 @@
+# i18n literal baseline: production string literals containing CJK characters.
+# Format: total=<sum> plus <repo-relative path>=<count>; counts may only decrease.
+# Rewrite with -Mode baseline only when a migration batch lowers counts.
+total=0

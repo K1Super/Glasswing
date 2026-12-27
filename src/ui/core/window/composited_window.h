@@ -136,6 +136,9 @@ protected:
     virtual void OnDisplayChange() {}
     virtual void OnTimer(UINT) {}
     virtual void OnSettingChange() {}
+    // 语言切换广播落地：默认整窗重绘；缓存文案或尺寸的窗口在此重测重排。
+    // 停帧（模态）期间广播只登记待办，收口后的首次刷新统一结算。
+    virtual void OnLanguageChanged() { Refresh(); }
     virtual bool OnMessage(UINT, WPARAM, LPARAM, LRESULT&) { return false; }
 
     // 帧时钟：运行期间按合成器节拍推进动画，至少还有一个动画未静止时保持运行。
@@ -267,6 +270,8 @@ private:
     bool bounds_pending_{false};
     bool applying_bounds_{false};
     float render_alpha_{1.0f};
+    // 隐藏态强制绘制令牌：立即展示前先把完整一帧画好，窗口首次上屏即真实内容
+    bool hidden_draw_allowed_{false};
     unsigned effective_dpi_{96};
     bool reveal_stepping_{false};
     double frame_last_{0.0};
@@ -277,6 +282,8 @@ private:
     // 帧驱动：同一帧内的多次刷新与尺寸变化合并成一次整面绘制
     FrameDriver frame_driver_;
     bool tracking_mouse_{false};
+    // 语言切换待办：停帧期间到达的广播不在模态内结算
+    bool language_change_pending_{false};
 };
 
 // 设备恢复协调：窗口构造/析构自注册；任一窗口检测到设备丢失时，

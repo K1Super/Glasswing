@@ -11,6 +11,7 @@
 #include "ui/taskbar/dock/dock_layout.h"
 #include "ui/taskbar/dock/dock_preview.h"
 
+#include <cstddef>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -48,7 +49,20 @@ private:
 };
 
 // 浮层仲裁：菜单独占；预览期间不弹提示；提示可被预览替换。
+// 生命周期策略（同父层同一时刻只允许一个子浮层）：
+//   提示：失焦、指针移出、目标切换、拖拽开始即收起，可被预览或菜单替换；
+//   预览：前台窗口变化、切到其他入口、菜单打开、拖拽开始即收起；
+//   菜单：失去激活（点击外部/切换应用）、捕获变化、Esc、拖拽开始即关闭。
+// 重排拖拽与外部文件拖入开始时，三类浮层全部收起，拖拽期间不再布防新浮层。
 enum class DockOverlay { None, Menu, Preview, Tooltip };
+
+// 应用菜单最多列出的窗口数：条目生成与激活动作共用同一上限，
+// 禁止在构建与分发两处各自截断，避免菜单项与目标窗口错位。
+inline constexpr std::size_t kDockMenuWindowLimit = 20;
+
+inline std::size_t DockMenuWindowCount(std::size_t total) {
+    return total < kDockMenuWindowLimit ? total : kDockMenuWindowLimit;
+}
 
 constexpr DockOverlay ResolveDockOverlay(bool menu_open, bool preview_occupying,
                                          bool tooltip_presented) {

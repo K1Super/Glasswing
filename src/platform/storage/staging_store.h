@@ -2,10 +2,27 @@
 
 #include "platform/storage/store_format.h"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
 namespace gw {
+
+// 暂存数量上限：只记录路径，上限按面板可滚动浏览的合理容量设定。
+// 超限时拒绝新增并保持既有条目不变，由调用方向用户给出明确反馈。
+inline constexpr std::size_t kMaxStagingItems = 24;
+
+// 新增结果必须区分重复与容量：两者都拒绝，但用户需要看到不同原因。
+enum class StagingAddResult { Added, Duplicate, Full, Invalid };
+
+// 一次批量拖入的汇总：界面按真实原因选择提示，不把重复报成容量已满。
+struct StagingAddOutcome {
+    int added{0};
+    int duplicates{0};
+    int rejected_full{0};
+
+    bool operator==(const StagingAddOutcome& other) const = default;
+};
 
 // 文件暂存只保存引用路径，不复制内容；文件被移动或删除时由界面显式呈现状态。
 class StagingStore {
@@ -17,7 +34,8 @@ public:
     std::vector<std::wstring> Serialize() const;
 
     const std::vector<std::wstring>& items() const { return items_; }
-    bool Add(const std::wstring& path);
+    bool full() const { return items_.size() >= kMaxStagingItems; }
+    StagingAddResult Add(const std::wstring& path);
     bool Remove(const std::wstring& path);
     void Clear();
 

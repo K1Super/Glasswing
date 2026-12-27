@@ -1,5 +1,9 @@
 #include "ui/core/theme/theme.h"
 
+#include "base/i18n/strings.h"
+#include "base/win_util.h"
+#include "ui/core/theme/contrast.h"
+
 #include <windows.h>
 
 #include <algorithm>
@@ -270,6 +274,20 @@ ThemeTokens ReflectionTokens(SurfaceRole role) {
     return tokens;
 }
 
+D2D1_COLOR_F Opaque(const D2D1_COLOR_F& color) {
+    D2D1_COLOR_F result = color;
+    result.a = 1.0f;
+    return result;
+}
+
+// 高对比下的中性遮盖：只用系统墨色的透明度表达状态层级，
+// 不引入系统高亮色，避免与固定黑色图标或墨色文字产生不可读组合。
+D2D1_COLOR_F InkTint(const D2D1_COLOR_F& ink, float alpha) {
+    D2D1_COLOR_F result = ink;
+    result.a = alpha;
+    return result;
+}
+
 }  // namespace
 
 ThemeTokens ResolveTheme(ThemeKind kind, Tone system_tone, SurfaceRole role) {
@@ -284,6 +302,83 @@ ThemeTokens ResolveTheme(ThemeKind kind, Tone system_tone, SurfaceRole role) {
             return ReflectionTokens(role);
     }
     return GlassTokens(role);
+}
+
+HighContrastColors CollectHighContrastColors() {
+    HighContrastColors colors;
+    colors.enabled = HighContrastEnabled();
+    if (!colors.enabled) {
+        return colors;
+    }
+    const auto normalize = [](COLORREF value) {
+        return D2D1_COLOR_F{static_cast<float>(GetRValue(value)) / 255.0f,
+                            static_cast<float>(GetGValue(value)) / 255.0f,
+                            static_cast<float>(GetBValue(value)) / 255.0f, 1.0f};
+    };
+    // 系统色来源清单（唯一）：背景、主墨、次级墨
+    colors.window = normalize(GetSysColor(COLOR_WINDOW));
+    colors.window_text = normalize(GetSysColor(COLOR_WINDOWTEXT));
+    colors.gray_text = normalize(GetSysColor(COLOR_GRAYTEXT));
+    return colors;
+}
+
+ThemeTokens HighContrastTokens(const ThemeTokens& base, const HighContrastColors& colors) {
+    if (!colors.enabled) {
+        return base;
+    }
+    ThemeTokens tokens = base;
+    const D2D1_COLOR_F window = Opaque(colors.window);
+    const D2D1_COLOR_F ink = Opaque(colors.window_text);
+    const float window_luminance = contrast::RelativeLuminance(window);
+    tokens.tone = window_luminance > 0.5f ? Tone::Light : Tone::Dark;
+
+    // 材质：唯一的不透明系统背景，关闭模糊、颗粒、内沿高光与倒影等装饰
+    tokens.surface.glass = window;
+    tokens.surface.border = ink;
+    tokens.surface.inner_shade = Transparent();
+    tokens.surface.rim_glow = Transparent();
+    tokens.surface.well = window;
+    tokens.surface.grain_color = Transparent();
+    tokens.surface.grain_alpha = 0.0f;
+    tokens.surface.blur = false;
+    tokens.surface.reflection_alpha = 0.0f;
+    tokens.surface.reflection_height = 0.0f;
+
+    // 墨色：主副墨与系统前景完全一致；三级墨只在系统灰字仍达到 3:1 时使用，
+    // 否则退回主墨，保证小字号文本不因用户配色降级为不可读
+    tokens.ink.primary = ink;
+    tokens.ink.secondary = ink;
+    const D2D1_COLOR_F gray = Opaque(colors.gray_text);
+    tokens.ink.tertiary =
+        contrast::ContrastRatio(contrast::RelativeLuminance(gray), window_luminance) >= 3.0f
+            ? gray
+            : ink;
+    // 高对比下状态不依赖色相：危险、成功与频谱色带统一落到系统墨色
+    tokens.ink.danger = ink;
+    tokens.ink.success = ink;
+    tokens.ink.spectrum_lead = ink;
+    tokens.ink.spectrum_tail = ink;
+    tokens.ink.spectrum_crest = ink;
+
+    // 中性遮盖表达悬停、选中与按压，层级保持 悬停 < 选中 < 按压
+    tokens.interaction.hover = InkTint(ink, 0.12f);
+    tokens.interaction.selected = InkTint(ink, 0.20f);
+    tokens.interaction.pressed = InkTint(ink, 0.32f);
+    tokens.interaction.indicator = ink;
+    tokens.interaction.indicator_min_alpha = 1.0f;
+    tokens.interaction.chip = ChipTokens{Transparent(), Transparent(), Transparent(), Transparent()};
+
+    tokens.island.surface = window;
+    tokens.island.border = ink;
+    tokens.island.fill = InkTint(ink, 0.10f);
+    tokens.island.fill_strong = tokens.interaction.selected;
+    tokens.island.separator = InkTint(ink, 0.55f);
+    return tokens;
+}
+
+ThemeTokens ResolveSystemTheme(ThemeKind kind, Tone system_tone, SurfaceRole role) {
+    return HighContrastTokens(ResolveTheme(kind, system_tone, role),
+                              CollectHighContrastColors());
 }
 
 Tone DetectSystemTone() {
@@ -397,15 +492,15 @@ IslandPalette MakeIslandPaletteView(const ThemeTokens& tokens) {
 const wchar_t* ThemeDisplayName(ThemeKind kind) {
     switch (kind) {
         case ThemeKind::Glass:
-            return L"光感";
+            return i18n::Text(i18n::StringId::ThemeGlass);
         case ThemeKind::Frost:
-            return L"磨砂";
+            return i18n::Text(i18n::StringId::ThemeFrost);
         case ThemeKind::Prism:
-            return L"棱镜";
+            return i18n::Text(i18n::StringId::ThemePrism);
         case ThemeKind::Reflection:
-            return L"浮影";
+            return i18n::Text(i18n::StringId::ThemeReflection);
     }
-    return L"光感";
+    return i18n::Text(i18n::StringId::ThemeGlass);
 }
 
 const wchar_t* ThemePreferenceValue(ThemeKind kind) {

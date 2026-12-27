@@ -4,11 +4,16 @@
 #include "ui/island/island_window.h"
 #include "base/window_classes.h"
 
+#include "base/i18n/strings.h"
 #include "base/log.h"
 #include "base/win_util.h"
 #include "platform/shell/shortcut.h"
+#include "ui/core/window/input_policy.h"
+#include "ui/core/composition/composition_surface.h"
 #include "ui/core/motion/frame_clock.h"
 #include "ui/core/motion/motion.h"
+#include "ui/island/island_clipboard_text.h"
+#include "ui/island/island_draw_util.h"
 #include "ui/island/island_presentation.h"
 
 #include <algorithm>
@@ -55,11 +60,22 @@ bool IslandWindow::interactive() const {
 
 PresenceState IslandWindow::presence_state() const { return presence_axes_state(); }
 
-void IslandWindow::RequestFrames() { StartFrames(); }
+void IslandWindow::RequestFrames() {
+    // 会话冻结期间禁止任何帧循环重启：锁屏与安全桌面下不推进合成
+    if (domains_.presentation.session_frozen_) {
+        return;
+    }
+    StartFrames();
+}
 
 void IslandWindow::StopFrames() { CompositedWindow::StopFrames(); }
 
-void IslandWindow::Invalidate() { Refresh(); }
+void IslandWindow::Invalidate() {
+    if (domains_.presentation.session_frozen_) {
+        return;
+    }
+    Refresh();
+}
 
 void IslandWindow::ApplyGeometry() { geometry_.ApplyGeometry(); }
 
@@ -181,6 +197,10 @@ void IslandWindow::RequestThumbnail(std::uint64_t id) {
 }
 
 bool IslandWindow::OnFrame(float delta_seconds) {
+    // 会话冻结期间帧循环必须停止：锁屏与安全桌面下任何合成推进都可能唤醒 GPU
+    if (domains_.presentation.session_frozen_) {
+        return false;
+    }
     // 拖出会话期间帧循环停止推进：形变与提示重绘一律不得在
     // OLE 模态循环内重入执行，由拖拽收尾的 Refresh/StartFrames 统一接管
     if (domains_.drop.drag_out_active_) {
@@ -418,7 +438,7 @@ bool IslandWindow::OnFrame(float delta_seconds) {
         busy = true;
     }
 
-    // 封面槽让位/回收：与自动隐藏同为显式缓动，位移连续不跳字
+    // 身份槽封面接管：与自动隐藏同为显式缓动，徽记与封面交叉淡化不跳变
     if (domains_.media.artwork_span_ != domains_.media.artwork_span_target_) {
         const float unit = motion::SmoothStepUnit(motion::ElapsedUnit(
             static_cast<float>(now - domains_.media.artwork_span_started_), island_timing::kArtworkSpanSeconds));
@@ -486,7 +506,7 @@ IslandWindow::IslandWindow(Graphics& graphics,
                            ThemeKind kind,
                            Tone system_tone)
     : CompositedWindow(graphics, kIslandClass,
-                       ResolveTheme(kind, system_tone, SurfaceRole::IslandCapsule)),
+                       ResolveSystemTheme(kind, system_tone, SurfaceRole::IslandCapsule)),
       services_{media, clipboard, screenshots, staging, icons, environment, file_status, nullptr},
       state_machine_(domains_, *this, services_, peers_),
       geometry_(domains_, *this, services_, peers_),
@@ -536,6 +556,33 @@ void IslandWindow::SetQuitting() { signal_presenter_.SetQuitting(); }
 
 void IslandWindow::Expand() { state_machine_.Expand(); }
 
+void IslandWindow::ToggleKeyboardEntry() {
+    if (domains_.presentation.session_frozen_ || domains_.presentation.quitting_ ||
+        domains_.drop.drag_out_active_) {
+        return;
+    }
+    if (domains_.presentation.state_ == IslandState::Expanded) {
+        // 菜单优先关闭：一次热键只收一层，避免面板与菜单同时消失
+        if (menu_controller_.ContextMenuOpen()) {
+            menu_controller_.CloseContextMenu();
+        } else {
+            HandleEscape();
+        }
+        input::g_keyboard_entry.store(false, std::memory_order_relaxed);
+        return;
+    }
+    ShowIsland();
+    if (domains_.presentation.state_ != IslandState::Expanded) {
+        Expand();
+    }
+    const bool active = domains_.presentation.state_ == IslandState::Expanded &&
+                        state_machine_.IsSurfaceActive();
+    input::g_keyboard_entry.store(active, std::memory_order_relaxed);
+    if (active) {
+        Invalidate();
+    }
+}
+
 void IslandWindow::SetImmersiveSuppressed(bool suppressed) {
     state_machine_.SetImmersiveSuppressed(suppressed);
 }
@@ -568,6 +615,101 @@ void IslandWindow::TickIdleWatch() { state_machine_.TickIdleWatch(); }
 
 void IslandWindow::ApplyEnvironmentGeometry() { geometry_.ApplyEnvironmentGeometry(); }
 
+a11y::Tree IslandWindow::AccessibilityTree() const {
+    a11y::Tree tree;
+    tree.name = kAppName;
+    tree.role = a11y::Role::Panel;
+    const IslandTab current = domains_.content.tab_;
+    tree.children.push_back(
+        a11y::MakeTabNode(i18n::Text(i18n::StringId::TabMedia), current == IslandTab::Media));
+    tree.children.push_back(a11y::MakeTabNode(i18n::Text(i18n::StringId::ClipboardRecentHeader),
+                                              current == IslandTab::Clipboard));
+    tree.children.push_back(a11y::MakeTabNode(i18n::Text(i18n::StringId::ScreenshotRecentHeader),
+                                              current == IslandTab::Screenshots));
+    tree.children.push_back(
+        a11y::MakeTabNode(i18n::Text(i18n::StringId::TabStaged), current == IslandTab::Files));
+    // 列表条目只描述当前页签：名称与列表主文同源，选中态跟随键盘焦点
+    const int focus = domains_.gesture.keyboard_index_;
+    switch (current) {
+        case IslandTab::Clipboard: {
+            const auto& entries = services_.clipboard.entries();
+            for (size_t index = 0; index < entries.size(); ++index) {
+                tree.children.push_back(a11y::MakeRowNode(
+                    island_draw::ClipboardRowPrimaryText(entries[index]),
+                    static_cast<int>(index) == focus, true));
+            }
+            break;
+        }
+        case IslandTab::Screenshots: {
+            const auto& entries = services_.screenshots.entries();
+            for (size_t index = 0; index < entries.size(); ++index) {
+                const ScreenshotEntry& entry = entries[index];
+                const std::wstring source =
+                    entry.meta.source == ScreenshotSource::Folder
+                        ? i18n::Text(i18n::StringId::ScreenshotSourceFolder)
+                        : i18n::Text(i18n::StringId::ScreenshotSourceSystem);
+                const std::wstring name =
+                    FormatClock(entry.meta.captured_ms) + L" · " + source;
+                tree.children.push_back(a11y::MakeRowNode(
+                    name, static_cast<int>(index) == focus, true));
+            }
+            break;
+        }
+        case IslandTab::Files: {
+            const auto& files = services_.staging.items();
+            for (size_t index = 0; index < files.size(); ++index) {
+                tree.children.push_back(a11y::MakeRowNode(
+                    island_draw::FileDisplayName(files[index]),
+                    static_cast<int>(index) == focus, true));
+            }
+            break;
+        }
+        case IslandTab::Media:
+            break;
+    }
+    return tree;
+}
+
+void IslandWindow::OnSystemResume() {
+    // 唤醒自愈：先收敛媒体过渡与幽灵播放态，再收敛呈现（收纳/入场/闲置），
+    // 两条链路都不做睡眠时长补偿
+    content_controller_.OnSystemResume();
+    state_machine_.OnSystemResume();
+    // 睡眠不会补发鼠标抬起消息：清空按压、seek、拖滚与悬停残留，
+    // 再按真实光标重建悬停，避免唤醒后停在错误交互状态
+    input_.ClearInteraction();
+    ResetMouseTracking();
+    domains_.gesture.cursor_inside_ = false;
+    if (state_machine_.IsSurfaceActive()) {
+        POINT cursor{};
+        if (GetCursorPos(&cursor) != FALSE) {
+            ScreenToClient(hwnd(), &cursor);
+            RECT client{};
+            GetClientRect(hwnd(), &client);
+            if (cursor.x >= 0 && cursor.y >= 0 && cursor.x < client.right &&
+                cursor.y < client.bottom) {
+                const POINT dip = DipPointFromPixels(cursor, effective_dpi());
+                domains_.gesture.cursor_inside_ = true;
+                domains_.gesture.cursor_x_ = static_cast<float>(dip.x);
+                domains_.gesture.cursor_y_ = static_cast<float>(dip.y);
+                input_.UpdateCursorHover(domains_.gesture.cursor_x_,
+                                         domains_.gesture.cursor_y_);
+            }
+        }
+    }
+    Invalidate();
+}
+
+void IslandWindow::PrepareForExit() {
+    // 退出期不再维护滚动条带：停表并隐藏合成视觉，相位冻结在当前值，
+    // 标题在退场动画里由相位一致的静态回落接管，退场结束后随窗口一起释放
+    marquee_.StopMarqueePoll();
+    if (CompositorSurface* surface = compositor_surface(); surface != nullptr) {
+        surface->HideStrip();
+    }
+    marquee_.FreezePhase(AnimationClockSeconds());
+}
+
 void IslandWindow::ExternalDragEnter(std::vector<std::wstring> paths) {
     drop_controller_.ExternalDragEnter(std::move(paths));
 }
@@ -584,7 +726,9 @@ void IslandWindow::ExternalDrop(POINT screen_point, bool acceptable) {
 
 bool IslandWindow::HitTest(POINT client) const { return input_.HitTest(client); }
 
-bool IslandWindow::IsInteractive(POINT client) const { return input_.IsInteractive(client); }
+bool IslandWindow::IsInteractive(POINT client) const {
+    return !domains_.presentation.session_frozen_ && input_.IsInteractive(client);
+}
 
 bool IslandWindow::IsBlocked(POINT client) const { return input_.IsBlocked(client); }
 
@@ -603,6 +747,10 @@ void IslandWindow::DesiredSurfaceCapacity(int required_width,
 }
 
 void IslandWindow::Draw(Painter& painter, float width_dip, float height_dip) {
+    // 冻结期间任何同步 Refresh 都不得提交画面
+    if (domains_.presentation.session_frozen_) {
+        return;
+    }
     renderer_.Draw(painter, width_dip, height_dip);
 }
 
@@ -610,17 +758,33 @@ HRESULT IslandWindow::DrawCompositorLayers(Painter& painter) {
     return marquee_.DrawCompositorLayers(painter);
 }
 
-void IslandWindow::OnLeftButtonDown(POINT point) { input_.OnLeftButtonDown(point); }
+void IslandWindow::OnLeftButtonDown(POINT point) {
+    input_.OnLeftButtonDown(point);
+}
 
 bool IslandWindow::OnLeftButtonUp(POINT point) { return input_.OnLeftButtonUp(point); }
 
-void IslandWindow::OnRightClick(POINT point) { input_.OnRightClick(point); }
+void IslandWindow::OnRightClick(POINT point) {
+    input_.OnRightClick(point);
+}
 
-void IslandWindow::OnMouseMove(POINT point) { input_.OnMouseMove(point); }
+void IslandWindow::OnMouseMove(POINT point) {
+    input::g_pointer_on_island.store(true, std::memory_order_relaxed);
+    // 指针回到展开面板即恢复键盘接管：前台切换退出后靠真实指针意图重新进入
+    if (domains_.presentation.state_ == IslandState::Expanded) {
+        input::g_keyboard_capture.store(true, std::memory_order_relaxed);
+    }
+    input_.OnMouseMove(point);
+}
 
-void IslandWindow::OnMouseLeave() { input_.OnMouseLeave(); }
+void IslandWindow::OnMouseLeave() {
+    input::g_pointer_on_island.store(false, std::memory_order_relaxed);
+    input_.OnMouseLeave();
+}
 
-void IslandWindow::OnMouseWheel(POINT point, int delta) { input_.OnMouseWheel(point, delta); }
+void IslandWindow::OnMouseWheel(POINT point, int delta) {
+    input_.OnMouseWheel(point, delta);
+}
 
 void IslandWindow::OnDpiChanged(unsigned dpi) { geometry_.OnDpiChanged(dpi); }
 
@@ -634,11 +798,116 @@ void IslandWindow::OnThemeApplied(const ThemeTokens& tokens) {
     content_controller_.OnThemeApplied(tokens);
 }
 
+void IslandWindow::OnLanguageChanged() {
+    // 已呈现文案随语言切换就地重建：Toast、提示胶囊与媒体标题缓存都从词条重新解析
+    feedback_.OnLanguageChanged();
+    signal_presenter_.OnLanguageChanged();
+    content_controller_.OnLanguageChanged();
+    CompositedWindow::OnLanguageChanged();
+}
+
 bool IslandWindow::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) {
+    // 窗口为 NOACTIVATE，本条路径只覆盖被显式激活的场景；
+    // 全局键盘由应用层低级钩子路由到 HandleKeyboardKey/HandleEscape
+    if (message == WM_KEYDOWN) {
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (wparam == VK_ESCAPE) {
+            HandleEscape();
+        } else {
+            HandleKeyboardKey(static_cast<UINT>(wparam), shift);
+        }
+        result = 0;
+        return true;
+    }
     return click_away_.OnMessage(message, wparam, lparam, result);
 }
 
+void IslandWindow::CancelDragOut() {
+    drop_controller_.RequestCancelDragOut();
+}
+
+void IslandWindow::SetSessionFrozen(bool frozen) {
+    if (domains_.presentation.session_frozen_ == frozen) {
+        return;
+    }
+    domains_.presentation.session_frozen_ = frozen;
+    if (frozen) {
+        // 冻结前先清空所有依赖指针位置与计时的状态：解锁后不得残留悬停、按压或提示
+        signal_presenter_.ClearSignal();
+        input_.ClearInteraction();
+        menu_controller_.CloseContextMenu();
+        click_away_.DisarmClickAway();
+        marquee_.StopMarqueePoll();
+        StopFrames();
+        return;
+    }
+    // 恢复不重放冻结期间的边沿：只重置闲置计时并按当前状态重建关闭观察
+    domains_.presentation.idle_from_ = AnimationClockSeconds();
+    if (domains_.presentation.state_ == IslandState::Expanded) {
+        click_away_.ArmClickAway();
+    }
+    RequestFrames();
+    Invalidate();
+}
+
+void IslandWindow::HandleEscape() {
+    input::EscContext context;
+    context.dragging = domains_.drop.drag_out_active_;
+    context.menu_open = menu_controller_.ContextMenuOpen();
+    context.island_expanded = domains_.presentation.state_ == IslandState::Expanded;
+    context.island_peek = domains_.presentation.state_ == IslandState::Peek;
+    switch (input::ResolveEsc(context)) {
+        case input::EscAction::CancelDrag:
+            drop_controller_.RequestCancelDragOut();
+            break;
+        case input::EscAction::CloseMenu:
+            menu_controller_.CloseContextMenu();
+            break;
+        case input::EscAction::CollapseIsland:
+            state_machine_.SetState(IslandState::Compact);
+            // Esc 收起后抑制同一指针位置立即再展开：指针离开或明显移动后才恢复
+            domains_.gesture.peek_suppressed_ = true;
+            domains_.gesture.hover_enter_armed_ = false;
+            // 记录收起瞬间的指针位置：明显移动后允许重新悬停展开
+            domains_.gesture.hover_intent_x_ = domains_.gesture.cursor_x_;
+            domains_.gesture.hover_intent_y_ = domains_.gesture.cursor_y_;
+            domains_.gesture.hover_intent_valid_ = true;
+            KillTimer(hwnd(), island_timers::kHoverEnter);
+            break;
+        default:
+            break;
+    }
+}
+
+void IslandWindow::HandleKeyboardKey(UINT vk, bool shift) {
+    input::KeyboardContext context;
+    context.tab = vk == VK_TAB && !shift;
+    context.backtab = vk == VK_TAB && shift;
+    context.left = vk == VK_LEFT;
+    context.right = vk == VK_RIGHT;
+    context.up = vk == VK_UP;
+    context.down = vk == VK_DOWN;
+    context.enter = vk == VK_RETURN;
+    context.dragging = domains_.drop.drag_out_active_;
+    context.menu_open = menu_controller_.ContextMenuOpen();
+    context.island_expanded = domains_.presentation.state_ == IslandState::Expanded;
+    const input::KeyboardRoute route = input::ResolveKeyboard(context);
+    switch (route) {
+        case input::KeyboardRoute::IslandNavigation:
+            input_.MoveKeyboardFocus((shift || vk == VK_LEFT || vk == VK_UP) ? -1 : 1);
+            break;
+        case input::KeyboardRoute::IslandActivate:
+            input_.ActivateKeyboardFocus();
+            break;
+        default:
+            break;
+    }
+}
+
 void IslandWindow::OnTimer(UINT timer_id) {
+    if (domains_.presentation.session_frozen_) {
+        return;
+    }
     // 拖出模态闸门：OLE 拖拽循环重入期间除关闭观察外的全部定时器静默，
     // 形变、重绘与周期探测由拖拽收尾统一补齐，避免与拖拽影像窗口交错
     if (domains_.drop.drag_out_active_ && timer_id != island_timers::kClickAway) {

@@ -67,6 +67,23 @@ void TestOverlayArbiter() {
     Check(!DockOverlayAllows(DockOverlay::Tooltip, DockOverlay::Menu), "菜单独占期间不开提示");
     Check(!DockOverlayAllows(DockOverlay::Tooltip, DockOverlay::Preview), "预览期间不弹提示");
     Check(!DockOverlayAllows(DockOverlay::None, DockOverlay::None), "空请求不放行");
+
+    // 同父层单子层不变量：任意两类浮层不会同时放行；
+    // 仅菜单可替换预览/提示，预览可替换提示，反向一律拒绝
+    for (const DockOverlay requested :
+         {DockOverlay::Menu, DockOverlay::Preview, DockOverlay::Tooltip}) {
+        for (const DockOverlay active :
+             {DockOverlay::Menu, DockOverlay::Preview, DockOverlay::Tooltip}) {
+            if (requested == active) {
+                continue;
+            }
+            const bool expected =
+                requested == DockOverlay::Menu ||
+                (requested == DockOverlay::Preview && active == DockOverlay::Tooltip);
+            Check(DockOverlayAllows(requested, active) == expected,
+                  "同父层单子层仲裁矩阵");
+        }
+    }
 }
 
 void TestGesturePreservedAcrossModelChange() {
@@ -184,9 +201,21 @@ void TestPreviewIndexRemap() {
 
 }  // namespace
 
+void TestDockMenuWindowLimit() {
+    // 菜单条目与激活动作共用同一截断函数：边界必须单调且不超过登记上限
+    Check(DockMenuWindowCount(0) == 0, "无窗口时不生成菜单窗口项");
+    Check(DockMenuWindowCount(1) == 1, "单窗口保留原数量");
+    Check(DockMenuWindowCount(kDockMenuWindowLimit) == kDockMenuWindowLimit,
+          "恰好达到上限时全部保留");
+    Check(DockMenuWindowCount(kDockMenuWindowLimit + 1) == kDockMenuWindowLimit,
+          "超过上限时截断到登记上限");
+    Check(DockMenuWindowCount(1000) == kDockMenuWindowLimit, "大量窗口统一截断");
+}
+
 DockStateTestSummary RunDockStateTests() {
     TestCommandQueue();
     TestOverlayArbiter();
+    TestDockMenuWindowLimit();
     TestGesturePreservedAcrossModelChange();
     TestModelChangeLayering();
     TestPreviewFirstFrameRatio();

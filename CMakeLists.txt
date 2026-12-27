@@ -194,4 +194,16 @@ find_program(GW_PWSH_EXECUTABLE NAMES pwsh powershell)
 if(GW_PWSH_EXECUTABLE)
     add_test(NAME gw_metrics
         COMMAND ${GW_PWSH_EXECUTABLE} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-metrics.ps1)
+    # 词条门禁：生产源码中的中文字面量按文件与总数双重基线，只降不升
+    add_test(NAME gw_i18n
+        COMMAND ${GW_PWSH_EXECUTABLE} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-i18n-literals.ps1)
+    # 令牌门禁：颜色字面量白名单、字段注册表覆盖与视图孤儿检查
+    add_test(NAME gw_tokens
+        COMMAND ${GW_PWSH_EXECUTABLE} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-tokens.ps1)
+    # 性能门禁：渲染热路径显式分配点只减不增
+    add_test(NAME gw_allocations
+        COMMAND ${GW_PWSH_EXECUTABLE} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-allocations.ps1)
+    # 验收门禁：规则—验收—用例—证据矩阵覆盖率 100%
+    add_test(NAME gw_traceability
+        COMMAND ${GW_PWSH_EXECUTABLE} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-traceability.ps1)
 endif()

@@ -37,8 +37,17 @@ store::ReadStatus StagingStore::Load(const std::wstring& path) {
             continue;
         }
         std::wstring value = store::UnescapeField(line.substr(5));
-        if (!value.empty()) {
-            Add(value);
+        if (value.empty()) {
+            continue;
+        }
+        // 既有索引必须完整回读：历史条目允许超过当前上限，
+        // 上限只约束新增，避免升级后静默丢弃用户已暂存的路径
+        const auto found = std::find_if(items_.begin(), items_.end(),
+                                        [&](const std::wstring& item) {
+                                            return SamePath(item, value);
+                                        });
+        if (found == items_.end()) {
+            items_.push_back(value);
         }
     }
     return store::ReadStatus::Ok;
@@ -69,17 +78,20 @@ std::vector<std::wstring> StagingStore::Serialize() const {
     return lines;
 }
 
-bool StagingStore::Add(const std::wstring& path) {
+StagingAddResult StagingStore::Add(const std::wstring& path) {
     if (path.empty()) {
-        return false;
+        return StagingAddResult::Invalid;
     }
     const auto found = std::find_if(items_.begin(), items_.end(),
                                     [&](const std::wstring& item) { return SamePath(item, path); });
     if (found != items_.end()) {
-        return false;
+        return StagingAddResult::Duplicate;
+    }
+    if (full()) {
+        return StagingAddResult::Full;
     }
     items_.push_back(path);
-    return true;
+    return StagingAddResult::Added;
 }
 
 bool StagingStore::Remove(const std::wstring& path) {

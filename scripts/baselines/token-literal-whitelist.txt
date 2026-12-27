@@ -1,0 +1,10 @@
+# Token literal whitelist: D2D1::ColorF occurrences per file.
+# Format: total=<sum> plus <repo-relative path>=<count>; counts may only decrease.
+# Renderers must consume ThemeTokens instead of building literals.
+total=13
+src/ui/core/render/drag_image.cpp=1
+src/ui/core/render/painter.cpp=6
+src/ui/core/window/composited_window.cpp=1
+src/ui/island/island_draw_util.h=3
+src/ui/island/island_marquee.cpp=1
+src/ui/taskbar/dock/dock_renderer.cpp=1

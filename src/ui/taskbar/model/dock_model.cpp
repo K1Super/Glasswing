@@ -2,6 +2,7 @@
 
 #include "platform/shell/app_identity.h"
 #include "platform/shell/shell_icon.h"
+#include "base/i18n/strings.h"
 
 #include <algorithm>
 
@@ -84,7 +85,7 @@ DockModel BuildDockModel(const PinnedStore& pinned,
             app.icon = icons.Peek(IconKey(DockIconSource(app), app.aumid, icon_size));
         }
         if (app.name.empty()) {
-            app.name = L"应用";
+            app.name = i18n::Text(i18n::StringId::AppFallbackName);
         }
         model.apps.push_back(std::move(app));
         ++model.pinned_count;
@@ -110,7 +111,7 @@ DockModel BuildDockModel(const PinnedStore& pinned,
         app.running = true;
         app.windows = running[i]->windows;
         if (app.name.empty()) {
-            app.name = L"应用";
+            app.name = i18n::Text(i18n::StringId::AppFallbackName);
         }
         model.apps.push_back(std::move(app));
         ++model.running_count;

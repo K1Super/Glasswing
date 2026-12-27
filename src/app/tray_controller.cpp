@@ -2,7 +2,10 @@
 
 #include "app/app.h"
 #include "app/app_constants.h"
+#include "app/language_menu.h"
 #include "app/theme_menu.h"
+#include "base/i18n/language.h"
+#include "base/i18n/strings.h"
 #include "base/log.h"
 #include "base/messages.h"
 #include "platform/shell/autostart.h"
@@ -142,27 +145,42 @@ int TrayController::BuildMenu() {
         return 0;
     }
     AppendMenuW(menu, MF_STRING | (services_.preferences->island_visible ? MF_CHECKED : 0),
-                kTrayCommandIsland, L"显示灵动岛");
+                kTrayCommandIsland, i18n::Text(i18n::StringId::TrayShowIsland));
     AppendMenuW(menu, MF_STRING | (services_.preferences->dock_visible ? MF_CHECKED : 0),
-                kTrayCommandDock, L"显示任务栏");
+                kTrayCommandDock, i18n::Text(i18n::StringId::TrayShowDock));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     // 主题入口只保留托盘一层：用户右键托盘即可在四套主题间切换。
     HMENU themes = CreatePopupMenu();
     if (themes != nullptr) {
         for (const ThemeMenuEntry& entry : kThemeMenuEntries) {
-            AppendMenuW(themes, MF_STRING, entry.command, entry.label);
+            AppendMenuW(themes, MF_STRING, entry.command, i18n::Text(entry.label));
         }
         // 主题命令 ID 连续覆盖全部主题项：单选范围直接取映射表首尾。
         const int selected = ThemeCommandForKind(services_.appearance());
         CheckMenuRadioItem(themes, kThemeMenuCommandFirst, kThemeMenuCommandLast, selected,
                            MF_BYCOMMAND);
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themes), L"切换主题");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themes),
+                    i18n::Text(i18n::StringId::TraySwitchTheme));
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
+    // 语言入口：标签全部来自词条表，切换后下次打开即按新语言呈现
+    HMENU languages = CreatePopupMenu();
+    if (languages != nullptr) {
+        for (const LanguageMenuEntry& entry : kLanguageMenuEntries) {
+            AppendMenuW(languages, MF_STRING, entry.command, i18n::Text(entry.label));
+        }
+        const i18n::LanguagePreference current =
+            i18n::ParseLanguagePreference(services_.preferences->language);
+        CheckMenuRadioItem(languages, kLanguageMenuCommandFirst, kLanguageMenuCommandLast,
+                           LanguageCommandForPreference(current), MF_BYCOMMAND);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(languages),
+                    i18n::Text(i18n::StringId::TrayLanguage));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     AppendMenuW(menu, MF_STRING | (autostart::IsEnabled() ? MF_CHECKED : 0),
-                kTrayCommandAutostart, L"开机自启");
+                kTrayCommandAutostart, i18n::Text(i18n::StringId::TrayAutostart));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kTrayCommandExit, L"退出 Glasswing");
+    AppendMenuW(menu, MF_STRING, kTrayCommandExit, i18n::Text(i18n::StringId::TrayExit));
     POINT cursor{};
     GetCursorPos(&cursor);
     SetForegroundWindow(*services_.host);

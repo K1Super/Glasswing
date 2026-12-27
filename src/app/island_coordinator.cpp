@@ -2,6 +2,7 @@
 
 #include "app/app.h"
 #include "app/immersive_guard.h"
+#include "app/support/lifecycle_support.h"
 #include "base/messages.h"
 #include "ui/island/island_window.h"
 
@@ -158,6 +159,15 @@ void IslandCoordinator::ApplyIslandAvailability(IslandAvailability from, IslandA
 }
 
 void IslandCoordinator::OnIslandDragOutFinished() {
+    if (prepare_exit_after_drag_out_) {
+        prepare_exit_after_drag_out_ = false;
+        const app_support::ExitCleanupPlan cleanup =
+            app_support::PlanExitCleanup(false, *services_.exiting);
+        if (cleanup.run_now && services_.island != nullptr) {
+            // 拖出模态已收口且退出仍在进行：此时才允许停条带与轮询
+            services_.island->PrepareForExit();
+        }
+    }
     if (!sync_guard_after_drag_out_) {
         return;
     }
@@ -172,6 +182,17 @@ void IslandCoordinator::OnIslandDragOutFinished() {
 
 void IslandCoordinator::OnExitBegin() {
     pending_open_ = false;
+    if (services_.island != nullptr) {
+        // 退出期停条带轮询与合成滚动：退场只保留静态标题，结束后随窗口释放。
+        // 拖出模态内不得触碰视觉树，只登记待办，由 OnIslandDragOutFinished 收口后执行。
+        const app_support::ExitCleanupPlan cleanup =
+            app_support::PlanExitCleanup(services_.island->DragOutActive(), *services_.exiting);
+        if (cleanup.defer) {
+            prepare_exit_after_drag_out_ = true;
+        } else if (cleanup.run_now) {
+            services_.island->PrepareForExit();
+        }
+    }
     // 拖出模态内的退出只置状态；停用探测延后到模态收口，避免关机取消时重新进入 Pending 产生延迟抑制隐藏。
     if (guard_) {
         if (services_.island != nullptr && services_.island->DragOutActive()) {
@@ -183,6 +204,8 @@ void IslandCoordinator::OnExitBegin() {
 }
 
 void IslandCoordinator::OnExitCancelled() {
+    // 退出已取消：拖出收口时不得再执行退出清理，保持条带与轮询原状
+    prepare_exit_after_drag_out_ = false;
     const bool drag_out = services_.island != nullptr && services_.island->DragOutActive();
     if (services_.dock != nullptr && services_.preferences->dock_visible) {
         services_.dock->ShowAnimated();
@@ -288,6 +311,7 @@ void IslandCoordinator::JoinFor(unsigned timeout_ms) {
 }
 
 void IslandCoordinator::Reset() {
+    prepare_exit_after_drag_out_ = false;
     guard_.reset();
 }
 

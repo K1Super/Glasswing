@@ -1,0 +1,6 @@
+# Hot-path allocation allowlist: new/make_unique/make_shared per file.
+# Format: total=<sum> plus <repo-relative path>=<count>; counts may only decrease.
+# Adding a render-path allocation point requires an architecture review.
+total=4
+src/ui/core/composition/composition_strip.cpp=1
+src/ui/core/composition/composition_surface.cpp=3

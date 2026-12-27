@@ -59,6 +59,10 @@ void PreviewWindow::DrawCards(Painter& painter) {
         }
         const float hover = hover_.Alpha(card.window_index + 1);
 
+        // 卡片材质：缩略图宿主使用同源底色，缩略图尚未就绪或不可用时
+        // 都由这块材质接管，不会露出玻璃或桌面
+        painter.FillRounded(card.well, 0.0f, palette_.well);
+
         // 缩略图由独立宿主叠加；发丝边画在画面区外侧，保证画面比例不被内缩改变
         const D2D1_COLOR_F border =
             MixColor(palette_.glass_border,
@@ -85,11 +89,14 @@ void PreviewWindow::DrawCards(Painter& painter) {
             windows_[static_cast<size_t>(card.window_index)].title;
         bool scrolling = false;
         if (hover_window_ == card.window_index && AnimationsEnabled()) {
-            if (marquee_window_ != card.window_index || marquee_text_ != title) {
-                // 标题变化或悬停卡片切换：重新测宽并从起点开始轮播
+            const unsigned current_dpi = dpi() > 0 ? dpi() : 96;
+            if (PreviewMarqueeNeedsMeasure(marquee_window_, marquee_text_, marquee_dpi_,
+                                           card.window_index, title, current_dpi)) {
+                // 窗口切换、标题变化或 DPI 变化：重新测宽并从起点开始轮播
                 marquee_window_ = card.window_index;
                 marquee_text_ = title;
                 marquee_text_width_ = painter.MeasureText(title, TextStyle::BodyStrong);
+                marquee_dpi_ = current_dpi;
                 marquee_started_ = now;
             }
             scrolling = marquee_text_width_ > card.title.width() + 1.0f;

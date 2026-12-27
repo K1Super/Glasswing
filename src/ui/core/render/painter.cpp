@@ -175,6 +175,13 @@ void Painter::EndFrame() {
                    " axis=" + std::to_string(layers_.axis_depth()) +
                    " opacity=" + (layers_.opacity_active() ? "1" : "0"));
     }
+    if (text_fade_active_) {
+        Log::Error("EndFrame 检测到文字淡出层未弹出，已强制弹出");
+        if (target_ != nullptr) {
+            target_->PopLayer();
+        }
+        text_fade_active_ = false;
+    }
     layers_.Reset();
     // 只解绑本帧目标，不清 bound_/设备代际/缓存：同一设备资源可跨目标复用，
     // 清 bound_ 会让下一帧误判为首次绑定并整表重建
@@ -237,6 +244,15 @@ void Painter::ClearCaches() {
     fade_layer_.Reset();
     fade_width_ = 0.0f;
     fade_height_ = 0.0f;
+    text_fade_layer_.Reset();
+    text_fade_stops_.Reset();
+    text_fade_brush_.Reset();
+    text_fade_width_ = 0.0f;
+    text_fade_height_ = 0.0f;
+    text_fade_stop_width_ = 0.0f;
+    text_fade_stop_left_ = 0.0f;
+    text_fade_stop_right_ = 0.0f;
+    text_fade_active_ = false;
     clip_layers_.clear();
     layers_.Reset();
     rounded_geometries_.clear();
@@ -1242,6 +1258,86 @@ void Painter::PopOpacity() {
     if (target_ != nullptr && layers_.PopOpacity()) {
         target_->PopLayer();
     }
+}
+
+bool Painter::PushHorizontalFade(const RectF& bounds, float fade_left, float fade_right) {
+    if (target_ == nullptr || text_fade_active_) {
+        return false;
+    }
+    const float width = bounds.width();
+    const float height = bounds.height();
+    if (!(width > 0.0f) || !(height > 0.0f)) {
+        return false;
+    }
+    const float left = std::clamp(fade_left, 0.0f, width * 0.5f);
+    const float right = std::clamp(fade_right, 0.0f, width * 0.5f);
+    if (!(left > 0.0f) || !(right > 0.0f) || left + right >= width) {
+        return false;
+    }
+    if (!text_fade_layer_ || width > text_fade_width_ || height > text_fade_height_) {
+        text_fade_layer_.Reset();
+        text_fade_width_ = 0.0f;
+        text_fade_height_ = 0.0f;
+        if (FAILED(target_->CreateLayer(D2D1::SizeF(std::max(1.0f, width),
+                                                    std::max(1.0f, height)),
+                                        &text_fade_layer_)) ||
+            !text_fade_layer_) {
+            return false;
+        }
+        text_fade_width_ = width;
+        text_fade_height_ = height;
+    }
+    // 停靠点与合成器条带遮罩同源：两端 alpha 归零，中间实心区连续可读
+    const bool stops_changed =
+        !text_fade_stops_ || text_fade_stop_width_ != width ||
+        text_fade_stop_left_ != left || text_fade_stop_right_ != right;
+    if (stops_changed) {
+        const D2D1_GRADIENT_STOP stops[4] = {
+            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+            {left / width, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
+            {1.0f - right / width, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
+            {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+        };
+        text_fade_stops_.Reset();
+        text_fade_brush_.Reset();
+        if (FAILED(target_->CreateGradientStopCollection(stops, 4, D2D1_GAMMA_1_0,
+                                                         D2D1_EXTEND_MODE_CLAMP,
+                                                         &text_fade_stops_)) ||
+            !text_fade_stops_) {
+            return false;
+        }
+        text_fade_stop_width_ = width;
+        text_fade_stop_left_ = left;
+        text_fade_stop_right_ = right;
+    }
+    const D2D1_RECT_F target_bounds = ToD2D(bounds, offset_x_, offset_y_);
+    const D2D1_POINT_2F start = D2D1::Point2F(target_bounds.left, target_bounds.top);
+    const D2D1_POINT_2F end = D2D1::Point2F(target_bounds.right, target_bounds.top);
+    if (!text_fade_brush_) {
+        if (FAILED(target_->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(start, end),
+                text_fade_stops_.Get(), &text_fade_brush_)) ||
+            !text_fade_brush_) {
+            return false;
+        }
+    } else {
+        text_fade_brush_->SetStartPoint(start);
+        text_fade_brush_->SetEndPoint(end);
+    }
+    D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters(
+        target_bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        D2D1::IdentityMatrix(), 1.0f, text_fade_brush_.Get());
+    target_->PushLayer(parameters, text_fade_layer_.Get());
+    text_fade_active_ = true;
+    return true;
+}
+
+void Painter::PopHorizontalFade() {
+    if (target_ == nullptr || !text_fade_active_) {
+        return;
+    }
+    target_->PopLayer();
+    text_fade_active_ = false;
 }
 
 }  // namespace gw

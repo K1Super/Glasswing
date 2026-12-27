@@ -5,6 +5,8 @@
 
 #include "ui/overlay/menu_window.h"
 
+#include "base/i18n/strings.h"
+
 #include <windows.h>
 
 #include <vector>
@@ -19,6 +21,8 @@ enum class IslandMenuCommand : int {
     RevealFile,
     Remove,
     Clear,
+    CopyPath,
+    CutPath,
 };
 
 MenuItem Action(const std::wstring& label, IslandMenuCommand command, bool destructive = false) {
@@ -34,6 +38,62 @@ MenuItem Divider() {
     MenuItem item;
     item.kind = MenuItem::Kind::Separator;
     return item;
+}
+
+// 清理全部不可撤销：就地确认，首次点击只切换文案，再次点击才真正执行
+MenuItem ClearAction(const std::wstring& label) {
+    MenuItem item = Action(label, IslandMenuCommand::Clear, true);
+    item.requires_confirmation = true;
+    item.confirm_label = i18n::Text(i18n::StringId::MenuClearConfirm);
+    return item;
+}
+
+// 菜单条目按语义构建：指针右键与键盘入口共用同一来源，
+// 语言切换时菜单窗口通过供应方再次调用本函数就地重建文案
+std::vector<MenuItem> BuildItems(IslandTab tab, bool has_entry, bool path_clipboard) {
+    std::vector<MenuItem> items;
+    if (tab == IslandTab::Clipboard) {
+        if (has_entry) {
+            items.push_back(Action(i18n::Text(i18n::StringId::MenuCopy), IslandMenuCommand::Copy));
+            items.push_back(Divider());
+            items.push_back(
+                Action(i18n::Text(i18n::StringId::MenuRemove), IslandMenuCommand::Remove, true));
+            items.push_back(Divider());
+        }
+        items.push_back(ClearAction(i18n::Text(i18n::StringId::MenuClearClipboard)));
+    } else if (tab == IslandTab::Screenshots) {
+        if (has_entry) {
+            items.push_back(Action(i18n::Text(i18n::StringId::MenuCopy), IslandMenuCommand::Copy));
+            // 查看直接交给系统默认照片查看器
+            items.push_back(Action(i18n::Text(i18n::StringId::MenuView), IslandMenuCommand::Open));
+            items.push_back(Action(i18n::Text(i18n::StringId::MenuRevealInFolder),
+                                   IslandMenuCommand::RevealFile));
+            items.push_back(Divider());
+            items.push_back(Action(i18n::Text(i18n::StringId::MenuDeleteScreenshot),
+                                   IslandMenuCommand::Remove, true));
+            items.push_back(Divider());
+        }
+        items.push_back(ClearAction(i18n::Text(i18n::StringId::MenuClearScreenshots)));
+    } else {
+        if (has_entry) {
+            if (path_clipboard) {
+                // 键盘替代拖出的两条主路径：放入剪贴板复制/剪切，或定位后手动处理
+                items.push_back(
+                    Action(i18n::Text(i18n::StringId::MenuCopyFile), IslandMenuCommand::CopyPath));
+                items.push_back(
+                    Action(i18n::Text(i18n::StringId::MenuCutFile), IslandMenuCommand::CutPath));
+                items.push_back(Divider());
+            }
+            items.push_back(Action(i18n::Text(i18n::StringId::MenuRevealInFolder),
+                                   IslandMenuCommand::RevealFile));
+            items.push_back(Divider());
+            items.push_back(
+                Action(i18n::Text(i18n::StringId::MenuRemove), IslandMenuCommand::Remove, true));
+            items.push_back(Divider());
+        }
+        items.push_back(ClearAction(i18n::Text(i18n::StringId::MenuClearStaging)));
+    }
+    return items;
 }
 
 }  // namespace
@@ -66,26 +126,22 @@ bool IslandMenuController::OpenContextMenu(POINT client) {
 
     std::uint64_t entry_id = 0;
     std::wstring path;
-    std::vector<MenuItem> items;
-    if (domains_.content.tab_ == IslandTab::Clipboard) {
+    bool has_entry = false;
+    const bool path_clipboard = false;
+    const IslandTab tab = domains_.content.tab_;
+    if (tab == IslandTab::Clipboard) {
         if (hit.kind == IslandHit::Kind::ClipboardRow) {
             const auto& entries = services_.clipboard.entries();
             if (hit.index < 0 || hit.index >= static_cast<int>(entries.size())) {
                 return false;
             }
-            const ClipEntry& entry = entries[static_cast<size_t>(hit.index)];
-            entry_id = entry.id;
-            items.push_back(Action(L"复制", IslandMenuCommand::Copy));
-            items.push_back(Divider());
-            items.push_back(Action(L"移除", IslandMenuCommand::Remove, true));
-            items.push_back(Divider());
-            items.push_back(Action(L"清理全部剪贴板", IslandMenuCommand::Clear, true));
-        } else if (hit.kind == IslandHit::Kind::ContentSurface && peers_.content_controller->ItemCountFor(domains_.content.tab_) > 0) {
-            items.push_back(Action(L"清理全部剪贴板", IslandMenuCommand::Clear, true));
-        } else {
+            entry_id = entries[static_cast<size_t>(hit.index)].id;
+            has_entry = true;
+        } else if (hit.kind != IslandHit::Kind::ContentSurface ||
+                   peers_.content_controller->ItemCountFor(tab) <= 0) {
             return false;
         }
-    } else if (domains_.content.tab_ == IslandTab::Screenshots) {
+    } else if (tab == IslandTab::Screenshots) {
         if (hit.kind == IslandHit::Kind::ScreenshotRow ||
             hit.kind == IslandHit::Kind::ScreenshotImage) {
             const auto& entries = services_.screenshots.entries();
@@ -93,20 +149,10 @@ bool IslandMenuController::OpenContextMenu(POINT client) {
                 return false;
             }
             entry_id = entries[static_cast<size_t>(hit.index)].meta.id;
-        } else if (hit.kind == IslandHit::Kind::ContentSurface && peers_.content_controller->ItemCountFor(domains_.content.tab_) > 0) {
-            items.push_back(Action(L"清理全部截图", IslandMenuCommand::Clear, true));
-        } else {
+            has_entry = true;
+        } else if (hit.kind != IslandHit::Kind::ContentSurface ||
+                   peers_.content_controller->ItemCountFor(tab) <= 0) {
             return false;
-        }
-        if (entry_id != 0) {
-            items.push_back(Action(L"复制", IslandMenuCommand::Copy));
-            // 查看直接交给系统默认照片查看器
-            items.push_back(Action(L"查看", IslandMenuCommand::Open));
-            items.push_back(Action(L"在文件夹中显示", IslandMenuCommand::RevealFile));
-            items.push_back(Divider());
-            items.push_back(Action(L"删除截图", IslandMenuCommand::Remove, true));
-            items.push_back(Divider());
-            items.push_back(Action(L"清理全部截图", IslandMenuCommand::Clear, true));
         }
     } else {
         // 暂存页与「最近复制」同一设计：格子操作与清空全部收进右键面板
@@ -116,17 +162,13 @@ bool IslandMenuController::OpenContextMenu(POINT client) {
                 return false;
             }
             path = files[static_cast<size_t>(hit.index)];
-            items.push_back(Action(L"在文件夹中显示", IslandMenuCommand::RevealFile));
-            items.push_back(Divider());
-            items.push_back(Action(L"移除", IslandMenuCommand::Remove, true));
-            items.push_back(Divider());
-            items.push_back(Action(L"清理全部暂存", IslandMenuCommand::Clear, true));
-        } else if (hit.kind == IslandHit::Kind::ContentSurface && peers_.content_controller->ItemCountFor(domains_.content.tab_) > 0) {
-            items.push_back(Action(L"清理全部暂存", IslandMenuCommand::Clear, true));
-        } else {
+            has_entry = true;
+        } else if (hit.kind != IslandHit::Kind::ContentSurface ||
+                   peers_.content_controller->ItemCountFor(tab) <= 0) {
             return false;
         }
     }
+    std::vector<MenuItem> items = BuildItems(tab, has_entry, path_clipboard);
     if (items.empty()) {
         return false;
     }
@@ -135,17 +177,76 @@ bool IslandMenuController::OpenContextMenu(POINT client) {
     if (host_.window_handle() == nullptr || ClientToScreen(host_.window_handle(), &anchor) == FALSE) {
         return false;
     }
-    const IslandTab tab = domains_.content.tab_;
     // 命令回调可能晚于窗口销毁：只捕获弱令牌，失效后直接丢弃
     const auto lifetime = lifetime_.token();
-    domains_.menu_session.menu_->Open(anchor, std::move(items),
-                [this, lifetime, tab, entry_id, path](int command) {
-                    if (!TokenAlive(lifetime)) {
-                        return;
-                    }
-                    peers_.menu_controller->ApplyMenuCommand(command, tab, entry_id, path);
-                },
-                MenuPlacement::AtAnchor);
+    domains_.menu_session.menu_->Open(
+        anchor, std::move(items),
+        [this, lifetime, tab, entry_id, path](int command) {
+            if (!TokenAlive(lifetime)) {
+                return;
+            }
+            peers_.menu_controller->ApplyMenuCommand(command, tab, entry_id, path);
+        },
+        MenuPlacement::AtAnchor,
+        [tab, has_entry, path_clipboard] { return BuildItems(tab, has_entry, path_clipboard); });
+    return true;
+}
+
+bool IslandMenuController::OpenKeyboardMenu() {
+    if (domains_.menu_session.menu_ == nullptr ||
+        domains_.presentation.state_ != IslandState::Expanded) {
+        return false;
+    }
+    const int index = domains_.gesture.keyboard_index_;
+    if (index < 0) {
+        return false;
+    }
+    std::uint64_t entry_id = 0;
+    std::wstring path;
+    bool has_entry = false;
+    bool path_clipboard = false;
+    const IslandTab tab = domains_.content.tab_;
+    if (tab == IslandTab::Clipboard) {
+        const auto& entries = services_.clipboard.entries();
+        if (index >= static_cast<int>(entries.size())) {
+            return false;
+        }
+        entry_id = entries[static_cast<size_t>(index)].id;
+        has_entry = true;
+    } else if (tab == IslandTab::Screenshots) {
+        const auto& entries = services_.screenshots.entries();
+        if (index >= static_cast<int>(entries.size())) {
+            return false;
+        }
+        entry_id = entries[static_cast<size_t>(index)].meta.id;
+        has_entry = true;
+    } else {
+        const auto& files = services_.staging.items();
+        if (index >= static_cast<int>(files.size())) {
+            return false;
+        }
+        path = files[static_cast<size_t>(index)];
+        has_entry = true;
+        path_clipboard = true;
+    }
+    std::vector<MenuItem> items = BuildItems(tab, has_entry, path_clipboard);
+    if (items.empty()) {
+        return false;
+    }
+    const RECT rect = host_.window_rect();
+    // 键盘触发没有指针位置：锚定面板中心，由菜单自身做越界夹取
+    const POINT anchor{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2};
+    const auto lifetime = lifetime_.token();
+    domains_.menu_session.menu_->Open(
+        anchor, std::move(items),
+        [this, lifetime, tab, entry_id, path](int command) {
+            if (!TokenAlive(lifetime)) {
+                return;
+            }
+            peers_.menu_controller->ApplyMenuCommand(command, tab, entry_id, path);
+        },
+        MenuPlacement::AtAnchor,
+        [tab, has_entry, path_clipboard] { return BuildItems(tab, has_entry, path_clipboard); });
     return true;
 }
 
@@ -199,6 +300,16 @@ void IslandMenuController::ApplyMenuCommand(int command, IslandTab tab, std::uin
             return;
         case IslandMenuCommand::Clear:
             peers_.content_controller->ClearList(tab);
+            return;
+        case IslandMenuCommand::CopyPath:
+            if (!path.empty() && services_.actions->copy_path_clipboard) {
+                services_.actions->copy_path_clipboard(path, false);
+            }
+            return;
+        case IslandMenuCommand::CutPath:
+            if (!path.empty() && services_.actions->copy_path_clipboard) {
+                services_.actions->copy_path_clipboard(path, true);
+            }
             return;
     }
 }

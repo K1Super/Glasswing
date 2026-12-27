@@ -53,21 +53,13 @@ void IslandGeometry::ApplyGeometry() {
             peers_.content_controller->RequestFileIcons();
         }
     }
-    const float scale = static_cast<float>(monitor_dpi) / 96.0f;
-    const int width_px = std::max(1, static_cast<int>(std::lround(
-                                        (domains_.presentation.metrics_.width + metric::kWindowPad * 2.0f) * scale)));
-    const int height_px = std::max(1, static_cast<int>(std::lround(
-                                         (domains_.presentation.metrics_.height + metric::kWindowPad * 2.0f) * scale)));
-    const int x = bounds.left + (bounds.right - bounds.left - width_px) / 2;
-    const int base_y = bounds.top + top_inset +
-                       static_cast<int>(std::lround(metric::kIslandTop * scale));
-    // 自动隐藏：按同一进度把窗口上移，最终只把顶端一条玻璃边缘留在屏幕内
-    const int strip_px =
-        std::max(1, static_cast<int>(std::lround(metric::kIslandDockStripDip * scale)));
-    const int hidden_shift = static_cast<int>(std::lround(
-        domains_.presentation.dock_hidden_ * static_cast<float>(base_y - bounds.top + height_px - strip_px)));
-    const int y = base_y - hidden_shift;
-    host_.ApplyGlassFrame(metric::kWindowPad, domains_.presentation.metrics_.radius, x, y, width_px, height_px);
+    // 定位纯函数与命中、绘制同源：主屏切换或工作区变化只换输入，不重算两套几何
+    const RECT rect = ComputeIslandWindowRect(bounds, top_inset, monitor_dpi,
+                                              domains_.presentation.metrics_,
+                                              domains_.presentation.dock_hidden_);
+    host_.ApplyGlassFrame(metric::kWindowPad, domains_.presentation.metrics_.radius,
+                          rect.left, rect.top, rect.right - rect.left,
+                          rect.bottom - rect.top);
 }
 
 IslandLayout IslandGeometry::CurrentLayout() const {

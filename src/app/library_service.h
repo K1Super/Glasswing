@@ -44,7 +44,8 @@ public:
     void InitializePinDrop(HWND host);
     void CreateJobs(HWND host);
     void ApplyPinDropResult(PinDropResult& result);
-    void AddStagedFiles(const std::vector<std::wstring>& paths);
+    // 返回新增、重复与超限的汇总：调用方据此给出与结果一致的反馈
+    StagingAddOutcome AddStagedFiles(const std::vector<std::wstring>& paths);
     // 拖出移动收尾：提交工作线程确认原数据，完成后回投界面移除条目
     void FinalizeStagingMove(const std::wstring& path, bool source_delete_required);
     void TakeStagingMoveResults();

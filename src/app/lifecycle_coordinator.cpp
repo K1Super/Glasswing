@@ -115,6 +115,11 @@ void LifecycleCoordinator::HandleSessionEnding() {
         if (!drag_out) {
             PlayExitAndWait(kShutdownWaitBudgetMs, true);
         }
+        // 查询结束会话期间必须完成落盘：系统可能在随后的结束阶段直接终止进程，
+        // 不能把待写偏好与固定项留给正常退出路径
+        if (services_.flush_persistence) {
+            services_.flush_persistence();
+        }
     }
 }
 

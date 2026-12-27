@@ -4,6 +4,7 @@
 #include "ui/core/motion/frame_clock.h"
 #include "ui/core/geometry/geometry.h"
 #include "ui/core/render/painter.h"
+#include "base/i18n/strings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -83,10 +84,10 @@ void DockRenderer::DrawEmptyHint(Painter& painter, const EntrancePhases& entranc
     const RectF hint = domains_.layout.layout_.hint;
     RectF first{hint.left, hint.top, hint.right, hint.top + 20.0f};
     RectF second{hint.left, hint.top + 22.0f, hint.right, hint.bottom};
-    painter.DrawText(L"将应用拖到这里固定", TextStyle::BodyStrong,
+    painter.DrawText(i18n::Text(i18n::StringId::DockEmptyTitle), TextStyle::BodyStrong,
                      ScaleAlpha(domains_.appearance.palette_.text_secondary, entrance.content), first,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_FAR);
-    painter.DrawText(L"拖动图标或快捷方式即可添加", TextStyle::Micro,
+    painter.DrawText(i18n::Text(i18n::StringId::DockEmptyHint), TextStyle::Micro,
                      ScaleAlpha(domains_.appearance.palette_.text_tertiary, entrance.content), second,
                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 }

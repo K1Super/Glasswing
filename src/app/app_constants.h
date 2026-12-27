@@ -32,6 +32,8 @@ inline constexpr uint64_t kCatalogRefreshMinGapMs = 80;
 // 事件订阅可用时的兜底轮询周期（以秒级定时器计数换算）
 inline constexpr int kCatalogFallbackTicks = 5;
 inline constexpr UINT kTrayIconId = 1;
+// 全局唤出热键：Ctrl+Alt+Space，注册失败必须在启动时给出可见提示
+inline constexpr int kIslandHotkeyId = 1;
 inline constexpr int kTrayCommandIsland = 1;
 inline constexpr int kTrayCommandDock = 2;
 inline constexpr int kTrayCommandAutostart = 3;
@@ -40,6 +42,10 @@ inline constexpr int kTrayCommandThemeGlass = 5;
 inline constexpr int kTrayCommandThemeFrost = 6;
 inline constexpr int kTrayCommandThemePrism = 7;
 inline constexpr int kTrayCommandThemeReflection = 8;
+// 语言源命令：跟随系统 / 中文 / English
+inline constexpr int kTrayCommandLanguageSystem = 9;
+inline constexpr int kTrayCommandLanguageChinese = 10;
+inline constexpr int kTrayCommandLanguageEnglish = 11;
 // 媒体会话事件合并：同一动作的多条事件折叠成一次刷新
 inline constexpr UINT kMediaEventTimer = 7;
 inline constexpr UINT kMediaEventCoalesceMs = 80;

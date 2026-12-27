@@ -27,6 +27,8 @@ public:
     void RemoveScreenshotEntry(std::uint64_t id);
     void ActivateHit(const IslandHit& hit);
     void OnMediaChanged();
+    // 唤醒收敛：媒体过渡落到目标态，幽灵播放态与跨睡眠 seek 回执作废
+    void OnSystemResume();
     void OnClipboardChanged();
     void OnScreenshotsChanged();
     void OnStagingChanged();
@@ -43,6 +45,10 @@ public:
     const MediaSnapshot* MediaDisplay() const;
     // 换曲交叉淡化的旧内容；不在换曲期返回 nullptr
     const MediaSnapshot* MediaSwapPrevious() const;
+    // 绘制用标题：按快照与当前语言缓存，渲染器只读不再逐帧清洗
+    const std::wstring& DisplayTitle() const { return domains_.media.display_title_; }
+    const std::wstring& SwapPreviousTitle() const { return domains_.media.swap_title_; }
+    void OnLanguageChanged();
     bool MediaPresent() const;
     bool DisplayPlaying() const;
     // 绘制用播放态：退场淡出期沿用展示快照的最后播放态，避免图标中途翻转
@@ -55,6 +61,8 @@ public:
     void SyncMediaPresence(bool animate);
     void OnFilePollTimer();
 
+private:
+    void RefreshMediaTitles();
 };
 
 }  // namespace gw

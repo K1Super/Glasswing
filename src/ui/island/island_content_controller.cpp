@@ -3,16 +3,36 @@
 #include "ui/island/island_window.h"
 
 #include "platform/media/media_snapshot_policy.h"
+#include "platform/media/media_source.h"
 #include "platform/media/media_timeline.h"
 #include "platform/storage/file_status.h"
 #include "platform/shell/shell_icon.h"
+#include "base/i18n/strings.h"
 #include "base/win_util.h"
 #include "ui/core/motion/frame_clock.h"
+#include "ui/island/island_text.h"
 
 #include <algorithm>
 #include <cmath>
 
 namespace gw {
+namespace {
+
+// 标题回退链：清洗后的标题 → 来源应用名 → 未知曲目。
+// 只在快照或语言变化时解析，绘制层直接读缓存。
+std::wstring ResolveMediaTitleForSnapshot(const MediaSnapshot* snapshot) {
+    if (snapshot == nullptr || !snapshot->available) {
+        return {};
+    }
+    std::wstring title = island_text::ResolveMediaTitle(snapshot->title, L"");
+    if (!title.empty()) {
+        return title;
+    }
+    title = MediaSourceDisplayName(snapshot->source_app);
+    return title.empty() ? std::wstring(i18n::Text(i18n::StringId::MediaUnknownTrack)) : title;
+}
+
+}  // namespace
 
 const MediaSnapshot* IslandContentController::MediaNow() const {
     return domains_.media.media_snapshot_.snapshot.get();
@@ -37,6 +57,17 @@ const MediaSnapshot* IslandContentController::MediaSwapPrevious() const {
     }
     const MediaSnapshot* previous = domains_.media.swap_snapshot_.snapshot.get();
     return previous != nullptr && previous->available ? previous : nullptr;
+}
+
+void IslandContentController::RefreshMediaTitles() {
+    domains_.media.display_title_ = ResolveMediaTitleForSnapshot(MediaDisplay());
+    domains_.media.swap_title_ = ResolveMediaTitleForSnapshot(MediaSwapPrevious());
+}
+
+void IslandContentController::OnLanguageChanged() {
+    // 标题回退链包含来源应用名与未知曲目词条：语言切换后必须就地重建缓存
+    RefreshMediaTitles();
+    host_.Invalidate();
 }
 
 bool IslandContentController::MediaPresent() const {
@@ -128,6 +159,7 @@ void IslandContentController::SyncMediaPresence(bool animate) {
         // 出现方向从文本起点接管：过渡期静态标题与收敛后的条带相位严格同源
         domains_.marquee.marquee_title_.clear();
         domains_.marquee.marquee_text_width_ = 0.0f;
+        domains_.marquee.ResetPhase(AnimationClockSeconds());
         domains_.media.content_swap_ = 1.0f;
         domains_.media.swap_snapshot_ = {};
     }
@@ -180,6 +212,8 @@ void IslandContentController::HandleTab(IslandTab tab) {
     peers_.input->CancelSeek();
     peers_.menu_controller->CloseContextMenu();
     domains_.content.tab_ = tab;
+    // 页签切换即失效键盘焦点：索引属于旧页，保留会指向错误条目
+    domains_.gesture.keyboard_index_ = -1;
     domains_.content.tab_transition_started_ = AnimationClockSeconds();
     domains_.content.tab_transition_active_ = AnimationsEnabled();
     domains_.content.scroll_velocity_ = 0.0f;
@@ -219,7 +253,7 @@ void IslandContentController::HandleClipboardClick(std::uint64_t id) {
     // 真实写回结果由工作线程回投，成功后才点亮「已复制」
     // 阻塞性：Copy 只投递写剪贴板任务，界面线程等待预算为 0；写回在工作线程完成
     if (!services_.clipboard.Copy(id)) {
-        peers_.feedback->ShowToast(L"复制失败", false);
+        peers_.feedback->ShowToast(i18n::StringId::ToastCopyFailed, false);
     }
 }
 
@@ -233,7 +267,9 @@ void IslandContentController::RemoveClipboardEntry(std::uint64_t id) {
     }
     // 阻塞性：Remove 只提交删除与索引刷新，索引写盘由 IndexWriter 在租约内异步完成
     const bool removed = services_.clipboard.Remove(id);
-    peers_.feedback->ShowToast(removed ? L"已移除" : L"移除失败", removed);
+    peers_.feedback->ShowToast(removed ? i18n::StringId::ToastRemoved
+                                       : i18n::StringId::ToastRemoveFailed,
+                               removed);
     peers_.feedback->ArmFeedbackTimer();
     if (peers_.state_machine->IsSurfaceActive()) {
         host_.Invalidate();
@@ -246,7 +282,7 @@ void IslandContentController::HandleScreenshotCopy(std::uint64_t id) {
     }
     // 阻塞性：截图复制按相对文件名投递后台写回，界面线程不读盘、不等待
     if (!services_.screenshots.Copy(id)) {
-        peers_.feedback->ShowToast(L"复制失败", false);
+        peers_.feedback->ShowToast(i18n::StringId::ToastCopyFailed, false);
     }
 }
 
@@ -260,7 +296,9 @@ void IslandContentController::RemoveScreenshotEntry(std::uint64_t id) {
     }
     // 阻塞性：Remove 只提交删除与索引刷新，回收与索引写盘均由后台承担
     const bool removed = services_.screenshots.Remove(id);
-    peers_.feedback->ShowToast(removed ? L"已删除截图" : L"删除失败", removed);
+    peers_.feedback->ShowToast(removed ? i18n::StringId::ToastScreenshotDeleted
+                                       : i18n::StringId::ToastDeleteFailed,
+                               removed);
     peers_.feedback->ArmFeedbackTimer();
     if (peers_.state_machine->IsSurfaceActive()) {
         host_.Invalidate();
@@ -279,7 +317,7 @@ void IslandContentController::ActivateHit(const IslandHit& hit) {
                 // 先落地命令，只有系统接受后才点亮乐观态：队列拒绝时不得假装已切换
                 const bool next_playing = !peers_.content_controller->DisplayPlaying();
                 if (!services_.media.TogglePlayPause()) {
-                    peers_.feedback->ShowToast(L"操作失败", false);
+                    peers_.feedback->ShowToast(i18n::StringId::ToastActionFailed, false);
                     return;
                 }
                 // 乐观反馈：图标与进度推进在点击瞬间翻转，
@@ -308,7 +346,7 @@ void IslandContentController::ActivateHit(const IslandHit& hit) {
             const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
             if (snapshot != nullptr && snapshot->can_previous && !services_.media.SkipPrevious()) {
                 // 命令未被系统接受：保持真实快照，同时给出明确失败反馈
-                peers_.feedback->ShowToast(L"切换失败", false);
+                peers_.feedback->ShowToast(i18n::StringId::ToastTrackSwitchFailed, false);
                 services_.media.Refresh();
             }
             return;
@@ -316,7 +354,7 @@ void IslandContentController::ActivateHit(const IslandHit& hit) {
         case IslandHit::Kind::Next: {
             const MediaSnapshot* snapshot = peers_.content_controller->MediaNow();
             if (snapshot != nullptr && snapshot->can_next && !services_.media.SkipNext()) {
-                peers_.feedback->ShowToast(L"切换失败", false);
+                peers_.feedback->ShowToast(i18n::StringId::ToastTrackSwitchFailed, false);
                 services_.media.Refresh();
             }
             return;
@@ -369,17 +407,17 @@ void IslandContentController::ClearList(IslandTab tab) {
     switch (tab) {
         case IslandTab::Screenshots:
             services_.screenshots.Clear();
-            peers_.feedback->ShowToast(L"已清空截图", true);
+            peers_.feedback->ShowToast(i18n::StringId::ToastScreenshotsCleared, true);
             break;
         case IslandTab::Files:
             if (services_.actions->clear_files) {
                 services_.actions->clear_files();
             }
-            peers_.feedback->ShowToast(L"已清空暂存", true);
+            peers_.feedback->ShowToast(i18n::StringId::ToastStagingCleared, true);
             break;
         case IslandTab::Clipboard:
             services_.clipboard.Clear();
-            peers_.feedback->ShowToast(L"已清空剪贴板", true);
+            peers_.feedback->ShowToast(i18n::StringId::ToastClipboardCleared, true);
             break;
         case IslandTab::Media:
             break;
@@ -447,9 +485,8 @@ void IslandContentController::OnMediaChanged() {
         domains_.media.swap_snapshot_ = previous;
         domains_.media.content_swap_ = 0.0f;
         domains_.media.content_swap_started_ = AnimationClockSeconds();
-        // 过渡期标题由静态交叉淡化承担，收敛后条带从文本起点接管
-        domains_.marquee.marquee_title_.clear();
-        domains_.marquee.marquee_text_width_ = 0.0f;
+        // 过渡期新旧标题按各自相位交叉淡化：旧标题从冻结相位退场，
+        // 新标题从起点入场；收敛后条带从新标题起点接管
     }
     // 媒体退场：保留最后一份在场快照供相位淡出，收敛到 0 时才释放
     if (before_live && !now_live) {
@@ -460,8 +497,10 @@ void IslandContentController::OnMediaChanged() {
         // 重新在场：退场残影立即作废，相位从当前值反向接续
         domains_.media.outgoing_snapshot_ = {};
     }
+    // 快照或换曲关系已更新：标题缓存只在此刻与语言切换时重建
+    RefreshMediaTitles();
     peers_.content_controller->SyncMediaPresence(peers_.state_machine->IsSurfaceActive());
-    // 封面槽目标跟随快照：播放中切歌的无封面/有封面切换必须连续过渡
+    // 身份槽封面接管目标跟随快照：播放中切歌的无封面/有封面切换必须连续过渡
     peers_.content_controller->SyncArtworkSpan(peers_.state_machine->IsSurfaceActive());
     // 播放键指示形态跟随播放态：暂停/播放切换走显式形态交接
     peers_.content_controller->SyncPlayVisual();
@@ -553,7 +592,7 @@ void IslandContentController::OnScreenshotsChanged() {
                     domains_.feedback.copied_shot_id_ = 0;
                     domains_.feedback.copied_shot_until_ = 0.0;
                 }
-                peers_.feedback->ShowToast(L"复制失败", false);
+                peers_.feedback->ShowToast(i18n::StringId::ToastCopyFailed, false);
             }
         }
     }
@@ -623,14 +662,25 @@ void IslandContentController::ApplyTokens(bool animate) {
     }
     domains_.presentation.theme_apply_deferred_ = false;
     // 灵动岛只有一套材质：胶囊、速览与展开面板共用同一表面角色，不随形态切换令牌。
-    const ThemeTokens tokens = ResolveTheme(domains_.appearance.kind_,
-                                            domains_.appearance.system_tone_,
-                                            SurfaceRole::IslandCapsule);
+    // 系统高对比开启时材质退化为系统色，状态改由字重、文案与描边承担。
+    const ThemeTokens tokens = ResolveSystemTheme(domains_.appearance.kind_,
+                                                  domains_.appearance.system_tone_,
+                                                  SurfaceRole::IslandCapsule);
     host_.ApplyThemeTokens(tokens, animate);
 }
 
 void IslandContentController::OnThemeApplied(const ThemeTokens& tokens) {
     domains_.appearance.island_ = MakeIslandPaletteView(tokens);
+}
+
+void IslandContentController::OnSystemResume() {
+    const double now = AnimationClockSeconds();
+    domains_.media.SettleAfterResume(now);
+    RefreshMediaTitles();
+    // 页签切换在睡眠期间不补间：直接收敛到目标页签的静态布局
+    domains_.content.tab_transition_active_ = false;
+    domains_.content.tab_transition_started_ = 0.0;
+    host_.Invalidate();
 }
 
 void IslandContentController::OnFilePollTimer() {

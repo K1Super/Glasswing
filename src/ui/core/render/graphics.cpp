@@ -2,9 +2,12 @@
 
 #include "base/log.h"
 #include "base/win_util.h"
+#include "ui/core/render/display_adapter_policy.h"
 #include "ui/core/theme/theme.h"
 
+#include <cstddef>
 #include <iterator>
+#include <vector>
 
 namespace gw {
 namespace {
@@ -33,6 +36,53 @@ const FormatSpec kFormatSpecs[] = {
     {10.0f, DWRITE_FONT_WEIGHT_NORMAL},
     {10.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD},
 };
+
+struct AdapterProbe {
+    std::vector<AdapterOutputBinding> bindings;
+    std::vector<Microsoft::WRL::ComPtr<IDXGIAdapter1>> adapters;
+};
+
+// 枚举适配器与其桌面输出，供纯函数按主屏输出选择设备适配器。
+// 枚举失败只返回空表，调用方退回系统默认适配器，不阻断初始化。
+AdapterProbe ProbeAdapters() {
+    AdapterProbe probe;
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) {
+        return probe;
+    }
+    const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    for (UINT index = 0;; ++index) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        const HRESULT adapter_result = factory->EnumAdapters1(index, adapter.GetAddressOf());
+        if (adapter_result == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        if (FAILED(adapter_result) || !adapter) {
+            // 枚举异常时退回系统默认适配器：继续解引用空 ComPtr 会在启动或设备恢复时崩溃
+            break;
+        }
+        bool attached = false;
+        bool is_primary = false;
+        for (UINT output_index = 0;; ++output_index) {
+            Microsoft::WRL::ComPtr<IDXGIOutput> output;
+            const HRESULT output_result = adapter->EnumOutputs(output_index, output.GetAddressOf());
+            if (output_result == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            if (FAILED(output_result) || !output) {
+                break;
+            }
+            DXGI_OUTPUT_DESC desc{};
+            if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop) {
+                attached = true;
+                is_primary = is_primary || desc.Monitor == primary;
+            }
+        }
+        probe.bindings.push_back(AdapterOutputBinding{attached, is_primary});
+        probe.adapters.push_back(adapter);
+    }
+    return probe;
+}
 
 }  // namespace
 
@@ -81,16 +131,39 @@ bool Graphics::Initialize() {
 
 bool Graphics::CreateDeviceObjects() {
     D3D_FEATURE_LEVEL feature_level{};
-    HRESULT hr = D3D11CreateDevice(nullptr,
-                                   D3D_DRIVER_TYPE_HARDWARE,
-                                   nullptr,
-                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                   kFeatureLevels,
-                                   static_cast<UINT>(std::size(kFeatureLevels)),
-                                   D3D11_SDK_VERSION,
-                                   &d3d_,
-                                   &feature_level,
-                                   nullptr);
+    // 设备绑定驱动主屏输出的适配器：混合显卡下不盲目采用系统默认适配器，
+    // GPU 切换后重建设备会重新按当前主屏输出选择
+    const AdapterProbe probe = ProbeAdapters();
+    const int adapter_index = SelectPrimaryOutputAdapter(
+        probe.bindings.data(), static_cast<int>(probe.bindings.size()));
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> chosen;
+    if (adapter_index >= 0 && static_cast<std::size_t>(adapter_index) < probe.adapters.size()) {
+        chosen = probe.adapters[static_cast<std::size_t>(adapter_index)];
+    }
+    HRESULT hr = E_FAIL;
+    if (chosen) {
+        hr = D3D11CreateDevice(chosen.Get(),
+                               D3D_DRIVER_TYPE_UNKNOWN,
+                               nullptr,
+                               D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               kFeatureLevels,
+                               static_cast<UINT>(std::size(kFeatureLevels)),
+                               D3D11_SDK_VERSION,
+                               &d3d_,
+                               &feature_level,
+                               nullptr);
+    } else {
+        hr = D3D11CreateDevice(nullptr,
+                               D3D_DRIVER_TYPE_HARDWARE,
+                               nullptr,
+                               D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               kFeatureLevels,
+                               static_cast<UINT>(std::size(kFeatureLevels)),
+                               D3D11_SDK_VERSION,
+                               &d3d_,
+                               &feature_level,
+                               nullptr);
+    }
     if (FAILED(hr)) {
         Log::Warn("硬件 D3D11 设备创建失败，尝试 WARP: " + WideToUtf8(FormatHResult(hr)));
         hr = D3D11CreateDevice(nullptr,

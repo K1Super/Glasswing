@@ -4,6 +4,8 @@
 // 写入者见 docs/top-tier-production-plan.md D3.2；协作者通过构造注入引用访问。
 #include "platform/desktop/pointer_watch.h"
 #include "platform/media/media_session.h"
+#include "base/i18n/strings.h"
+#include "ui/core/composition/composition_strip_math.h"
 #include "ui/core/motion/entrance_timeline.h"
 #include "ui/core/motion/hover_fade.h"
 #include "ui/core/motion/logo_motion.h"
@@ -70,6 +72,9 @@ private:
 // 呈现域：三态形变、入场时间线、自动隐藏位移、闲置与延迟命令。
 struct PresentationState {
     void Reset(ResetKind kind);
+    // 唤醒收敛：入场与收纳位移直接落到目标态，闲置计时重新起算；
+    // 睡眠期间不补帧，避免按睡眠时长瞬间完成或瞬间触发收纳。
+    void SettleAfterResume(double now);
 
     IslandState state_{IslandState::Compact};
     IslandState from_state_{IslandState::Compact};
@@ -92,6 +97,8 @@ struct PresentationState {
     bool visible_{false};
     bool quitting_{false};
     bool immersive_suppressed_{false};
+    // 会话冻结：锁屏、UAC 安全桌面或登录界面期间停帧、拒绝输入与计时
+    bool session_frozen_{false};
     LogoMotion logo_motion_{};
     // 拖出模态循环内到达的边沿：只入队，收口后由协调者统一结算
     DeferredQueue deferred_{};
@@ -124,6 +131,8 @@ struct GestureState {
     // 悬停条目索引：列表页为行号，暂存网格页为格子索引
     int hover_row_{-1};
     bool cursor_inside_{false};
+    // 键盘焦点索引：与 hover_row_ 同域，指针移动时让位，键盘导航时独占
+    int keyboard_index_{-1};
     float cursor_x_{0.0f};
     float cursor_y_{0.0f};
     bool hover_enter_armed_{false};
@@ -149,6 +158,8 @@ struct SignalState {
     CaptureNotice signal_notice_{};
     SignalText signal_text_{};
     SignalText signal_prev_text_{};
+    // 换手退场文案的通知来源：语言切换时据此重建上一条的当前语种文案
+    CaptureNotice signal_prev_notice_{};
     double signal_enter_started_{0.0};
     double signal_text_started_{0.0};
     float signal_resident_from_alpha_{1.0f};
@@ -185,6 +196,10 @@ struct FeedbackState {
     std::uint64_t copied_shot_id_{0};
     double copied_shot_until_{0.0};
     std::wstring toast_text_;
+    // Toast 词条来源：语言切换时按 id 重新解析文案；动态文本保持空 id
+    i18n::StringId toast_id_{i18n::StringId::Count};
+    std::size_t toast_count_{0};
+    bool toast_has_count_{false};
     bool toast_success_{false};
     double toast_started_{0.0};
     double toast_until_{0.0};
@@ -254,10 +269,16 @@ struct MarqueeStripRequest {
     bool visible{false};
     std::wstring title;
     float text_width{0.0f};
+    // 滚动窗口：左界贴住身份槽右缘、右界贴住右侧实体（常驻频谱、速览播放键）；
+    // 两端由固定淡出收束，窗口内不存在二值裁切线
     float left{0.0f};
     float top{0.0f};
     float width{0.0f};
     float height{0.0f};
+    // 静止前缀：窗口左界到文字起点的留白，与静态标题左轴一致，接管瞬间不跳字
+    float lead_dip{0.0f};
+    // 两端固定淡出宽度：合成器遮罩的唯一输入，必须为非零且不越过中线
+    float fade_dip{0.0f};
     D2D1_COLOR_F color{};
     // 媒体在场淡出：条带保持承载，由合成器视口整体调透明度，不重栅格化文字
     float opacity{1.0f};
@@ -265,15 +286,23 @@ struct MarqueeStripRequest {
 
 // 轮播域：长曲目标题测宽、条带相位与栅格缓存键。
 struct MarqueeState {
+    // 相位时钟复位：换标题或内容清空时回到起点，避免沿用上一份内容的相位。
+    void ResetPhase(double now);
+
     std::wstring marquee_title_;
     float marquee_text_width_{0.0f};
-    double marquee_started_{0.0};
+    // 标题滚动相位时钟：条带与静态回落共用同一相位；换标题归零，
+    // 冻结后从冻结值接续，周期变化按整周期折算，均不产生跳字
+    MarqueePhaseClock marquee_phase_clock_{};
+    // 本帧标题仍以静态回落参与滚动：条带未接管时保持相位推进
+    bool marquee_phase_keep_{false};
     MarqueeStripRequest marquee_request_{};
     bool marquee_content_valid_{false};
     std::wstring marquee_raster_title_;
     float marquee_raster_width_{0.0f};
     float marquee_raster_cycle_{0.0f};
     float marquee_raster_height_{0.0f};
+    float marquee_raster_lead_{0.0f};
     unsigned marquee_raster_dpi_{0};
     D2D1_COLOR_F marquee_raster_color_{};
     bool marquee_poll_armed_{false};
@@ -282,11 +311,14 @@ struct MarqueeState {
     bool marquee_strip_running_{false};
 };
 
-// 媒体域：媒体快照、在场相位、退场保留快照、换曲交接、封面槽与 seek 提交窗口。
+// 媒体域：媒体快照、在场相位、退场保留快照、换曲交接、封面接管与 seek 提交窗口。
 struct MediaState {
     // media_present/has_artwork 由协调者按当前媒体快照给出：复位即吸附，
     // 避免下一次展示带入场过渡，也不把上一次显示的残影带回来。
     void Reset(ResetKind kind, bool media_present, bool has_artwork);
+    // 唤醒收敛：在场与封面过渡直接落到目标态，跨睡眠的乐观播放与 seek 回执作废，
+    // 以重订阅后的真实会话为准；不做时间补偿，避免按睡眠时长跳变。
+    void SettleAfterResume(double now);
 
     MediaSnapshotRef media_snapshot_{};
     // 媒体不可用后用于淡出的最后一份在场快照：相位收敛到 0 时释放
@@ -303,6 +335,10 @@ struct MediaState {
     // 换曲交接进度：0 旧内容起点，1 新内容稳定；线性推进，曲线只在绘制层应用
     float content_swap_{1.0f};
     double content_swap_started_{0.0};
+    // 绘制用标题缓存：按快照与语言解析一次，避免每帧清洗与临时字符串分配
+    std::wstring display_title_;
+    std::wstring swap_title_;
+    // 封面接管身份槽的进度：0 显示徽记，1 显示封面；封面出现或消失按固定时长连续过渡
     float artwork_span_{0.0f};
     float artwork_span_target_{0.0f};
     float artwork_span_from_{0.0f};

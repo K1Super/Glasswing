@@ -5,6 +5,7 @@
 #include "ui/island/island_signal.h"
 
 #include <iostream>
+#include <memory>
 
 using namespace gw;
 
@@ -178,8 +179,46 @@ void TestContentDropMediaReset() {
     media.artwork_span_ = 0.4f;
     media.presence_ = 0.4f;
     media.Reset(ResetKind::Modal, true, true);
-    Check(media.artwork_span_ == 0.4f, "抑制复位不改动封面槽进度");
+    Check(media.artwork_span_ == 0.4f, "抑制复位不改动封面接管进度");
     Check(media.presence_ == 0.4f, "抑制复位不改动在场相位");
+
+    // 唤醒收敛：不按睡眠时长补间，幽灵播放与跨睡眠 seek 回执作废
+    MediaState resumed;
+    resumed.presence_ = 0.2f;
+    resumed.presence_target_ = 1.0f;
+    resumed.presence_handoff_ = true;
+    resumed.content_swap_ = 0.3f;
+    resumed.artwork_span_ = 0.2f;
+    resumed.artwork_span_target_ = 1.0f;
+    resumed.optimistic_active_ = true;
+    resumed.optimistic_until_ = 999.0;
+    resumed.pending_seek_seconds_ = 42.0;
+    resumed.pending_seek_until_ = 999.0;
+    resumed.outgoing_snapshot_.snapshot = std::make_shared<MediaSnapshot>();
+    resumed.SettleAfterResume(7.0);
+    Check(resumed.presence_ == 1.0f && !resumed.presence_handoff_,
+          "唤醒后在场相位直接落到目标态");
+    Check(resumed.content_swap_ == 1.0f && resumed.swap_snapshot_.snapshot == nullptr,
+          "唤醒后换曲过渡直接结束");
+    Check(resumed.artwork_span_ == 1.0f, "唤醒后封面接管进度落到目标态");
+    Check(!resumed.optimistic_active_ && resumed.optimistic_until_ == 0.0,
+          "唤醒后幽灵播放态清零");
+    Check(resumed.pending_seek_seconds_ < 0.0 && resumed.pending_seek_until_ == 0.0,
+          "唤醒后跨睡眠 seek 回执作废");
+    Check(resumed.outgoing_snapshot_.snapshot == nullptr,
+          "唤醒后释放退场保留快照");
+    Check(resumed.presence_started_ == 7.0 && resumed.artwork_span_started_ == 7.0,
+          "唤醒后过渡锚点重置为唤醒时刻");
+
+    PresentationState presentation;
+    presentation.exit_slide_pending_ = true;
+    presentation.dock_hidden_ = 0.3f;
+    presentation.dock_hidden_target_ = 1.0f;
+    presentation.idle_from_ = 1.0;
+    presentation.SettleAfterResume(9.0);
+    Check(presentation.dock_hidden_ == 1.0f, "唤醒后收纳位移落到目标态");
+    Check(!presentation.exit_slide_pending_, "唤醒后待定退场边沿作废");
+    Check(presentation.idle_from_ == 9.0, "唤醒后闲置计时重新起算");
 }
 
 void TestSignalExitStartsFromCurrentFrame() {

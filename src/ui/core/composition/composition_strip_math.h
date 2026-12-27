@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace gw {
@@ -96,6 +97,14 @@ struct MarqueeFadeStops {
     float alpha[4]{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
+// 羽化必须构成非退化边界：两端各留实心可读区，中线仍为完全不透明。
+// 条带只在羽化有效时允许上屏，退化几何一律回落静态标题，
+// 不允许以二值几何裁剪替代淡出。
+inline bool MarqueeFadeValid(float viewport_width_dip, float fade_dip) {
+    return viewport_width_dip > 0.0f && fade_dip > 0.0f &&
+           fade_dip * 2.0f < viewport_width_dip;
+}
+
 inline MarqueeFadeStops ComputeMarqueeFadeStops(float viewport_width_dip, float fade_dip) {
     MarqueeFadeStops stops;
     if (!(viewport_width_dip > 0.0f)) {
@@ -115,6 +124,115 @@ inline MarqueeFadeStops ComputeMarqueeFadeStops(float viewport_width_dip, float 
     stops.alpha[2] = 1.0f;
     stops.alpha[3] = 0.0f;
     return stops;
+}
+
+// 轮播相位按周期取模推进：条带与静态回落共用同一相位，
+// 冻结后从冻结值接续，不因呈现方式切换跳字。
+inline float MarqueePhaseAt(float anchor_phase_dip,
+                            double anchor_seconds,
+                            double now_seconds,
+                            float speed_dip_per_second,
+                            float cycle_dip) {
+    if (!(cycle_dip > 0.0f)) {
+        return 0.0f;
+    }
+    const double elapsed = std::max(0.0, now_seconds - anchor_seconds);
+    double phase = static_cast<double>(anchor_phase_dip) +
+                   elapsed * static_cast<double>(speed_dip_per_second);
+    phase = std::fmod(phase, static_cast<double>(cycle_dip));
+    if (phase < 0.0) {
+        phase += static_cast<double>(cycle_dip);
+    }
+    return std::clamp(static_cast<float>(phase), 0.0f, cycle_dip);
+}
+
+// 轮播相位时钟：条带与静态回落共用的唯一事实源。
+// 运行态按速度连续推进；冻结态保持可见值不动，恢复时从冻结值接续；
+// 周期变化（DPI/显示器档位切换）只按整周期折算，不做归零重置。
+struct MarqueePhaseClock {
+    float phase_dip{0.0f};
+    double started_seconds{0.0};
+    float cycle_dip{0.0f};
+    bool running{false};
+};
+
+inline float MarqueeClockPhaseAt(const MarqueePhaseClock& clock,
+                                 double now_seconds,
+                                 float speed_dip_per_second) {
+    if (!(clock.cycle_dip > 0.0f)) {
+        return 0.0f;
+    }
+    if (!clock.running) {
+        // 冻结时返回冻结值：冻结区间不计入位移，恢复后不产生倒退
+        return std::clamp(clock.phase_dip, 0.0f, clock.cycle_dip);
+    }
+    return MarqueePhaseAt(clock.phase_dip, clock.started_seconds, now_seconds,
+                          speed_dip_per_second, clock.cycle_dip);
+}
+
+inline void MarqueeClockFreeze(MarqueePhaseClock& clock,
+                               double now_seconds,
+                               float speed_dip_per_second) {
+    if (!clock.running) {
+        return;
+    }
+    clock.phase_dip = MarqueeClockPhaseAt(clock, now_seconds, speed_dip_per_second);
+    clock.started_seconds = now_seconds;
+    clock.running = false;
+}
+
+inline void MarqueeClockResume(MarqueePhaseClock& clock, double now_seconds) {
+    if (clock.running) {
+        return;
+    }
+    clock.started_seconds = now_seconds;
+    clock.running = true;
+}
+
+inline void MarqueeClockReset(MarqueePhaseClock& clock, double now_seconds) {
+    clock.phase_dip = 0.0f;
+    clock.started_seconds = now_seconds;
+    clock.cycle_dip = 0.0f;
+    clock.running = false;
+}
+
+// 周期重定基：DPI/显示器变化导致量化周期切换时，把当前可见相位按新周期折算。
+// 只允许整周期回绕（内容按周期重复，回绕前后画面一致），绝不把相位归零；
+// 重定基后锚点移到当前时刻，此后按新周期连续推进，不产生跳字。
+inline void MarqueeClockRebaseCycle(MarqueePhaseClock& clock,
+                                    float new_cycle_dip,
+                                    double now_seconds,
+                                    float speed_dip_per_second) {
+    if (!(new_cycle_dip > 0.0f)) {
+        clock.cycle_dip = 0.0f;
+        return;
+    }
+    if (!(clock.cycle_dip > 0.0f) || clock.cycle_dip == new_cycle_dip) {
+        clock.cycle_dip = new_cycle_dip;
+        return;
+    }
+    const float visible = MarqueeClockPhaseAt(clock, now_seconds, speed_dip_per_second);
+    double rebased =
+        std::fmod(static_cast<double>(visible), static_cast<double>(new_cycle_dip));
+    if (rebased < 0.0) {
+        rebased += static_cast<double>(new_cycle_dip);
+    }
+    clock.phase_dip = std::clamp(static_cast<float>(rebased), 0.0f, new_cycle_dip);
+    clock.started_seconds = now_seconds;
+    clock.cycle_dip = new_cycle_dip;
+}
+
+// 条带周期按物理像素取整：条带表面、合成器动画与相位时钟共用同一周期，
+// 长时间运行后静态回落与条带不会产生亚像素漂移。
+inline float QuantizeMarqueeCycleDip(float cycle_dip, unsigned dpi) {
+    if (!(cycle_dip > 0.0f)) {
+        return 0.0f;
+    }
+    const unsigned resolved_dpi = dpi > 0 ? dpi : 96;
+    const double scale = static_cast<double>(resolved_dpi) / 96.0;
+    const int pixels = std::max(1, static_cast<int>(std::llround(cycle_dip * scale)));
+    return static_cast<float>(static_cast<double>(pixels) * 96.0 /
+                              static_cast<double>(resolved_dpi));
 }
 
 }  // namespace gw

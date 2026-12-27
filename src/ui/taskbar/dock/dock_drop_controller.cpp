@@ -11,7 +11,7 @@ void DockDropController::ExternalDragEnter(std::vector<std::wstring> paths) {
     domains_.interaction.external_acceptable_ = false;
     domains_.interaction.external_insert_ = 0;
     peers_.tooltip->HideTooltip();
-    peers_.preview->DismissPreview(true);
+    peers_.preview->DismissPreview();
     if (domains_.session.menu_ != nullptr && domains_.session.menu_->open()) {
         domains_.session.menu_->Close();
     }

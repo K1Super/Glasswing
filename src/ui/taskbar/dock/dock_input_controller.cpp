@@ -135,7 +135,7 @@ void DockInputController::OnLeftButtonDown(POINT point) {
     GetCursorPos(&domains_.interaction.press_screen_);
     SetCapture(view_.window_handle());
     peers_.tooltip->HideTooltip();
-    peers_.preview->DismissPreview(true);
+    peers_.preview->DismissPreview();
     view_.Invalidate();
 }
 
@@ -244,7 +244,7 @@ void DockInputController::StartReorder() {
     domains_.interaction.hover_key_.clear();
     domains_.interaction.hover_.Set(-1);
     peers_.tooltip->HideTooltip();
-    peers_.preview->DismissPreview(true);
+    peers_.preview->DismissPreview();
     view_.RequestFrames();
     view_.Invalidate();
 }
@@ -287,7 +287,7 @@ void DockInputController::ScrollDockBy(float delta_dip) {
     domains_.layout.layout_ = ComputeDockLayout(domains_.model.model_, view_.max_width_dip(), domains_.layout.scroll_offset_);
     domains_.layout.scroll_offset_ = domains_.layout.layout_.scroll_offset;
     // 溢出滚动后图标格位整体位移，旧预览的锚点与卡片已不对应，直接收起
-    peers_.preview->DismissPreview(false);
+    peers_.preview->DismissPreview();
     view_.Invalidate();
 }
 
@@ -411,7 +411,7 @@ void DockInputController::CancelInteraction() {
     }
     domains_.interaction.releasing_capture_ = false;
     peers_.tooltip->HideTooltip();
-    peers_.preview->DismissPreview(true);
+    peers_.preview->DismissPreview();
     view_.Invalidate();
 }
 

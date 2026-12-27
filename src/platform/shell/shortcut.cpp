@@ -2,6 +2,7 @@
 
 #include "platform/runtime/async_job.h"
 #include "platform/shell/app_identity.h"
+#include "base/i18n/strings.h"
 #include "base/log.h"
 #include "base/win_util.h"
 
@@ -150,7 +151,7 @@ bool DescribeLaunchPath(const std::wstring& path, LaunchEntry* out) {
         entry.aumid.clear();
         entry.key = NormalizeAppKey({}, entry.target);
         if (entry.name.empty()) {
-            entry.name = L"文件夹";
+            entry.name = i18n::Text(i18n::StringId::FolderFallback);
         }
     } else if (extension == L".lnk") {
         const std::wstring resolved = ResolveShortcutTarget(entry.target);
@@ -181,7 +182,7 @@ bool DescribeLaunchPath(const std::wstring& path, LaunchEntry* out) {
         return false;
     }
     if (entry.name.empty()) {
-        entry.name = L"应用";
+        entry.name = i18n::Text(i18n::StringId::AppFallbackName);
     }
     *out = std::move(entry);
     return true;

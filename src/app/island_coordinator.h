@@ -49,6 +49,8 @@ private:
     std::unique_ptr<IslandImmersiveGuard> guard_;
     bool pending_open_{false};
     bool sync_guard_after_drag_out_{false};
+    // 拖出模态内收到退出请求：只登记清理待办，收口且退出仍有效时才执行
+    bool prepare_exit_after_drag_out_{false};
 };
 
 }  // namespace gw

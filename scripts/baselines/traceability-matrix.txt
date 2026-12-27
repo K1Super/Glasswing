@@ -1,0 +1,195 @@
+# 规则—验收—用例—证据矩阵（GW-DSM-001 v1.0.3 全量 191 条规则）
+# 列：规则 | 验收项 | 用例/门禁 | 证据 | 状态
+# 用例列支持：TestXxx/RunXxxTests、gate:<脚本路径>、audit:<文件路径>，多个用分号分隔。
+# 状态为未验证时，证据列必须写明「原因:」。
+GW-SCOPE-01 | ACC-V-01 | audit:src/ui/core/window/composited_window.h | 覆盖层窗口模型静态审计，系统表面不自绘 | 已验证
+GW-SCOPE-02 | ACC-V-01 | audit:src/ui/taskbar/dock/dock_window.cpp | 悬浮条只读系统任务栏几何用于避让，不隐藏不替换 | 已验证
+GW-CORE-01 | ACC-I-02 | TestConfirmSourceMoved | 外壳确认后才允许删除源文件 | 已验证
+GW-CORE-02 | ACC-E-03 | TestIndexWriter | 索引单写者与版本单调回归 | 已验证
+GW-CORE-03 | ACC-E-04 | TestWorkerThreadJoinAllBudget | 工作线程有界停机与 join 预算用例 | 已验证
+GW-CORE-04 | ACC-E-04 | TestPersistenceFailure | 退出 drain 与写失败回投用例 | 已验证
+GW-CORE-05 | ACC-I-07 | TestDeferredQueueRules | 拖出模态停帧与延迟结算穷举 | 已验证
+GW-CORE-06 | ACC-L-01 | TestStartupSmoke | 启动自愈与系统状态清理用例 | 已验证
+GW-CORE-07 | ACC-E-03 | TestScreenshotStoreReclaim | 两阶段孤儿回收不误删用例 | 已验证
+GW-CORE-08 | ACC-A-01 | RunP0PolicyTests | 键盘路由、焦点步进与 Esc 策略 | 已验证
+GW-CORE-09 | ACC-E-01 | gate:scripts/check-tokens.ps1 | 令牌字面量白名单与注册表覆盖扫描 | 已验证
+GW-CORE-10 | ACC-I-06 | TestMediaSnapshotPolicy | 媒体不可用与失败如实回退用例 | 已验证
+GW-GOV-01 | ACC-G-01 | audit:docs/design-system/glasswing-design-system.md | 语义化版本与规则编号治理条款 | 已验证
+GW-GOV-02 | ACC-G-01 | gate:scripts/check-traceability.ps1 | 矩阵强制引用规则编号与验收项 | 已验证
+GW-GOV-03 | ACC-G-01 | audit:docs/design-system/production-execution-plan.md | 自查与反方复审记录留档 | 已验证
+GW-GOV-04 | ACC-E-05 | audit:docs/design-system/production-execution-plan.md | 规范、实现与测试同批变更记录 | 已验证
+GW-GOV-05 | ACC-G-01 | audit:docs/design-system/production-execution-plan.md | 关键决策与执行方案登记 | 已验证
+GW-GOV-06 | ACC-G-02 | audit:docs/design-system/glasswing-design-system.md | 17 项 N/A 与 5 项例外登记完整 | 已验证
+GW-PHI-01 | ACC-V-01 | audit:src/ui/core/theme/theme.cpp | 装饰性令牌仅保留状态指示 | 已验证
+GW-PHI-02 | ACC-V-01 | TestThemeSingleDesign | 单一材质与单一灵动岛表面角色用例 | 已验证
+GW-PHI-03 | ACC-V-01 | TestDockIndicator | 同一运行状态同一通道表达 | 已验证
+GW-PHI-04 | ACC-I-08 | TestLayoutDpiHitMatrix | 绘制与命中几何同源矩阵 | 已验证
+GW-PHI-05 | ACC-I-02 | TestClassifyDropResult | 拖拽可取消与结果分类 | 已验证
+GW-PHI-06 | ACC-E-02 | TestDrawCallBudget | 绘制预算纯函数与穷举用例 | 已验证
+GW-PHI-07 | ACC-V-03 | TestThemeSingleDesign | 原创视觉语言与无模板化装饰审计 | 已验证
+GW-PHI-08 | ACC-V-06 | TestThemeMatrix | 主题 × DPI × 高对比冲突裁决矩阵 | 已验证
+GW-PHI-09 | ACC-E-02 | TestDrawCallBudget | 性能硬门禁独立于视觉排序 | 已验证
+GW-PHI-10 | ACC-V-01 | TestThemeMatrix | 可读性优先的令牌组合用例 | 已验证
+GW-TOK-01 | ACC-E-01 | TestThemeTokenTraversal | 语义令牌到基础映射全字段遍历 | 已验证
+GW-TOK-02 | ACC-E-01 | gate:scripts/check-tokens.ps1 | 渲染器颜色字面量白名单只减不增 | 已验证
+GW-TOK-03 | ACC-E-01 | TestThemeTokenTraversal | 34 字段唯一登记与全遍历用例 | 已验证
+GW-TOK-04 | ACC-E-01 | TestThemeTokenTraversal | 组件令牌引用语义令牌审计 | 已验证
+GW-TOK-05 | ACC-E-02 | TestMotionRoleTable | 动效与停留时间单一登记表用例 | 已验证
+GW-TOK-06 | ACC-V-05 | audit:src/ui/core/window/composited_window.cpp | 层序与置顶调用集中审计 | 已验证
+GW-TOK-07 | ACC-I-08 | TestLayoutDpiHitMatrix | 绘制矩形与命中矩形同源矩阵 | 已验证
+GW-TOK-08 | ACC-E-01 | gate:scripts/check-tokens.ps1 | 字面量、注册表、孤儿视图与主题覆盖扫描 | 已验证
+GW-TOK-09 | ACC-E-01 | gate:scripts/check-tokens.ps1 | 令牌校验注册为 ctest 门禁 | 已验证
+GW-THM-01 | ACC-V-06 | TestThemeMatrix | 四主题只改语义映射的矩阵用例 | 已验证
+GW-THM-02 | ACC-I-05 | TestThemeTransition | 主题切换不重建窗口与状态清理用例 | 已验证
+GW-THM-03 | ACC-V-06 | TestThemeMatrix | 切换后表面—前景配对重验 | 已验证
+GW-THM-04 | ACC-V-06 | TestMatteFallback | 透明关闭时哑光回退用例 | 已验证
+GW-THM-05 | ACC-A-05 | TestHighContrastTokens | 高对比重解析纯函数用例 | 已验证
+GW-MOT-01 | ACC-E-02 | TestMotionRoleTable | 四档角色区间与名称唯一性用例 | 已验证
+GW-MOT-01a | ACC-E-01 | gate:scripts/check-tokens.ps1 | 模块私有时长字面量扫描 | 已验证
+GW-MOT-02 | ACC-I-07 | TestMotionRoleTable | 动效只解释状态变化的角色表 | 已验证
+GW-MOT-03 | ACC-I-07 | TestHoverFade | 透明度与短位移优先的交互过渡用例 | 已验证
+GW-MOT-04 | ACC-E-02 | TestMotionRoleTable | 同类过渡复用同一参数 | 已验证
+GW-MOT-05 | ACC-I-07 | TestHoverFade | 反转从当前值接续用例 | 已验证
+GW-MOT-06 | ACC-I-07 | TestMarqueeDpiPhaseContinuity | DPI 变化相位连续与收束用例 | 已验证
+GW-MOT-07 | ACC-I-07 | TestEntranceTimeline | 面板生长与提示恒定尺寸用例 | 已验证
+GW-MOT-08 | ACC-I-03 | TestOverlayPlacement | 锚定弹层越界翻转用例 | 已验证
+GW-MOT-09 | ACC-A-05 | TestMotionRoleTable | 减弱动效降级路径用例 | 已验证
+GW-MOT-10 | ACC-A-05 | TestFrameContinuity | 频谱帧连续性避免高频闪烁 | 已验证
+GW-MOT-11 | ACC-E-03 | TestDrawCallBudget | 帧预算与热路径显式分配点门禁、标题缓存 | 已验证
+GW-MOT-12 | ACC-I-01 | TestPressEffectReplay | 图标强调只一次短促用例 | 已验证
+GW-MOT-13 | ACC-I-07 | TestSignalFormatting | 动效缺失时信息完整用例 | 已验证
+GW-MOT-14 | ACC-I-05 | TestSignalAndFeedbackReset | 卸载与关闭时停止动画并释放 | 已验证
+GW-MOT-15 | ACC-I-07 | TestDeferredQueueRules | 拖出停帧与收口补绘穷举 | 已验证
+GW-MOT-16 | ACC-I-07 | TestDeferredQueueRules | 停帧边沿优先级穷举 | 已验证
+GW-MOT-17 | ACC-I-07 | TestMarqueeDpiPhaseContinuity | 条带与静态回落单相位用例 | 已验证
+GW-MOT-18 | ACC-I-07 | TestMarqueeStrip | 条带羽化失败回落静态省略号 | 已验证
+GW-MOT-19 | ACC-E-02 | TestMarqueeStrip | 条带指数退避重建用例 | 已验证
+GW-COL-01 | ACC-V-02 | TestThemeBaseline | 纯白或中性深色底、无暖白审计 | 已验证
+GW-COL-02 | ACC-V-02 | TestThemeBaseline | 灰阶三通道相等用例 | 已验证
+GW-COL-03 | ACC-V-06 | TestContrastMath | 文字与 UI 对比度下限用例 | 已验证
+GW-COL-03a | ACC-V-06 | TestContrastMath | 黑白极端合成基准对比度穷举 | 已验证
+GW-COL-04 | ACC-V-03 | audit:src/ui/core/theme/theme.cpp | 危险语义用状态红文字直陈审计 | 已验证
+GW-COL-05 | ACC-V-06 | TestThemeMatrix | 悬停、选中、按压分层用例 | 已验证
+GW-COL-06 | ACC-A-04 | TestDockIndicator | 运行状态非颜色通道用例 | 已验证
+GW-MAT-01 | ACC-V-01 | TestThemeSingleDesign | 单一材质语义与灵动岛唯一表面 | 已验证
+GW-MAT-02 | ACC-V-03 | TestThemeSingleDesign | 发丝边定义形状、按钮无阴影审计 | 已验证
+GW-MAT-03 | ACC-V-01 | audit:src/ui/core/window/composited_window.cpp | DWM 区域模糊与窗口同形审计 | 已验证
+GW-MAT-04 | ACC-V-06 | TestMatteFallback | 模糊失败回退哑光用例 | 已验证
+GW-MAT-05 | ACC-V-04 | TestThemeSingleDesign | 图标无对比底片审计 | 已验证
+GW-TYP-01 | ACC-V-05 | audit:src/ui/core/render/graphics.cpp | 单一宽体字族创建审计 | 已验证
+GW-TYP-02 | ACC-V-05 | TestThemeSingleDesign | TextStyle 字阶与字重角色审计 | 已验证
+GW-TYP-03 | ACC-V-05 | TestMarqueeStrip | 单行省略号裁剪与失败回退用例 | 已验证
+GW-TYP-04 | ACC-V-05 | TestMediaTimeline | 时间与进度格式化不跳动用例 | 已验证
+GW-TYP-05 | ACC-A-06 | TestMediaTextAndProgress | 原因:混排字形测量与字体回退依赖 DWrite 实机字体环境，当前只覆盖标题清洗与字符保留 | 未验证
+GW-TYP-06 | ACC-A-06 | TestPseudoLocalization | 文案扩展与伪本地化用例 | 已验证
+GW-ICO-01 | ACC-V-04 | audit:resources/glasswing.ico | 单色透明图标资源审计 | 已验证
+GW-ICO-02 | ACC-V-04 | audit:resources/glasswing-logo-64.png | 多尺寸清晰度资源审计 | 已验证
+GW-ICO-03 | ACC-A-03 | TestAccessibilityFirstBatch | 图标按钮可访问名称描述用例 | 已验证
+GW-SPC-01 | ACC-E-01 | gate:scripts/check-metrics.ps1 | 布局常量集中在度量头文件扫描 | 已验证
+GW-SPC-02 | ACC-I-08 | TestLayoutDpiHitMatrix | 命中与绘制同源矩阵 | 已验证
+GW-SPC-03 | ACC-I-08 | TestDockPreviewMatrix | 24 DIP 最小命中与任务栏格位用例 | 已验证
+GW-SPC-04 | ACC-I-08 | TestSurfaceOffsetMapping | 图集偏移按 DPI 折算用例 | 已验证
+GW-SPC-05 | ACC-I-08 | TestLayoutDpiHitMatrix | 主屏 DPI 与工作区变化重算矩阵 | 已验证
+GW-CMP-01 | ACC-V-01 | TestThemeSingleDesign | 共享基元统一实现审计 | 已验证
+GW-CMP-02 | ACC-I-01 | TestDockIndicator | 状态正交轴组合用例 | 已验证
+GW-CMP-03 | ACC-I-01 | TestHoverFade | 按下捕获、移出取消用例 | 已验证
+GW-CMP-04 | ACC-I-01 | audit:src/ui/island/island_input.cpp | 光标语义与拖拽期普通箭头审计 | 已验证
+GW-CMP-05 | ACC-I-07 | TestDockIndicator | 处理中不改变宽度用例 | 已验证
+GW-CMP-06 | ACC-I-07 | TestDockIndicator | 选中、展开、当前项语义区分用例 | 已验证
+GW-CMP-07 | ACC-I-05 | TestSignalAndFeedbackReset | 卸载停止动画与释放用例 | 已验证
+GW-CMP-08 | ACC-V-05 | TestThemeTokenTraversal | 组合声明全覆盖审计 | 已验证
+GW-LAY-01 | ACC-I-03 | TestLayerStack | 区域、交互、反馈与渲染层建模用例 | 已验证
+GW-LAY-02 | ACC-I-03 | TestOverlayArbiter | 同父层单子层与菜单链深度用例 | 已验证
+GW-LAY-03 | ACC-I-03 | TestIslandClickAway | 层外点击只关闭并消费用例 | 已验证
+GW-LAY-04 | ACC-I-03 | TestLayerStack | 反馈层位于内容之上、瞬时层之下 | 已验证
+GW-LAY-05 | ACC-I-03 | TestOverlayArbiter | 非本层提示抑制用例 | 已验证
+GW-LAY-06 | ACC-I-03 | TestDragGhostLayout | 拖拽影像不接收指针审计 | 已验证
+GW-LAY-07 | ACC-I-03 | TestDeferredQueueRules | 原生层冻结输入与计时用例 | 已验证
+GW-LAY-08 | ACC-I-03 | TestLayerStack | 子层到父层关闭顺序用例 | 已验证
+GW-LAY-09 | ACC-I-03 | TestPreviewFirstFrameRatio | 预览宿主置顶与同帧撤下用例 | 已验证
+GW-LAY-10 | ACC-I-03 | TestIslandClickAway | 全局钩子加轮询兜底用例 | 已验证
+GW-ST-01 | ACC-I-01 | TestDockIndicator | 状态通道组合优先级用例 | 已验证
+GW-ST-02 | ACC-A-02 | RunP0PolicyTests | 焦点独立通道与步进回退用例 | 已验证
+GW-ST-03 | ACC-I-01 | TestDockIndicator | 禁用不显示悬停与按下用例 | 已验证
+GW-ST-04 | ACC-I-01 | TestDockIndicator | 选中填充与错误描边优先级用例 | 已验证
+GW-ST-05 | ACC-I-07 | TestMediaSnapshotPolicy | 加载不清空既有内容用例 | 已验证
+GW-ST-06 | ACC-V-05 | TestThemeTokenTraversal | 状态组合矩阵逐项声明审计 | 已验证
+GW-INP-01 | ACC-I-03 | TestLayerStack | 输入不穿透无关层用例 | 已验证
+GW-INP-02 | ACC-I-04 | RunP0PolicyTests | 键盘分发顺序用例 | 已验证
+GW-INP-03 | ACC-I-08 | TestLayoutDpiHitMatrix | 自栈顶向下命中分发矩阵 | 已验证
+GW-INP-04 | ACC-A-02 | RunP0PolicyTests | 焦点限制与关闭回退用例 | 已验证
+GW-INP-05 | ACC-I-04 | RunP0PolicyTests | 快捷键注册与屏蔽用例 | 已验证
+GW-INP-06 | ACC-I-05 | audit:src/app/app.cpp | 系统键与手势不可拦截审计 | 已验证
+GW-INP-07 | ACC-I-03 | TestIslandInteractions | 滚轮优先级与边界不穿透用例 | 已验证
+GW-INP-08 | ACC-I-03 | TestClassifyRowDrag | 拖拽期间抑制提示与展开用例 | 已验证
+GW-INP-09 | ACC-I-05 | TestMediaSubscriptionPolicy | 异步代际与过期响应丢弃用例 | 已验证
+GW-GES-01 | ACC-I-01 | TestIslandInteractions | 指针巡检看门狗用例 | 已验证
+GW-GES-02 | ACC-I-01 | TestIslandInteractions | 离开再进入才允许再次悬停用例 | 已验证
+GW-GES-03 | ACC-I-02 | TestClassifyRowDrag | 位移阈值区分点击与拖拽用例 | 已验证
+GW-GES-04 | ACC-I-01 | TestDockLayout | 点击、双击与右键语义用例 | 已验证
+GW-GES-05 | ACC-I-01 | TestIslandClickAway | 空白点击关闭与菜单手势不误关用例 | 已验证
+GW-ESC-01 | ACC-I-04 | RunP0PolicyTests | Esc 判定顺序穷举 | 已验证
+GW-ESC-02 | ACC-I-04 | RunP0PolicyTests | 全表面 Esc 可关闭用例 | 已验证
+GW-ESC-03 | ACC-I-04 | RunP0PolicyTests | 关闭动画期间不叠加与焦点回退 | 已验证
+GW-DRG-01 | ACC-I-02 | TestClassifyRowDrag | 可拖拽控件类型归属用例 | 已验证
+GW-DRG-02 | ACC-I-02 | TestClassifyDropResult | 源快照与放置结果分类用例 | 已验证
+GW-DRG-03 | ACC-I-02 | TestFileDropDataObject | 只读缓存取图与离屏兜底用例 | 已验证
+GW-DRG-04 | ACC-I-02 | TestStoredStreamMediumOwnership | 引用计数介质独立 AddRef 用例 | 已验证
+GW-DRG-05 | ACC-I-02 | TestConfirmSourceMoved | Move 确认在工作线程与源保留用例 | 已验证
+GW-DRG-06 | ACC-I-02 | TestClassifyDropResult | 全程普通箭头与释放后表达结果 | 已验证
+GW-DRG-07 | ACC-I-02 | TestClassifyDropResult | 拖入临时切页与恢复用例 | 已验证
+GW-DRG-08 | ACC-A-01 | TestClipboardRowText | 键盘移动与剪切粘贴替代路径用例 | 已验证
+GW-CLN-01 | ACC-I-05 | TestSignalAndFeedbackReset | 统一清理入口用例 | 已验证
+GW-CLN-02 | ACC-I-05 | TestContentDropMediaReset | 清理顺序不颠倒用例 | 已验证
+GW-CLN-03 | ACC-I-05 | TestDeferredQueueRules | 清理失败不阻断其他步骤用例 | 已验证
+GW-CLN-04 | ACC-I-05 | TestDeferredQueueRules | 遮挡期边沿延迟结算穷举 | 已验证
+GW-LC-01 | ACC-L-01 | TestPresentationReset | 进入必有退出与清理用例 | 已验证
+GW-LC-02 | ACC-L-02 | TestContentDropMediaReset | 跨域事件由协调者结算用例 | 已验证
+GW-LC-03 | ACC-L-01 | TestWorkerThreadLifecycle | 每域生命周期状态机用例 | 已验证
+GW-A11Y-01 | ACC-A-01 | RunP0PolicyTests | 原因:岛内已补 Ctrl+Alt+Space 热键与焦点滚动，但任务栏与预览窗口键盘通道（LC-L5-05/T1.15 等）因不抢前台产品决策尚未实现，等待产品裁决 | 未验证
+GW-A11Y-01a | ACC-A-01 | RunP0PolicyTests | 原因:键盘路径表含任务栏行，任务栏键盘通道未实现，无法逐行闭环 | 未验证
+GW-A11Y-02 | ACC-A-05 | TestThemeMatrix | 原因:键盘焦点复用悬停填充，尚无独立 2 DIP 焦点环；预览与任务栏焦点通道未实现 | 未验证
+GW-A11Y-03 | ACC-A-02 | RunP0PolicyTests | 焦点限制栈顶层与关闭回退 | 已验证
+GW-A11Y-04 | ACC-A-01 | RunP0PolicyTests | 无键盘陷阱与聚焦停止轮播用例 | 已验证
+GW-A11Y-05 | ACC-A-03 | TestAccessibilityFirstBatch | 第一批页签、条目、菜单、关闭描述 | 已验证
+GW-A11Y-06 | ACC-A-06 | TestAccessibilityFirstBatch | 原因:第二批与第三批 UIA（任务栏、预览、暂存、动态播报）未交付，按例外 E-02 分批推进 | 未验证
+GW-A11Y-07 | ACC-A-03 | TestAccessibilityFirstBatch | 纯数据描述与 WM_GETOBJECT 静态清单用例 | 已验证
+GW-A11Y-08 | ACC-A-04 | TestContrastMath | 文字、图标、焦点环对比度下限 | 已验证
+GW-A11Y-09 | ACC-A-04 | TestDockIndicator | 信息不依赖颜色的运行状态用例 | 已验证
+GW-A11Y-10 | ACC-A-05 | TestMotionRoleTable | 减弱动效停用循环指示用例 | 已验证
+GW-A11Y-11 | ACC-A-05 | TestThemeMatrix | 高对比系统色退化矩阵 | 已验证
+GW-A11Y-12 | ACC-A-06 | TestLayoutDpiHitMatrix | 原因:文本 200% 缩放依赖实机字体设置，当前只覆盖 DPI 折算与布局重排 | 未验证
+GW-A11Y-13 | ACC-A-01 | TestDockPreviewMatrix | 24×24 DIP 最小命中矩阵 | 已验证
+GW-A11Y-14 | ACC-A-01 | TestClipboardRowText | 拖拽非拖拽替代路径用例 | 已验证
+GW-A11Y-15 | ACC-A-01 | RunP0PolicyTests | 全局热键不占系统组合与冲突提示 | 已验证
+GW-A11Y-16 | ACC-A-05 | TestDockIndicator | 原因:任务栏图标格无法获得键盘焦点，焦点态等价悬停仅覆盖预览卡与暂存格 | 未验证
+GW-I18N-01 | ACC-A-06 | TestSentinelAndEntries | 单一词条表与渲染器零字面量审计 | 已验证
+GW-I18N-02 | ACC-A-06 | TestSentinelAndEntries;gate:scripts/check-i18n-literals.ps1 | 哨兵完整性与中文字面量基线 | 已验证
+GW-I18N-03 | ACC-A-06 | TestLanguagePreference | 跟随系统/中文/English 解析用例 | 已验证
+GW-I18N-04 | ACC-A-06 | TestLanguagePersistence | 全局广播与偏好持久化用例 | 已验证
+GW-I18N-05 | ACC-A-06 | TestPseudoLocalization | 切换后重测与布局重排用例 | 已验证
+GW-I18N-06 | ACC-A-06 | TestPseudoLocalization | +40% 长文案不裁切关键操作用例 | 已验证
+GW-I18N-07 | ACC-A-06 | TestLanguagePreference | 数字、时间与时长格式化不拼接用例 | 已验证
+GW-I18N-08 | ACC-A-06 | audit:docs/design-system/glasswing-design-system.md | RTL 登记 N/A N-07，未声称支持 | 已验证
+GW-I18N-09 | ACC-A-06 | TestSentinelAndEntries | 状态文案直陈结果与下一步审计 | 已验证
+GW-I18N-10 | ACC-A-06 | TestClipboardRowText | 提示文案与真实结果一致用例 | 已验证
+GW-I18N-11 | ACC-A-06 | gate:scripts/check-i18n-literals.ps1 | 三批迁移字面量单调下降基线 | 已验证
+GW-I18N-12 | ACC-A-06 | gate:scripts/check-i18n-literals.ps1;TestSentinelAndEntries | 哨兵、计数与伪本地化注册为 ctest | 已验证
+GW-SEC-01 | ACC-E-03 | TestClipboardTextPolicy | 剪贴板文本本地处理与上限用例 | 已验证
+GW-SEC-02 | ACC-E-03 | TestClipboardHistoryLifecycle | 排除标记与清空后不恢复用例 | 已验证
+GW-SEC-03 | ACC-I-05 | TestMenuLifetimeToken | 清空全部二次确认与保留期入口用例 | 已验证
+GW-SEC-04 | ACC-E-03 | audit:docs/design-system/glasswing-design-system.md | 环境采样登记 N/A N-13，无采样实现 | 已验证
+GW-SEC-05 | ACC-E-03 | audit:src/base/log.cpp | 日志与转储不含正文审计 | 已验证
+GW-SEC-06 | ACC-I-02 | TestFileDropDataObject | 拖放格式与大小校验用例 | 已验证
+GW-SEC-07 | ACC-L-01 | RunP0PolicyTests | UAC/安全桌面冻结输入与计时用例 | 已验证
+GW-SEC-08 | ACC-L-01 | TestStartupSmoke | 退出与崩溃恢复不留系统状态用例 | 已验证
+GW-PERF-01 | ACC-E-02 | TestDrawCallBudget | 帧循环、绘制调用与表面预算声明用例 | 已验证
+GW-PERF-02 | ACC-E-02 | TestShouldContinueFrame | 帧停止条件八布尔穷举 | 已验证
+GW-PERF-03 | ACC-E-03 | gate:scripts/check-allocations.ps1 | 热路径显式分配点只减不增；隐式容器分配另行审查 | 已验证
+GW-PERF-04 | ACC-E-03 | gate:scripts/check-allocations.ps1 | 分配点允许清单与版本绑定 | 已验证
+GW-PERF-05 | ACC-E-04 | TestDrawFailurePolicy | 失败域最小重建策略用例 | 已验证
+GW-PERF-06 | ACC-E-04 | TestDrawFailureScope | 设备丢失按域重建与退避用例 | 已验证
+GW-PERF-07 | ACC-E-04 | TestSurfaceCapacityAcrossDpiAndMorph | DPI 变化重算表面容量用例 | 已验证
+GW-PERF-08 | ACC-E-02 | TestShouldContinueFrame | 静止场景停帧与隐藏不绘制穷举 | 已验证
+GW-ACC-01 | ACC-G-01 | gate:scripts/check-traceability.ps1 | 矩阵覆盖率 100% 并注册 ctest | 已验证
+GW-ACC-02 | ACC-G-01 | gate:scripts/check-traceability.ps1 | 未验证项显式登记且必须写明原因 | 已验证

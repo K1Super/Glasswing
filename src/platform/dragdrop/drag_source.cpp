@@ -335,6 +335,10 @@ public:
 
     // 取消与落下只认 OLE 传入的键状态：自行采样会与拖拽循环跟踪的状态脱节
     HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape_pressed, DWORD key_state) override {
+        // 外部中断优先于键状态：锁屏或安全桌面出现后键状态不再可靠
+        if (cancelled_.load(std::memory_order_relaxed)) {
+            return DRAGDROP_S_CANCEL;
+        }
         if (escape_pressed != FALSE) {
             return DRAGDROP_S_CANCEL;
         }
@@ -350,9 +354,13 @@ public:
         return S_OK;
     }
 
+    // 只置位取消标记并保留引用计数语义：不在这里触碰 OLE 对象
+    void RequestCancel() { cancelled_.store(true, std::memory_order_relaxed); }
+
 private:
     ~FileDropSource() = default;
 
+    std::atomic<bool> cancelled_{false};
     std::atomic<ULONG> references_{1};
 };
 
@@ -504,6 +512,8 @@ struct DragOutSession::Impl {
     // 规范化副本仅用于 DROPFILES，避免与存储层的全等比较失配
     std::vector<std::wstring> paths;
     ComPtr<FileDropDataObject> object;
+    // 拖放源随会话常驻：外部中断经 Cancel 置位，OLE 下一次查询即收敛为取消
+    ComPtr<FileDropSource> source;
 };
 
 Microsoft::WRL::ComPtr<IDataObject> CreateFileDropData(const std::vector<std::wstring>& paths) {
@@ -516,21 +526,26 @@ DragOutSession::DragOutSession(std::vector<std::wstring> paths)
     : impl_(std::make_unique<Impl>()) {
     impl_->paths = std::move(paths);
     impl_->object.Attach(new FileDropDataObject(impl_->paths));
+    impl_->source.Attach(new FileDropSource());
 }
 
 DragOutSession::~DragOutSession() = default;
+
+void DragOutSession::Cancel() {
+    if (impl_ && impl_->source) {
+        impl_->source->RequestCancel();
+    }
+}
 
 DragOutResult DragOutSession::Run(const ImageRef& drag_image, POINT drag_offset) {
     if (impl_->paths.empty()) {
         return DragOutResult::Failed;
     }
-    ComPtr<IDropSource> source;
-    source.Attach(new FileDropSource());
     if (drag_image && drag_image->width > 0 && drag_image->height > 0) {
         InjectDragImage(impl_->object.Get(), *drag_image, drag_offset);
     }
     DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
-    const HRESULT hr = DoDragDrop(impl_->object.Get(), source.Get(), effect, &effect);
+    const HRESULT hr = DoDragDrop(impl_->object.Get(), impl_->source.Get(), effect, &effect);
     // 只分类回执：原数据的确认与删除属于跨进程收尾，
     // 一律延迟到调用方的工作线程执行，界面线程在 Run 返回后立即恢复
     return ClassifyDropResult(hr, effect);

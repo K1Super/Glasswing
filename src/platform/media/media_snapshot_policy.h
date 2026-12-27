@@ -31,7 +31,7 @@ inline bool MediaSnapshotSameContent(const MediaSnapshot& left, const MediaSnaps
 }
 
 // 曲目身份是否变化：只有标题、歌手或来源应用变化才启动内容交叉淡化。
-// 封面指针变化由封面槽相位负责，不能重复触发内容交接。
+// 封面指针变化由身份槽封面接管相位负责，不能重复触发内容交接。
 inline bool MediaContentIdentityChanged(const MediaSnapshot& left,
                                         const MediaSnapshot& right) {
     return left.title != right.title || left.artist != right.artist ||

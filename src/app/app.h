@@ -15,6 +15,7 @@
 #include "platform/desktop/shell_environment.h"
 #include "platform/storage/staging_store.h"
 #include "platform/desktop/window_catalog.h"
+#include "base/i18n/language.h"
 #include "platform/runtime/async_job.h"
 #include "ui/core/render/graphics.h"
 #include "ui/core/theme/theme.h"
@@ -70,10 +71,26 @@ private:
     void Shutdown();
     void OnPollTimer();
     void SetAppearance(ThemeKind kind);
+    // 语言源切换：写偏好、更新全局语言源，再广播本进程全部顶层窗口重绘
+    void SetLanguage(i18n::LanguagePreference preference);
+    void BroadcastLanguageChanged();
     void BeginExit();
     void RebuildDock();
     void SetDockVisible(bool visible);
     void ShowTrayMenu();
+    // 会话冻结：锁屏与安全桌面期间停帧、关闭浮层并拒绝输入
+    void SetSessionFrozen(bool frozen);
+    // 唤醒自愈：重订阅媒体、重建目录与图标、收敛灵动岛与任务栏瞬态
+    void OnSystemResume();
+    void HandleGlobalKey(UINT vk, bool shift);
+    // 纯键盘入口：注册 Ctrl+Alt+Space 并切换面板；失败时给出可见提示
+    void RegisterGlobalHotkey();
+    void UnregisterGlobalHotkey();
+    void ToggleIslandKeyboardEntry();
+    bool InputDesktopAccessible() const;
+    void InstallKeyboardHook();
+    void RemoveKeyboardHook();
+    static LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam);
 
     // 跨模块转发：模块只依赖 App 注入的服务与这些窄接口，避免模块间互相包含。
     bool GuardPresent() const;
@@ -107,6 +124,15 @@ private:
     bool media_event_armed_{false};
     // 自愈重查是否已布防：同时只保留一个闹钟，后到的请求不推迟先到的截止时刻
     bool media_recover_armed_{false};
+    // 会话冻结信号：锁屏与输入桌面不可访问任一成立即冻结
+    bool session_locked_{false};
+    bool desktop_accessible_{true};
+    bool session_frozen_{false};
+    HHOOK keyboard_hook_{nullptr};
+    bool hotkey_registered_{false};
+    // 运行标记与上次异常退出状态
+    std::wstring crash_marker_path_;
+    bool crash_recovered_{false};
 
     Graphics graphics_;
     Preferences preferences_;

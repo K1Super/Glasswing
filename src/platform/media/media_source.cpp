@@ -1,5 +1,7 @@
 #include "platform/media/media_source.h"
 
+#include "base/i18n/strings.h"
+
 #include <algorithm>
 #include <cwctype>
 
@@ -8,29 +10,29 @@ namespace {
 
 struct SourceMapping {
     const wchar_t* token;
-    const wchar_t* display;
+    i18n::StringId name;
 };
 
 // 命中顺序即优先级：先匹配更具辨识度的来源标识，再回退到通用清理。
 // token 为小写子串，覆盖浏览器、系统播放器与常见音乐客户端。
 constexpr SourceMapping kSources[] = {
-    {L"microsoftedge", L"Microsoft Edge"},
-    {L"msedge", L"Microsoft Edge"},
-    {L"zunemusic", L"媒体播放器"},
-    {L"windowsmediaplayer", L"Windows Media Player"},
-    {L"chrome", L"Google Chrome"},
-    {L"firefox", L"Mozilla Firefox"},
-    {L"spotify", L"Spotify"},
-    {L"cloudmusic", L"网易云音乐"},
-    {L"netease", L"网易云音乐"},
-    {L"qqmusic", L"QQ 音乐"},
-    {L"kugou", L"酷狗音乐"},
-    {L"kuwo", L"酷我音乐"},
-    {L"bilibili", L"哔哩哔哩"},
-    {L"potplayer", L"PotPlayer"},
-    {L"foobar", L"foobar2000"},
-    {L"aimp", L"AIMP"},
-    {L"vlc", L"VLC"},
+    {L"microsoftedge", i18n::StringId::MediaAppEdge},
+    {L"msedge", i18n::StringId::MediaAppEdge},
+    {L"zunemusic", i18n::StringId::MediaAppMediaPlayer},
+    {L"windowsmediaplayer", i18n::StringId::MediaAppWindowsMediaPlayer},
+    {L"chrome", i18n::StringId::MediaAppChrome},
+    {L"firefox", i18n::StringId::MediaAppFirefox},
+    {L"spotify", i18n::StringId::MediaAppSpotify},
+    {L"cloudmusic", i18n::StringId::MediaAppNetEase},
+    {L"netease", i18n::StringId::MediaAppNetEase},
+    {L"qqmusic", i18n::StringId::MediaAppQQMusic},
+    {L"kugou", i18n::StringId::MediaAppKugou},
+    {L"kuwo", i18n::StringId::MediaAppKuwo},
+    {L"bilibili", i18n::StringId::MediaAppBilibili},
+    {L"potplayer", i18n::StringId::MediaAppPotPlayer},
+    {L"foobar", i18n::StringId::MediaAppFoobar},
+    {L"aimp", i18n::StringId::MediaAppAimp},
+    {L"vlc", i18n::StringId::MediaAppVlc},
 };
 
 std::wstring LowerCase(const std::wstring& value) {
@@ -97,7 +99,7 @@ std::wstring MediaSourceDisplayName(const std::wstring& app_user_model_id) {
     const std::wstring lowered = LowerCase(app_user_model_id);
     for (const SourceMapping& mapping : kSources) {
         if (lowered.find(mapping.token) != std::wstring::npos) {
-            return mapping.display;
+            return i18n::Text(mapping.name);
         }
     }
     return GenericSourceName(app_user_model_id);
@@ -109,7 +111,7 @@ std::wstring MediaSecondaryLabel(const std::wstring& artist,
         return artist;
     }
     const std::wstring source = MediaSourceDisplayName(app_user_model_id);
-    return source.empty() ? std::wstring(L"系统媒体") : source;
+    return source.empty() ? std::wstring(i18n::Text(i18n::StringId::MediaAppSystem)) : source;
 }
 
 }  // namespace gw

@@ -35,7 +35,8 @@ bool IslandMarquee::StripReady() {
 
 bool IslandMarquee::MarqueeStripStable() const {
     // 条带只在稳定胶囊/速览态接管标题：形变、入场退场、复制截图提示、
-    // 自动收起位移与拖出模态期间一律由整片绘制路径负责
+    // 自动收起位移与拖出模态期间由相位感知的静态回落承接同一相位，
+    // 呈现方式切换不跳字
     return domains_.presentation.visible_ && !domains_.presentation.immersive_suppressed_ && host_.interactive() &&
            !domains_.presentation.entrance_.active() && !domains_.presentation.exit_slide_pending_ && !domains_.presentation.morphing_ &&
            (domains_.presentation.state_ == IslandState::Compact || domains_.presentation.state_ == IslandState::Peek) &&
@@ -45,8 +46,10 @@ bool IslandMarquee::MarqueeStripStable() const {
 
 HRESULT IslandMarquee::DrawCompositorLayers(Painter& painter) {
     CompositorSurface* surface = host_.compositor_surface();
+    const double now = AnimationClockSeconds();
     if (surface == nullptr) {
         domains_.marquee.marquee_strip_running_ = false;
+        FreezePhase(now);
         return S_OK;
     }
     HRESULT result = S_OK;
@@ -57,6 +60,10 @@ HRESULT IslandMarquee::DrawCompositorLayers(Painter& painter) {
     } else {
         surface->HideStrip();
         domains_.marquee.marquee_strip_running_ = false;
+        // 本帧没有静态相位回落意图（无标题/后端不可用/被提示接管）时冻结相位
+        if (!domains_.marquee.marquee_phase_keep_) {
+            FreezePhase(now);
+        }
     }
     UpdateMarqueePoll();
     return result;
@@ -85,10 +92,15 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
         // 条带表面分配失败属于条带后端失败：降级静态呈现，不升级为整窗设备重建
         surface->FailStrip();
         domains_.marquee.marquee_strip_running_ = false;
+        ResetPhase(AnimationClockSeconds());
         return S_OK;
     }
     const float cycle_dip = static_cast<float>(copy_px) * 96.0f / dpi_value;
     const float strip_height_dip = static_cast<float>(height_px) * 96.0f / dpi_value;
+    const double now = AnimationClockSeconds();
+    // 条带周期与相位时钟共用同一取整结果，长时间滚动不产生漂移；
+    // DPI 变化引起的周期切换只重定基，不重置可见相位
+    RetunePhaseCycle(cycle_dip, now);
     const bool title_changed = !domains_.marquee.marquee_content_valid_ ||
                                domains_.marquee.marquee_raster_title_ != request.title ||
                                domains_.marquee.marquee_raster_cycle_ != cycle_dip;
@@ -96,6 +108,7 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
     const bool content_dirty =
         created || title_changed || domains_.marquee.marquee_raster_width_ != request.text_width ||
         domains_.marquee.marquee_raster_height_ != request.height || domains_.marquee.marquee_raster_dpi_ != dpi ||
+        domains_.marquee.marquee_raster_lead_ != request.lead_dip ||
         !SameDrawColor(domains_.marquee.marquee_raster_color_, request.color);
     if (content_dirty) {
         ID2D1DeviceContext* context = nullptr;
@@ -121,13 +134,15 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
         context->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         const bool bound = painter.BeginFrame(context, host_.graphics_generation());
         if (bound) {
-            // 三份同相内容：每份起点等于单份像素宽折算的 DIP，与动画位移严格闭合
+            // 三份同相内容按静止前缀整体右移：每份起点等于前缀加单份像素宽折算的 DIP，
+            // 与动画位移严格闭合，接管瞬间与静态标题左轴重合
             for (int copy = 0; copy < kMarqueeStripCopies; ++copy) {
-                const float left = cycle_dip * static_cast<float>(copy);
+                const float left =
+                    request.lead_dip + cycle_dip * static_cast<float>(copy);
                 painter.DrawText(request.title, TextStyle::BodyStrong, request.color,
                                  {left, 0.0f, left + request.text_width, request.height},
                                  DWRITE_TEXT_ALIGNMENT_LEADING,
-                                 DWRITE_PARAGRAPH_ALIGNMENT_FAR, false);
+                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
             }
         }
         context->Release();
@@ -156,26 +171,20 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
         domains_.marquee.marquee_raster_width_ = request.text_width;
         domains_.marquee.marquee_raster_cycle_ = cycle_dip;
         domains_.marquee.marquee_raster_height_ = request.height;
+        domains_.marquee.marquee_raster_lead_ = request.lead_dip;
         domains_.marquee.marquee_raster_dpi_ = dpi;
         domains_.marquee.marquee_raster_color_ = request.color;
     }
-    // 相位只由标题身份与时钟决定：换曲时锚点已在登记阶段重置，
-    // 其余任何中断（形变、提示、拖出、面板开合）恢复后都从当前相位接续，不跳回起点
-    float start_phase = 0.0f;
-    const double cycle_value = static_cast<double>(cycle_dip);
-    if (cycle_value > 0.0) {
-        const double elapsed = std::max(0.0, AnimationClockSeconds() - domains_.marquee.marquee_started_);
-        start_phase = static_cast<float>(
-            std::fmod(elapsed * metric::kIslandMarqueeSpeedDipPerSecond, cycle_value));
-        start_phase = std::clamp(start_phase, 0.0f, cycle_dip);
-    }
+    // 相位由标题身份与统一相位时钟决定：换曲时已归零，
+    // 其余中断冻结后从冻结值接续，条带与静态回落切换不跳字
+    const float start_phase = PresentationPhaseDip(now);
     CompositorStrip::Frame frame;
     frame.viewport_left = request.left;
     frame.viewport_top = request.top;
     frame.viewport_width = request.width;
     frame.viewport_height = request.height;
     frame.corner_radius = 0.0f;
-    frame.fade_dip = PeekTitleFadeDip(request.width);
+    frame.fade_dip = request.fade_dip;
     frame.cycle_dip = cycle_dip;
     frame.strip_width_dip = cycle_dip * static_cast<float>(kMarqueeStripCopies);
     frame.strip_height_dip = strip_height_dip;
@@ -188,15 +197,31 @@ HRESULT IslandMarquee::ApplyMarqueeStrip(Painter& painter) {
             // 已在当前相位起播：条带占据标题，整片路径不再绘制文字
             domains_.marquee.marquee_strip_running_ = true;
             domains_.marquee.marquee_static_repaint_ = false;
+            if (restart) {
+                // 起播相位成为新的时钟锚点：条带动画与静态相位从同一点推进；
+                // 周期切换时该值已是重定基后的可见相位，不属于归零重置
+                MarqueePhaseClock& clock = domains_.marquee.marquee_phase_clock_;
+                clock.phase_dip = start_phase;
+                clock.started_seconds = now;
+                clock.running = true;
+            } else {
+                EnsurePhaseRunning(now);
+            }
             break;
         case CompositorStrip::ApplyResult::Skipped:
-            // 前置条件不满足（几何退化或后端未就绪）：本帧静态呈现，后端保持可用
+            // 前置条件不满足（几何退化）：本帧由静态回落按当前相位继续呈现；
+            // 若本帧没有静态相位意图，则冻结相位等待下一次接续
             domains_.marquee.marquee_strip_running_ = false;
+            if (!domains_.marquee.marquee_phase_keep_) {
+                FreezePhase(now);
+            }
             break;
         case CompositorStrip::ApplyResult::Failed:
-            // 真正的合成失败：标记后端失败并交给退避重建，降级为静态省略号
+            // 真正的合成失败：标记后端失败并交给退避重建，降级为静态省略号；
+            // 相位归零与省略号起点对齐，避免重建前后的位置跳变
             surface->FailStrip();
             domains_.marquee.marquee_strip_running_ = false;
+            ResetPhase(now);
             break;
     }
     return S_OK;
@@ -213,7 +238,7 @@ void IslandMarquee::UpdateMarqueePoll() {
     if (domains_.marquee.marquee_static_repaint_) {
         domains_.marquee.marquee_static_repaint_ = false;
         // 本帧条带未真正呈现：按最短间隔补一拍，让标题立即回落为静态省略号
-        ArmMarqueePoll(island_timers::kStripFactoryPollMs);
+        ArmMarqueePoll(island_timers::kStripRepaintPollMs);
         return;
     }
     const CompositorStrip::Load load = surface->strip_load();
@@ -227,6 +252,7 @@ void IslandMarquee::UpdateMarqueePoll() {
         return;
     }
     if (load == CompositorStrip::Load::Pending) {
+        // 遮罩工厂编译中：标题此刻由静态省略号承担，只按短间隔查询加载态
         ArmMarqueePoll(island_timers::kStripFactoryPollMs);
         return;
     }
@@ -261,51 +287,131 @@ void IslandMarquee::StopMarqueePoll() {
 }
 
 void IslandMarquee::CompensateMarqueeFreeze(double now) {
+    (void)now;
     if (!domains_.signal.signal_marquee_frozen_) {
         return;
     }
-    const double paused = now - domains_.signal.marquee_freeze_started_;
-    if (paused > 0.0) {
-        // 冻结期间相位停在冻结起点，恢复时把暂停时长补回起点以保持连续
-        domains_.marquee.marquee_started_ += paused;
-    }
+    // 条带停止时相位已经冻结；这里只清冻结标志，恢复从冻结值接续，
+    // 不再用时间补偿把相位推到后台空转后的位置
     domains_.signal.signal_marquee_frozen_ = false;
     domains_.signal.marquee_freeze_started_ = 0.0;
+}
+
+float IslandMarquee::PresentationPhaseDip(double now) const {
+    return MarqueeClockPhaseAt(domains_.marquee.marquee_phase_clock_, now,
+                               metric::kIslandMarqueeSpeedDipPerSecond);
+}
+
+bool IslandMarquee::PhaseAwareTitleReady(const std::wstring& title,
+                                         float static_span,
+                                         float viewport_width) {
+    if (!AnimationsEnabled() || domains_.marquee.marquee_title_ != title ||
+        !(domains_.marquee.marquee_text_width_ > 0.0f)) {
+        return false;
+    }
+    if (!MarqueeTitleOverflows(domains_.marquee.marquee_text_width_, static_span)) {
+        return false;
+    }
+    if (!MarqueeFadeValid(viewport_width, PeekTitleFadeDip(viewport_width))) {
+        return false;
+    }
+    return StripReady();
+}
+
+float IslandMarquee::StaticTitleWidth() const {
+    return domains_.marquee.marquee_text_width_;
+}
+
+float IslandMarquee::StaticCycleDip() const {
+    return domains_.marquee.marquee_phase_clock_.cycle_dip;
+}
+
+void IslandMarquee::FreezePhase(double now) {
+    MarqueeClockFreeze(domains_.marquee.marquee_phase_clock_, now,
+                       metric::kIslandMarqueeSpeedDipPerSecond);
+}
+
+void IslandMarquee::ResetPhase(double now) {
+    domains_.marquee.ResetPhase(now);
+}
+
+void IslandMarquee::EnsurePhaseRunning(double now) {
+    MarqueeClockResume(domains_.marquee.marquee_phase_clock_, now);
+}
+
+void IslandMarquee::RetunePhaseCycle(float cycle_dip, double now) {
+    MarqueeClockRebaseCycle(domains_.marquee.marquee_phase_clock_, cycle_dip, now,
+                            metric::kIslandMarqueeSpeedDipPerSecond);
 }
 
 void IslandMarquee::BeginFrame() {
     // 条带请求每帧重新登记：本帧未显式登记即视为不显示条带
     domains_.marquee.marquee_request_ = {};
     domains_.marquee.marquee_static_repaint_ = false;
+    domains_.marquee.marquee_phase_keep_ = false;
 }
 
 bool IslandMarquee::RegisterFrameRequest(Painter& painter,
                                         const std::wstring& title,
-                                        float text_left,
-                                        float text_span,
-                                        const RectF& title_band,
+                                        const RectF& viewport,
+                                        float lead,
+                                        float static_span,
                                         float content,
                                         bool freeze_marquee,
                                         float opacity) {
     if (!freeze_marquee && domains_.marquee.marquee_title_ != title) {
-        // 曲目变化：重新测宽并从起点开始条带滚动，长标题循环展示
+        // 曲目变化：重新测宽并从起点开始滚动，长标题循环展示
         domains_.marquee.marquee_title_ = title;
         domains_.marquee.marquee_text_width_ = painter.MeasureText(title, TextStyle::BodyStrong);
-        domains_.marquee.marquee_started_ = AnimationClockSeconds();
+        ResetPhase(AnimationClockSeconds());
     }
     const float measured_width =
         freeze_marquee && domains_.marquee.marquee_title_ != title
             ? painter.MeasureText(title, TextStyle::BodyStrong)
             : domains_.marquee.marquee_text_width_;
     if (freeze_marquee) {
-        // 提示期冻结：静态快照由整片路径绘制，不登记条带请求
+        // 提示/换曲/在场交接期：标题由整片路径按冻结相位呈现，不登记条带请求
+        FreezePhase(AnimationClockSeconds());
         return false;
     }
-    const bool overflow = AnimationsEnabled() && measured_width > text_span + 1.0f;
-    // 标题只能由合成器条带滚动：稳定形态且条带就绪时接管，
-    // 形变/入场/提示等过渡期与条带不可用时一律由整片路径绘制静态省略号
+    if (domains_.presentation.dock_hidden_ >= 0.999f) {
+        // 完全收进顶端边缘条后标题不可见：相位停在离开位置，
+        // 再唤出时从同一点继续，不因后台空转时间产生位移
+        FreezePhase(AnimationClockSeconds());
+        return false;
+    }
+    // 溢出判据以静态标题带宽度为准：静态放不下就必须滚动，
+    // 避免出现“超出静态带宽却达不到滚动门槛”的永久省略区间
+    const float span = std::max(0.0f, viewport.width());
+    const float clamped_lead = std::clamp(lead, 0.0f, span);
+    const bool overflow =
+        AnimationsEnabled() && MarqueeTitleOverflows(measured_width, static_span);
+    // 羽化必须与视口几何同时成立：无效时标题走静态省略号，
+    // 避免二值硬裁上屏或补拍轮询空转
+    const float fade = PeekTitleFadeDip(span);
+    if (!MarqueeFadeValid(span, fade)) {
+        FreezePhase(AnimationClockSeconds());
+        return false;
+    }
+    const bool strip_ready = StripReady();
+    // 相位推进条件：长标题、动效开启、条带后端就绪。条带未接管
+    // （形变、自动收起、入场退场、提示交接）时由相位感知的静态回落继续呈现，
+    // 因此这里保持相位推进，而不是把时间锚点留在后台空转。
+    if (!overflow || !strip_ready) {
+        FreezePhase(AnimationClockSeconds());
+        return false;
+    }
+    const unsigned dpi = host_.monitor_dpi() > 0 ? host_.monitor_dpi() : 96;
+    const double now = AnimationClockSeconds();
+    // DPI/显示器档位切换只重定基周期与相位：可见偏移保持不变，绝不归零
+    RetunePhaseCycle(QuantizeMarqueeCycleDip(measured_width + metric::kIslandMarqueeGapDip, dpi),
+                     now);
+    EnsurePhaseRunning(now);
+    domains_.marquee.marquee_phase_keep_ = true;
+    // 标题只能由合成器条带或相位一致的静态回落呈现：稳定形态且条带就绪时接管，
+    // 其余过渡期由整片路径按同一相位绘制
     const bool owns = MarqueeStripOwnsTitle(overflow, AnimationsEnabled(),
-                                            MarqueeStripStable(), StripReady());
+                                            MarqueeStripStable(), strip_ready);
     if (!owns) {
         return false;
     }
@@ -313,10 +419,12 @@ bool IslandMarquee::RegisterFrameRequest(Painter& painter,
     request.visible = true;
     request.title = title;
     request.text_width = measured_width;
-    request.left = text_left;
-    request.top = title_band.top;
-    request.width = text_span;
-    request.height = title_band.height();
+    request.left = viewport.left;
+    request.top = viewport.top;
+    request.width = span;
+    request.height = viewport.height();
+    request.lead_dip = clamped_lead;
+    request.fade_dip = fade;
     request.color = ScaleAlpha(domains_.appearance.island_.text_primary, content);
     // 媒体退场期条带继续承载标题，整体透明度由合成器视口承担，不重栅格化文字
     request.opacity = std::clamp(opacity, 0.0f, 1.0f);
@@ -336,10 +444,12 @@ void IslandMarquee::OnStripPollTimer() {
     if (load == CompositorStrip::Load::Failed) {
         if (surface->AdvanceStripRetry(true)) {
             // 退避到点：在定时器里重建条带层，避免渲染过程中改动视觉树；
-            // 旧表面内容随层释放，必须让下一次绘制重新栅格化
+            // 旧表面内容随层释放，必须让下一次绘制重新栅格化。
+            // 相位归零与静态省略号起点对齐，重建接管时不跳字。
             domains_.marquee.marquee_content_valid_ = false;
             domains_.marquee.marquee_strip_running_ = false;
-            ArmMarqueePoll(island_timers::kStripFactoryPollMs);
+            ResetPhase(AnimationClockSeconds());
+            ArmMarqueePoll(island_timers::kStripRepaintPollMs);
             host_.Invalidate();
             return;
         }
@@ -356,7 +466,7 @@ void IslandMarquee::OnStripPollTimer() {
         return;
     }
     if (load == CompositorStrip::Load::Ready) {
-        // 工厂就绪：补一拍重绘，条带在该次绘制里接管标题
+        // 后端可用：补一拍重绘，条带在该次绘制里接管标题
         host_.Invalidate();
     }
 }

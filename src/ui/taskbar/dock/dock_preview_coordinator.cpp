@@ -60,9 +60,9 @@ void DockPreviewCoordinator::ShowHoverContent() {
     }
 }
 
-void DockPreviewCoordinator::DismissPreview(bool immediate) {
+void DockPreviewCoordinator::DismissPreview() {
     if (domains_.session.preview_ != nullptr) {
-        domains_.session.preview_->Dismiss(immediate);
+        domains_.session.preview_->Dismiss();
     }
 }
 
@@ -84,7 +84,7 @@ void DockPreviewCoordinator::ReanchorPreview() {
     }
     const DockCell* cell = CellForModel(domains_.interaction.hover_model_);
     if (cell == nullptr) {
-        DismissPreview(false);
+        DismissPreview();
         return;
     }
     domains_.session.preview_->Reanchor(PreviewAnchor(domains_.interaction.hover_model_), view_.icon_screen_rect(*cell));

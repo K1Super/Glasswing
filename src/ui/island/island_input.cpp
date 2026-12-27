@@ -3,7 +3,10 @@
 #include "ui/island/island_input.h"
 #include "ui/island/island_window.h"
 
+#include "base/i18n/strings.h"
 #include "base/win_util.h"
+#include "platform/media/media_timeline.h"
+#include "ui/core/window/input_policy.h"
 #include "ui/core/motion/frame_clock.h"
 #include "ui/island/island_click_away.h"
 
@@ -20,6 +23,7 @@ bool PointIn(const RectF& rect, float x, float y) {
 }  // namespace
 
 void IslandInput::ClearInteraction() {
+    domains_.gesture.keyboard_index_ = -1;
     const bool captured = GetCapture() == host_.window_handle();
     domains_.gesture.pressed_ = false;
     domains_.gesture.pressed_hit_ = {};
@@ -61,7 +65,10 @@ IslandHit IslandInput::ResolveHit(float x, float y) const {
         input.media_can_toggle = snapshot->can_toggle;
         input.media_can_previous = snapshot->can_previous;
         input.media_can_next = snapshot->can_next;
-        input.media_can_seek = snapshot->can_seek;
+        // 时长未知的直播流不开放 seek：进度语义与绘制层共用同一解析函数
+        input.media_can_seek =
+            ResolveMediaProgress(snapshot->duration_seconds > 0.0, snapshot->can_seek)
+                .seekable;
     }
     IslandHit hit = HitTestIsland(input);
     if (hit.kind == IslandHit::Kind::None && domains_.presentation.state_ == IslandState::Expanded &&
@@ -469,7 +476,7 @@ bool IslandInput::OnLeftButtonUp(POINT point) {
         } else {
             // 系统未接受跳转：进度条保持真实位置，并明确提示失败
             domains_.media.pending_seek_seconds_ = -1.0;
-            peers_.feedback->ShowToast(L"跳转失败", false);
+            peers_.feedback->ShowToast(i18n::StringId::ToastSeekFailed, false);
         }
         host_.Invalidate();
         return true;
@@ -520,6 +527,18 @@ void IslandInput::OnMouseMove(POINT point) {
     const float y = static_cast<float>(point.y) * 96.0f / unit;
     domains_.gesture.cursor_x_ = x;
     domains_.gesture.cursor_y_ = y;
+    // 指针接管悬停通道：键盘焦点让位，避免两套高亮同时存在
+    domains_.gesture.keyboard_index_ = -1;
+    // Esc 收起后的抑制只针对原位置：明显移动后解除，允许重新悬停展开
+    if (domains_.gesture.peek_suppressed_ && domains_.gesture.hover_intent_valid_) {
+        const float dx = x - domains_.gesture.hover_intent_x_;
+        const float dy = y - domains_.gesture.hover_intent_y_;
+        const float threshold = metric::kIslandHoverJitterDip * 4.0f;
+        if (dx * dx + dy * dy > threshold * threshold) {
+            domains_.gesture.peek_suppressed_ = false;
+            domains_.gesture.hover_intent_valid_ = false;
+        }
+    }
     // 捕获期间窗口仍会收到窗口外的移动坐标，指针是否在岛内必须以客户区判定，
     // 否则拖出窗口后 cursor_inside_ 会一直为真，影响关闭后的悬停抑制
     RECT client{};
@@ -676,6 +695,9 @@ void IslandInput::OnMouseMove(POINT point) {
 }
 
 void IslandInput::OnMouseLeave() {
+    // 指针离开即解除 Esc 收起后的悬停抑制，下次进入允许重新展开
+    domains_.gesture.peek_suppressed_ = false;
+    domains_.gesture.keyboard_index_ = -1;
     if (domains_.presentation.immersive_suppressed_ || !domains_.presentation.visible_) {
         domains_.gesture.top_hot_zone_ = false;
         domains_.gesture.cursor_inside_ = false;
@@ -904,6 +926,46 @@ void IslandInput::OnHoverAuditTimer() {
             SetTimer(host_.window_handle(), island_timers::kHoverEnter, island_timing::kPeekIntentMs, nullptr);
         }
     }
+}
+
+void IslandInput::MoveKeyboardFocus(int delta) {
+    if (domains_.presentation.state_ != IslandState::Expanded) {
+        return;
+    }
+    const int count = peers_.content_controller->ItemCountFor(domains_.content.tab_);
+    const int next = input::StepFocus(domains_.gesture.keyboard_index_, count, delta);
+    if (next < 0) {
+        domains_.gesture.keyboard_index_ = -1;
+        return;
+    }
+    domains_.gesture.keyboard_index_ = next;
+    // 键盘焦点复用悬停通道：暂存格与列表行都按 hover_row_ 绘制选中背景，
+    // 指针进入时由 OnMouseMove 清空本索引，两种输入不叠加两套高亮
+    domains_.gesture.hover_row_ = next;
+    domains_.gesture.hover_id_ = -1;
+    domains_.gesture.hover_.Reset();
+    // 焦点必须始终可见：按行几何把滚动偏移夹取到包含该条目的最小位移，
+    // 键盘步进不做平滑追赶，避免焦点先越过视口再滚回
+    const IslandLayout layout = peers_.geometry->CurrentLayout();
+    float* target = peers_.geometry->ScrollTarget(domains_.content.tab_);
+    const float max_scroll = peers_.geometry->MaxScrollFor(domains_.content.tab_);
+    const float scroll = ScrollToRevealRow(
+        next, layout.columns, layout.row_height, layout.row_gap, layout.list.height(),
+        *target, max_scroll);
+    if (std::abs(scroll - *target) > 0.01f) {
+        *target = scroll;
+        *peers_.geometry->ScrollValue(domains_.content.tab_) = scroll;
+        domains_.content.scroll_velocity_ = 0.0f;
+    }
+    host_.Invalidate();
+}
+
+void IslandInput::ActivateKeyboardFocus() {
+    if (domains_.presentation.state_ != IslandState::Expanded ||
+        domains_.gesture.keyboard_index_ < 0) {
+        return;
+    }
+    peers_.menu_controller->OpenKeyboardMenu();
 }
 
 }  // namespace gw

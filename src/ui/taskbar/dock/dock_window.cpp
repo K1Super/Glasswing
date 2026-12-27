@@ -8,6 +8,7 @@
 #include "base/win_util.h"
 #include "ui/core/motion/frame_clock.h"
 #include "ui/core/motion/motion.h"
+#include "ui/core/motion/resume_policy.h"
 #include "ui/core/render/painter.h"
 #include "ui/taskbar/dock/dock_preview.h"
 
@@ -169,7 +170,8 @@ private:
 
 DockWindow::DockWindow(Graphics& graphics, DockHost& host, IconCache& icons,
                        ShellEnvironmentCache& environment, ThemeKind kind, Tone system_tone)
-    : CompositedWindow(graphics, kDockClass, ResolveTheme(kind, system_tone, SurfaceRole::Dock)),
+    : CompositedWindow(graphics, kDockClass,
+                       ResolveSystemTheme(kind, system_tone, SurfaceRole::Dock)),
       services_{host, icons, environment},
       renderer_(domains_, *this, services_, peers_),
       animator_(domains_, *this, services_, peers_),
@@ -260,11 +262,21 @@ bool DockWindow::dragging() const { return domains_.interaction.dragging_; }
 
 const std::wstring& DockWindow::drag_key() const { return domains_.interaction.drag_key_; }
 
-void DockWindow::RequestFrames() { StartFrames(); }
+void DockWindow::RequestFrames() {
+    if (session_frozen_) {
+        return;
+    }
+    StartFrames();
+}
 
 void DockWindow::StopFrames() { CompositedWindow::StopFrames(); }
 
-void DockWindow::Invalidate() { Refresh(); }
+void DockWindow::Invalidate() {
+    if (session_frozen_) {
+        return;
+    }
+    Refresh();
+}
 
 void DockWindow::ApplyGeometry() { ApplyWindowBounds(); }
 
@@ -332,21 +344,22 @@ void DockWindow::SetAppearance(ThemeKind kind, Tone system_tone, bool animate) {
     domains_.appearance.kind_ = kind;
     domains_.appearance.system_tone_ = system_tone;
     const ThemeTokens dock =
-        ResolveTheme(domains_.appearance.kind_, domains_.appearance.system_tone_,
-                     SurfaceRole::Dock);
+        ResolveSystemTheme(domains_.appearance.kind_, domains_.appearance.system_tone_,
+                           SurfaceRole::Dock);
     SetThemeTokens(dock, animate);
     // 菜单、提示与预览都是同一任务栏的浮层：各自按角色解析，绘制层不做主题判断。
+    // 系统高对比开启时全部退化为同一套系统色材质。
     if (domains_.session.menu_ != nullptr) {
         domains_.session.menu_->SetThemeTokens(
-            ResolveTheme(kind, system_tone, SurfaceRole::Menu), animate);
+            ResolveSystemTheme(kind, system_tone, SurfaceRole::Menu), animate);
     }
     if (domains_.session.tooltip_ != nullptr) {
         domains_.session.tooltip_->SetThemeTokens(
-            ResolveTheme(kind, system_tone, SurfaceRole::Tooltip), animate);
+            ResolveSystemTheme(kind, system_tone, SurfaceRole::Tooltip), animate);
     }
     if (domains_.session.preview_ != nullptr) {
         domains_.session.preview_->SetThemeTokens(
-            ResolveTheme(kind, system_tone, SurfaceRole::Preview), animate);
+            ResolveSystemTheme(kind, system_tone, SurfaceRole::Preview), animate);
     }
 }
 
@@ -521,6 +534,10 @@ bool DockWindow::IsInteractive(POINT client) const {
 }
 
 void DockWindow::Draw(Painter& painter, float width_dip, float height_dip) {
+    // 冻结期间任何同步 Refresh 都不得提交画面
+    if (session_frozen_) {
+        return;
+    }
     renderer_.Draw(painter, width_dip, height_dip);
 }
 
@@ -697,6 +714,68 @@ EntranceSpec DockEntranceSpec() {
     return spec;
 }
 
+bool DockWindow::PreviewOpen() const {
+    return domains_.session.preview_ != nullptr && domains_.session.preview_->occupying();
+}
+
+void DockWindow::ClosePreview() {
+    // Esc 关闭后必须抑制同一图标的重开：指针仍停在图标上，否则下一次巡检又弹出
+    if (domains_.session.preview_ != nullptr) {
+        domains_.session.preview_->SuppressCurrent();
+    }
+    preview_coordinator_.DismissPreview();
+}
+
+void DockWindow::SetSessionFrozen(bool frozen) {
+    if (session_frozen_ == frozen) {
+        return;
+    }
+    session_frozen_ = frozen;
+    if (frozen) {
+        preview_coordinator_.DismissPreview();
+        tooltip_controller_.HideTooltip();
+        StopFrames();
+        return;
+    }
+    RequestFrames();
+    Refresh();
+}
+
+void DockWindow::OnSystemResume() {
+    // 唤醒不做时间补帧：瞬态动画直接落位、速度归零，悬停按真实光标重算，
+    // 避免按睡眠时长瞬间完成入场/宽度动画或残留放大速度。
+    // 只有进行中的瞬态才写入，闲置状态不产生无意义的指示赋值。
+    float max_velocity = 0.0f;
+    for (const float velocity : domains_.layout.magnify_velocity_) {
+        max_velocity = std::max(max_velocity, std::abs(velocity));
+    }
+    const ResumeSettlement plan = ResolveResumeSettlement(
+        domains_.layout.width_animating_, domains_.layout.entrance_.active(),
+        domains_.interaction.launch_animating_, max_velocity > 0.0001f);
+    if (plan.snap_width) {
+        domains_.layout.width_animating_ = false;
+        domains_.layout.width_current_ = domains_.layout.width_target_;
+    }
+    if (plan.stop_entrance) {
+        domains_.layout.entrance_.Stop();
+    }
+    if (plan.clear_launch) {
+        domains_.interaction.launch_animating_ = false;
+        domains_.interaction.launch_model_ = -1;
+        domains_.interaction.launch_key_.clear();
+    }
+    if (plan.zero_velocity) {
+        domains_.layout.magnify_velocity_.assign(domains_.model.model_.apps.size(), 0.0f);
+    }
+    domains_.appearance.logo_motion_.Reset();
+    if (plan.refresh_hover) {
+        RefreshHoverFromCursor();
+    }
+    if (plan.refresh_model) {
+        Refresh();
+    }
+}
+
 void DockWindow::ShowAnimated() {
     if (domains_.interaction.shown_) {
         return;
@@ -739,7 +818,7 @@ void DockWindow::HideAnimated(float time_scale) {
     domains_.layout.width_animating_ = false;
     domains_.layout.width_current_ = domains_.layout.width_target_;
     domains_.appearance.logo_motion_.Reset();
-    preview_coordinator_.DismissPreview(true);
+    preview_coordinator_.DismissPreview();
     input_.CancelInteraction();
     tooltip_controller_.HideTooltip();
     if (domains_.session.menu_ != nullptr && domains_.session.menu_->open()) {

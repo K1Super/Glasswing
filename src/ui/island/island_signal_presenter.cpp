@@ -150,6 +150,7 @@ void IslandSignalPresenter::EnqueueSignal(const CaptureNotice& notice, double no
                 return;
             }
             const SignalFrame frame = SampleSignalActive(peers_.signal_presenter->SignalActiveInputAt(now));
+            domains_.signal.signal_prev_notice_ = domains_.signal.signal_notice_;
             domains_.signal.signal_prev_text_ = domains_.signal.signal_text_;
             domains_.signal.signal_prev_title_alpha_ = frame.title_alpha;
             domains_.signal.signal_prev_detail_alpha_ = frame.detail_alpha;
@@ -181,6 +182,7 @@ void IslandSignalPresenter::EnqueueSignal(const CaptureNotice& notice, double no
             domains_.signal.signal_interacted_ = false;
             domains_.signal.signal_notice_ = notice;
             domains_.signal.signal_text_ = next_text;
+            domains_.signal.signal_prev_notice_ = {};
             domains_.signal.signal_prev_text_ = {};
             domains_.signal.signal_prev_title_alpha_ = 0.0f;
             domains_.signal.signal_prev_detail_alpha_ = 0.0f;
@@ -221,6 +223,7 @@ void IslandSignalPresenter::PumpSignal(double now) {
 void IslandSignalPresenter::BeginEntering(const CaptureNotice& notice, double now) {
     domains_.signal.signal_notice_ = notice;
     domains_.signal.signal_text_ = FormatSignal(notice);
+    domains_.signal.signal_prev_notice_ = {};
     domains_.signal.signal_prev_text_ = {};
     domains_.signal.signal_prev_title_alpha_ = 0.0f;
     domains_.signal.signal_prev_detail_alpha_ = 0.0f;
@@ -256,6 +259,7 @@ void IslandSignalPresenter::ResumeFromExit(const CaptureNotice& notice, double n
     const bool animate = AnimationsEnabled();
     const SignalFrame exit_frame =
         SampleSignalExit(static_cast<float>(now - domains_.signal.signal_exit_started_), domains_.signal.signal_exit_start_, animate);
+    domains_.signal.signal_prev_notice_ = domains_.signal.signal_notice_;
     domains_.signal.signal_prev_text_ = domains_.signal.signal_text_;
     domains_.signal.signal_prev_title_alpha_ = exit_frame.title_alpha;
     domains_.signal.signal_prev_detail_alpha_ = exit_frame.detail_alpha;
@@ -314,6 +318,7 @@ void IslandSignalPresenter::FinishSignal(double now) {
     domains_.signal.signal_phase_ = SignalPhase::Idle;
     domains_.signal.signal_notice_ = {};
     domains_.signal.signal_text_ = {};
+    domains_.signal.signal_prev_notice_ = {};
     domains_.signal.signal_prev_text_ = {};
     domains_.signal.signal_prev_title_alpha_ = 0.0f;
     domains_.signal.signal_prev_detail_alpha_ = 0.0f;
@@ -477,6 +482,17 @@ void IslandSignalPresenter::ClearSignal() {
     // 字段清单由信号域自复位维护；这里只补条带冻结补偿这一跨域副作用
     domains_.signal.Reset(ResetKind::Compact);
     peers_.marquee->CompensateMarqueeFreeze(AnimationClockSeconds());
+}
+
+void IslandSignalPresenter::OnLanguageChanged() {
+    // 提示胶囊可见期间切换语言：当前文案与换手中的上一条文案都按通知来源重解析
+    if (domains_.signal.signal_phase_ == SignalPhase::Idle) {
+        return;
+    }
+    domains_.signal.signal_text_ = FormatSignal(domains_.signal.signal_notice_);
+    if (!domains_.signal.signal_prev_text_.title.empty()) {
+        domains_.signal.signal_prev_text_ = FormatSignal(domains_.signal.signal_prev_notice_);
+    }
 }
 
 double IslandSignalPresenter::NextSignalDeadline() const {

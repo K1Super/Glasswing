@@ -11,6 +11,20 @@ namespace gw::app_support {
 
 unsigned RemainingMs(uint64_t deadline);
 
+// 退出前清理时机：拖出模态期间只登记待办，等拖动收口后才允许修改条带与轮询；
+// 若退出在收口前被取消，收口时不再执行清理，保持界面原状。
+struct ExitCleanupPlan {
+    bool run_now{false};
+    bool defer{false};
+};
+
+constexpr ExitCleanupPlan PlanExitCleanup(bool drag_out_active, bool exiting) {
+    if (drag_out_active) {
+        return ExitCleanupPlan{false, true};
+    }
+    return ExitCleanupPlan{exiting, false};
+}
+
 // 安装器与卸载器以 --quit 请求常驻实例正常退出：
 // 走窗口消息完成完整关闭流程，覆盖或删除文件前不会残留进程占用。
 bool HasQuitArgument();

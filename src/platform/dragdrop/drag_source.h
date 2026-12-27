@@ -63,6 +63,10 @@ public:
     // 返回 DoDragDrop 的原始分类结果；Move 只代表目标声明了移动效果。
     DragOutResult Run(const ImageRef& drag_image, POINT drag_offset);
 
+    // 外部中断（锁屏、UAC、Explorer 重启）请求取消：只置位取消标记，
+    // 由 OLE 线程在下一次 QueryContinueDrag 收敛为取消；仅限界面线程调用。
+    void Cancel();
+
     // 目标是否声明了"未优化移动完成"：Move 收尾时源端删除义务的判据
     bool MoveAcknowledged() const;
 

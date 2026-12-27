@@ -209,6 +209,27 @@ IslandPalette MakeIslandPaletteView(const ThemeTokens& tokens);
 // 纯函数解析：同一输入必须得到同一令牌；不含任何运行时采样或推断。
 ThemeTokens ResolveTheme(ThemeKind kind, Tone system_tone, SurfaceRole role);
 
+// 高对比系统色快照：唯一来源为 Windows 系统颜色，作为纯函数输入。
+// 来源清单：COLOR_WINDOW（背景）、COLOR_WINDOWTEXT（主墨）、COLOR_GRAYTEXT（次级墨）；
+// 系统高亮色不参与映射——高对比下状态不以背景填色表达，避免与固定图标或墨色冲突。
+struct HighContrastColors {
+    bool enabled{false};
+    D2D1_COLOR_F window{};
+    D2D1_COLOR_F window_text{};
+    D2D1_COLOR_F gray_text{};
+};
+
+// 系统色采集：只在界面线程的主题解析点调用；高对比关闭时 enabled 为 false。
+HighContrastColors CollectHighContrastColors();
+
+// 高对比令牌映射（纯函数）：材质退化为不透明系统色，关闭模糊、颗粒、内沿与渐变；
+// 主副墨与系统前景完全一致，三级墨在灰字对比不足时退回主墨；
+// 危险、成功与频谱色带落到系统墨色，语义由文案与图形承担，不依赖色相。
+ThemeTokens HighContrastTokens(const ThemeTokens& base, const HighContrastColors& colors);
+
+// 系统解析入口：主题解析 + 高对比映射；同一系统状态与输入必须得到同一结果。
+ThemeTokens ResolveSystemTheme(ThemeKind kind, Tone system_tone, SurfaceRole role);
+
 Tone DetectSystemTone();
 // 系统透明效果关闭时背板模糊不可用，磨砂需要切换到哑光材质。
 bool SystemTransparencyEnabled();

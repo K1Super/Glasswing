@@ -21,10 +21,17 @@ protected:
     void Draw(Painter& painter, float width_dip, float height_dip) override;
     FrameSceneKind frame_scene_kind() const override { return FrameSceneKind::Tooltip; }
     void OnThemeApplied(const ThemeTokens& tokens) override;
+    void OnDpiChanged(unsigned dpi) override;
+    void OnDisplayChange() override;
 
 private:
+    // 按当前锚点、文本与显示器重新测量并定位提示；DPI/显示器变化复用同一入口
+    void LayoutTip();
+
     Palette palette_{};
     std::wstring text_;
+    RECT anchor_screen_{};
+    HMONITOR monitor_{nullptr};
 };
 
 }  // namespace gw

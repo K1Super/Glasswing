@@ -1,15 +1,19 @@
 // 灵动岛拖放职责：OLE 拖入目标与拖出会话。
 // 路径解析与可接受判定在平台层，落盘动作由应用层注入。
 #include "ui/island/island_drop_controller.h"
+#include "ui/core/window/input_policy.h"
 #include "ui/island/island_window.h"
 
 #include "platform/dragdrop/drag_source.h"
 #include "platform/dragdrop/drop_paths.h"
 #include "platform/storage/file_status.h"
+#include "platform/storage/staging_store.h"
 #include "platform/shell/shell_icon.h"
 #include "ui/core/render/drag_image.h"
 #include "ui/core/motion/frame_clock.h"
 #include "ui/island/island_draw_util.h"
+#include "ui/island/island_drop_policy.h"
+#include "base/i18n/strings.h"
 #include "base/log.h"
 
 #include <oleidl.h>
@@ -179,13 +183,19 @@ bool IslandDropController::TryBeginDragOut() {
     if (path.empty()) {
         return false;
     }
-    if (services_.file_status.Peek(path) == FileStatusCache::State::Missing) {
-        peers_.feedback->ShowToast(L"源文件已失效", false);
+    const StagingDragGate gate =
+        ResolveStagingDragGate(services_.file_status.Peek(path));
+    if (!gate.allow) {
+        if (gate.report_missing) {
+            peers_.feedback->ShowToast(i18n::StringId::ToastSourceMissing, false);
+        }
         peers_.input->CancelPress();
         host_.Invalidate();
         return true;
     }
     peers_.input->CancelPress();
+    // 拖出模态循环期间释放键盘接管：导航键属于拖放目标，不驱动岛内焦点
+    input::g_keyboard_capture.store(false, std::memory_order_relaxed);
     // 滚动惯性会把列表从指针下滑走，拖拽锚点必须冻结在当前行
     domains_.content.scroll_velocity_ = 0.0f;
     DragOutResult result = DragOutResult::Cancelled;
@@ -199,6 +209,11 @@ bool IslandDropController::TryBeginDragOut() {
         domains_.gesture.hover_row_ = -1;
         domains_.gesture.hover_.Set(-1);
         DragOutSession session({path});
+        active_session_ = &session;
+        struct SessionGuard {
+            DragOutSession** slot;
+            ~SessionGuard() { *slot = nullptr; }
+        } session_guard{&active_session_};
         // 拖拽影像只读缓存像素：界面线程的任何同步外壳取图都会冻结拖出起点。
         // 未命中时离屏合成占位影像（真实图标通常已由暂存页提取就绪），
         // 同时补发一次后台提取，下一次拖出即命中真实图标
@@ -239,7 +254,7 @@ bool IslandDropController::TryBeginDragOut() {
         // 条目在确认不在原处后才移除，界面此刻立即恢复响应
         services_.actions->finalize_move(path, source_delete_required);
     } else if (result == DragOutResult::Failed) {
-        peers_.feedback->ShowToast(L"未能确认拖出结果", false);
+        peers_.feedback->ShowToast(i18n::StringId::ToastDragResultUnknown, false);
     }
     // 拖拽期间本窗口收不到移动消息，返回后必须按真实指针重新采样式悬停
     host_.ResetMouseTracking();
@@ -250,9 +265,10 @@ bool IslandDropController::TryBeginDragOut() {
         ScreenToClient(host_.window_handle(), &cursor);
         RECT client{};
         GetClientRect(host_.window_handle(), &client);
-        const float unit = static_cast<float>(host_.effective_dpi());
-        domains_.gesture.cursor_x_ = static_cast<float>(cursor.x) * 96.0f / unit;
-        domains_.gesture.cursor_y_ = static_cast<float>(cursor.y) * 96.0f / unit;
+        // 拖拽期间可能发生 DPI/显示器变化：收尾统一按当前有效 DPI 换算 DIP 命中坐标
+        const POINT dip = DipPointFromPixels(cursor, host_.effective_dpi());
+        domains_.gesture.cursor_x_ = static_cast<float>(dip.x);
+        domains_.gesture.cursor_y_ = static_cast<float>(dip.y);
         domains_.gesture.cursor_inside_ =
             cursor.x >= 0 && cursor.y >= 0 && cursor.x < client.right && cursor.y < client.bottom;
         if (domains_.gesture.cursor_inside_) {
@@ -270,7 +286,9 @@ bool IslandDropController::TryBeginDragOut() {
 
 void IslandDropController::NotifyMoveFinalized(bool moved) {
     // 条目去留由应用层按确认结果决定：这里只负责结果反馈与列表收敛
-    peers_.feedback->ShowToast(moved ? L"已移出" : L"未能确认拖出结果", moved);
+    peers_.feedback->ShowToast(moved ? i18n::StringId::ToastMovedOut
+                                     : i18n::StringId::ToastDragResultUnknown,
+                               moved);
     peers_.content_controller->OnStagingChanged();
 }
 
@@ -371,8 +389,17 @@ void IslandDropController::ExternalDrop(POINT, bool acceptable) {
     if (!acceptable || paths.empty() || !services_.actions->add_files) {
         return;
     }
-    services_.actions->add_files(paths);
-    peers_.feedback->ShowToast(L"已暂存 " + std::to_wstring(paths.size()) + L" 个项目", true);
+    // 反馈必须与真实结果一致：按新增、重复、超限三种结果分别提示，
+    // 不把重复条目误报成容量已满
+    const StagingAddOutcome outcome = services_.actions->add_files(paths);
+    if (outcome.added > 0) {
+        peers_.feedback->ShowToast(i18n::StringId::ToastStagedFormat,
+                                   static_cast<std::size_t>(outcome.added), true);
+    } else if (outcome.rejected_full > 0) {
+        peers_.feedback->ShowToast(i18n::StringId::ToastStagingFull, kMaxStagingItems, false);
+    } else if (outcome.duplicates > 0) {
+        peers_.feedback->ShowToast(i18n::StringId::ToastStagingDuplicate, false);
+    }
 }
 
 void IslandDropController::RestoreTabAfterDrag() {
@@ -385,6 +412,12 @@ void IslandDropController::RestoreTabAfterDrag() {
         return;
     }
     peers_.content_controller->HandleTab(domains_.drop.drag_previous_tab_);
+}
+
+void IslandDropController::RequestCancelDragOut() {
+    if (active_session_ != nullptr) {
+        active_session_->Cancel();
+    }
 }
 
 bool IslandDropController::DropActive() const {

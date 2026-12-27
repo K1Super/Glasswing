@@ -3,6 +3,7 @@
 
 #include "base/win_util.h"
 #include "ui/core/render/painter.h"
+#include "ui/overlay/overlay_placement.h"
 
 #include <d2d1helper.h>
 
@@ -34,7 +35,7 @@ float MeasureWidth(Graphics& graphics, const std::wstring& text) {
 
 TooltipWindow::TooltipWindow(Graphics& graphics, ThemeKind kind, Tone system_tone)
     : CompositedWindow(graphics, kTooltipClass,
-                       ResolveTheme(kind, system_tone, SurfaceRole::Tooltip)) {
+                       ResolveSystemTheme(kind, system_tone, SurfaceRole::Tooltip)) {
     palette_ = MakeWindowPalette(theme_tokens());
 }
 
@@ -52,17 +53,31 @@ void TooltipWindow::ShowTip(const std::wstring& text, const RECT& anchor_screen,
         HideTip();
         return;
     }
+    text_ = text;
+    anchor_screen_ = anchor_screen;
+    monitor_ = monitor;
+    LayoutTip();
+    if (presented()) {
+        Refresh();
+        return;
+    }
+    const RECT rect = final_rect();
+    POINT anchor{(rect.left + rect.right) / 2, rect.bottom};
+    Show(MakeRevealRequest(anchor, 1.0f, false, 0.14f));
+}
+
+void TooltipWindow::LayoutTip() {
     RECT work{};
     MONITORINFO info{};
     info.cbSize = sizeof(info);
-    if (GetMonitorInfoW(monitor, &info)) {
+    if (monitor_ != nullptr && GetMonitorInfoW(monitor_, &info)) {
         work = info.rcWork;
     } else {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     }
-    const unsigned dpi = GetMonitorDpi(monitor);
+    const unsigned dpi = monitor_ != nullptr ? GetMonitorDpi(monitor_) : GetSystemDpi();
     const float scale = static_cast<float>(dpi) / 96.0f;
-    float text_width = MeasureWidth(graphics_, text);
+    float text_width = MeasureWidth(graphics_, text_);
     if (text_width <= 0.0f) {
         text_width = 90.0f;
     }
@@ -73,23 +88,33 @@ void TooltipWindow::ShowTip(const std::wstring& text, const RECT& anchor_screen,
                                                       scale));
     const int height_px = static_cast<int>(std::lround((height_dip + metric::kWindowPad * 2.0f) *
                                                        scale));
-    const int center_x = (anchor_screen.left + anchor_screen.right) / 2;
-    int x = center_x - width_px / 2;
-    int y = anchor_screen.top - static_cast<int>(std::lround(metric::kTooltipGap * scale)) -
-            height_px;
-    if (y < work.top + 4) {
-        y = anchor_screen.bottom + static_cast<int>(std::lround(metric::kTooltipGap * scale));
-    }
-    x = ClampAxis(x, work.left + 4, work.right - width_px - 4);
-    y = ClampAxis(y, work.top + 4, work.bottom - height_px - 4);
-    text_ = text;
-    SetGlassFrameInset(metric::kWindowPad, metric::kTooltipRadius, x, y, width_px, height_px);
-    if (presented()) {
-        Refresh();
+    const RECT rect = PlaceOverlay(
+        anchor_screen_, width_px, height_px, work,
+        static_cast<int>(std::lround(metric::kTooltipGap * scale)),
+        OverlayAnchorMode::AboveAnchor);
+    SetGlassFrameInset(metric::kWindowPad, metric::kTooltipRadius, rect.left, rect.top,
+                       rect.right - rect.left, rect.bottom - rect.top);
+}
+
+void TooltipWindow::OnDpiChanged(unsigned dpi) {
+    (void)dpi;
+    if (!presented()) {
         return;
     }
-    POINT anchor{x + width_px / 2, y + height_px};
-    Show(MakeRevealRequest(anchor, 1.0f, false, 0.14f));
+    // DPI 变化后按新缩放重测与重定位，仍夹取在当前工作区内
+    LayoutTip();
+    Refresh();
+}
+
+void TooltipWindow::OnDisplayChange() {
+    if (!presented()) {
+        return;
+    }
+    // 显示器拓扑可能变化：按锚点重新解析最近的显示器，再重排并夹取
+    POINT center{(anchor_screen_.left + anchor_screen_.right) / 2, anchor_screen_.top};
+    monitor_ = MonitorAtPoint(center);
+    LayoutTip();
+    Refresh();
 }
 
 void TooltipWindow::HideTip() {

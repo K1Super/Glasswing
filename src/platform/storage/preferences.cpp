@@ -55,6 +55,11 @@ store::ReadStatus Preferences::Load(const std::wstring& path) {
                 value == L"reflection") {
                 appearance = value;
             }
+        } else if (key == L"language") {
+            // 只接受已知语言键：缺失或未知值保持跟随系统。
+            if (value == L"system" || value == L"zh" || value == L"en") {
+                language = value;
+            }
         }
     }
     return store::ReadStatus::Ok;
@@ -78,6 +83,7 @@ std::vector<std::wstring> Preferences::Serialize() const {
     lines.push_back(std::wstring(L"dock_visible=") + (dock_visible ? L"1" : L"0"));
     lines.push_back(std::wstring(L"island_visible=") + (island_visible ? L"1" : L"0"));
     lines.push_back(std::wstring(L"appearance=") + appearance);
+    lines.push_back(std::wstring(L"language=") + language);
     return lines;
 }
 

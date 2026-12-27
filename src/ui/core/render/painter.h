@@ -103,6 +103,12 @@ public:
     bool PushOpacity(const RectF& bounds, float opacity);
     void PopOpacity();
 
+    // 单行滚动文字的视口淡出层：两端 alpha 线性归零、中间保持实心，
+    // 与合成器条带遮罩使用同一组停靠点。静态回落与条带切换时
+    // 位置和透明度完全一致，不会出现二值裁切线。
+    bool PushHorizontalFade(const RectF& bounds, float fade_left, float fade_right);
+    void PopHorizontalFade();
+
     // 圆角几何裁剪：按调用顺序成对使用，允许一层以上嵌套（例如列表内再裁圆角图片）。
     bool PushRoundedClip(const RectF& rect, float radius);
     void PopRoundedClip();
@@ -218,6 +224,18 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Layer> fade_layer_;
     float fade_width_{0.0f};
     float fade_height_{0.0f};
+    // 滚动文字专用淡出层：与整窗呈现的 fade_layer_ 分开持有，
+    // 避免在同一时刻被两层语义复用
+    Microsoft::WRL::ComPtr<ID2D1Layer> text_fade_layer_;
+    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> text_fade_stops_;
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> text_fade_brush_;
+    float text_fade_width_{0.0f};
+    float text_fade_height_{0.0f};
+    // 淡出停靠点缓存键：自动收起期间视口宽与羽化宽不变，只重建一次
+    float text_fade_stop_width_{0.0f};
+    float text_fade_stop_left_{0.0f};
+    float text_fade_stop_right_{0.0f};
+    bool text_fade_active_{false};
     // 圆角裁剪层按深度缓存：嵌套裁剪各自持有独立层资源，弹出后可复用
     std::vector<Microsoft::WRL::ComPtr<ID2D1Layer>> clip_layers_;
     // 层栈计数与不平衡断言：帧末必须全部归零

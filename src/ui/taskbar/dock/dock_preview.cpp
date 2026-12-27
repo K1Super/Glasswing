@@ -38,7 +38,7 @@ DockPreview::DockPreview(Graphics& graphics,
     : dock_window_(dock_window),
       graphics_(graphics),
       environment_(environment),
-      tokens_(ResolveTheme(kind, system_tone, SurfaceRole::Preview)) {}
+      tokens_(ResolveSystemTheme(kind, system_tone, SurfaceRole::Preview)) {}
 
 DockPreview::~DockPreview() {
     StopWatch();
@@ -54,7 +54,7 @@ bool DockPreview::CreateInstance() {
     }
     panel_->on_activate = [this](HWND window) {
         // 点击卡片先把预览整体撤下，再切换窗口，避免置顶浮层短暂盖住目标
-        Dismiss(true);
+        Dismiss();
         if (activate_handler_) {
             activate_handler_(window);
         }
@@ -65,7 +65,7 @@ bool DockPreview::CreateInstance() {
         }
     };
     panel_->on_context = [this](const DockApp& app, POINT point) {
-        Dismiss(true);
+        Dismiss();
         if (context_handler_) {
             context_handler_(app, point);
         }
@@ -73,7 +73,7 @@ bool DockPreview::CreateInstance() {
     panel_->on_exhausted = [this]() {
         // 最后一个窗口消失后短时间内不再自动重开，避免悬停原地反复弹出空面板
         SuppressCurrent();
-        Dismiss(true);
+        Dismiss();
     };
     panel_->on_hidden = [this]() {
         if (hidden_handler_) {
@@ -110,7 +110,7 @@ bool DockPreview::Present(const DockApp& app, POINT anchor, const RECT& icon_rec
     if (!panel_ || app.windows.empty()) {
         return false;
     }
-    if (panel_->occupying() && key_ == app.key && !panel_->leaving()) {
+    if (panel_->occupying() && key_ == app.key) {
         icon_rect_ = icon_rect;
         panel_->SyncApp(app);
         // SyncApp 可能因最后一个窗口消失而触发收起，此时不能再布防驻留定时器
@@ -121,7 +121,7 @@ bool DockPreview::Present(const DockApp& app, POINT anchor, const RECT& icon_rec
         return false;
     }
     if (panel_->occupying()) {
-        Dismiss(true);
+        Dismiss();
     }
     if (!panel_->Present(app, anchor, environment_.Get())) {
         // 所有窗口都无法提供画面：不打开预览，调用方回退到提示
@@ -143,12 +143,14 @@ void DockPreview::OnHoverChanged(const DockApp* app) {
         return;
     }
     if (app == nullptr || app->key != key_) {
-        Dismiss(true);
+        // 指针移向其他入口属于离场：所有离场都是即时收起，
+        // 不存在瞬切与动画两条路径，用户看到的结果唯一
+        Dismiss();
     }
 }
 
 void DockPreview::OnModelChanged(const DockModel& model) {
-    if (!panel_ || !panel_->occupying() || panel_->leaving() || key_.empty()) {
+    if (!panel_ || !panel_->occupying() || key_.empty()) {
         return;
     }
     const DockApp* app = nullptr;
@@ -160,7 +162,7 @@ void DockPreview::OnModelChanged(const DockModel& model) {
     }
     if (app == nullptr || !app->running || app->windows.empty()) {
         SuppressCurrent();
-        Dismiss(true);
+        Dismiss();
         return;
     }
     panel_->SyncApp(*app);
@@ -177,14 +179,14 @@ void DockPreview::OnForegroundChanged() {
         return;
     }
     foreground_ = foreground;
-    Dismiss(false);
+    Dismiss();
 }
 
-void DockPreview::Dismiss(bool immediate) {
+void DockPreview::Dismiss() {
     StopWatch();
     outside_since_ = 0.0;
     if (panel_) {
-        panel_->Dismiss(immediate);
+        panel_->Dismiss();
     }
 }
 
@@ -256,7 +258,7 @@ void DockPreview::WatchTick() {
     } else if (outside_since_ <= 0.0) {
         outside_since_ = now;
     } else if (now - outside_since_ >= kOutsideGraceSeconds) {
-        Dismiss(false);
+        Dismiss();
         return;
     }
     if (++probe_ticks_ >= kProbeEveryTicks) {

@@ -23,6 +23,8 @@ public:
     bool ContextMenuOpen() const;
     void CloseContextMenu();
     bool OpenContextMenu(POINT client);
+    // 键盘 Enter 触发：按当前焦点索引构建与指针右键同语义的菜单
+    bool OpenKeyboardMenu();
     void ApplyMenuCommand(int command, IslandTab tab, std::uint64_t entry_id,
                           const std::wstring& path);
 

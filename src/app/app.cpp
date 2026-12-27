@@ -6,6 +6,7 @@
 #include "app/dock_actions.h"
 #include "app/icon_service.h"
 #include "app/island_coordinator.h"
+#include "app/language_menu.h"
 #include "app/library_service.h"
 #include "app/lifecycle_coordinator.h"
 #include "app/support/lifecycle_support.h"
@@ -16,8 +17,11 @@
 #include "base/messages.h"
 #include "base/win_util.h"
 #include "base/window_classes.h"
+#include "ui/core/window/input_policy.h"
+#include "platform/clipboard/file_clipboard.h"
 #include "platform/shell/autostart.h"
 #include "platform/shell/shortcut.h"
+#include "platform/storage/crash_marker.h"
 #include "shell/single_instance.h"
 #include "ui/island/island_window.h"
 #include "ui/overlay/menu_window.h"
@@ -27,12 +31,19 @@
 #include <shobjidl.h>
 #include <wtsapi32.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace gw {
+
+namespace {
+// 低级键盘钩子回调没有窗口上下文：只保留宿主句柄的原子快照，
+// 回调内不解引用 App，避免退出竞态与跨线程访问成员
+std::atomic<HWND> g_keyboard_host{nullptr};
+}  // namespace
 
 App::App() {
     // 宿主服务接线：只暴露引用与窄动作，模块不再持有 App 指针
@@ -67,6 +78,12 @@ App::App() {
     host_services_.on_island_exit_cancelled = [this] { OnIslandExitCancelled(); };
     host_services_.settle_startup_island = [this] { return SettleStartupIsland(); };
     host_services_.queue_preferences_save = [this] { QueuePreferencesSave(); };
+    host_services_.flush_persistence = [this] {
+        // 关机查询路径在返回前同步落盘：系统可能在结束会话后直接终止进程
+        if (library_service_) {
+            library_service_->Flush();
+        }
+    };
     host_services_.schedule_display_configuration_check = [this] {
         ScheduleDisplayConfigurationCheck();
     };
@@ -127,6 +144,15 @@ int App::Run(HINSTANCE instance) {
         Log::Warn("数据目录创建失败: " + WideToUtf8(library_service_->root()));
     }
     library_service_->Load();
+    // 上次运行是否异常退出：标记存在即触发索引与资产修复，正常退出删除标记
+    crash_marker_path_ = PathJoin(library_service_->root(), L"running.marker");
+    CrashMarkerState crash_state{};
+    ConsumeCrashMarker(crash_marker_path_, &crash_state);
+    crash_recovered_ = crash_state.recovered_from_crash;
+    if (crash_recovered_) {
+        Log::Warn("检测到上次异常退出，执行索引与资产修复");
+    }
+    WriteCrashMarker(crash_marker_path_, GetCurrentProcessId());
     file_status_ = std::make_unique<FileStatusCache>();
     host_services_.file_status = file_status_.get();
     ThemeKind stored_appearance = ThemeKind::Glass;
@@ -136,6 +162,11 @@ int App::Run(HINSTANCE instance) {
         preferences_.appearance = ThemePreferenceValue(stored_appearance);
     }
     appearance_controller_->Initialize(stored_appearance);
+    // 语言源：未知或损坏键回退跟随系统，词条表在任何界面创建前就位
+    const i18n::LanguagePreference stored_language =
+        i18n::ParseLanguagePreference(preferences_.language);
+    preferences_.language = i18n::LanguagePreferenceValue(stored_language);
+    i18n::SetCurrentLanguage(i18n::EffectiveLanguage(stored_language));
     single_instance_message_ = RegisterWindowMessageW(msg::kSingleInstanceMessage);
     taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
 
@@ -194,6 +225,9 @@ int App::Run(HINSTANCE instance) {
         [this]() { return screenshots_.Generation(); });
     if (!clipboard_.Start(host_, library_service_->root())) {
         Log::Warn("剪贴板历史未启用：索引不可读或目录不可用，本次不影响其余功能");
+    } else if (crash_recovered_) {
+        // 上次异常退出：索引与负载可能不一致，启动即进入两阶段回收
+        clipboard_.RepairAfterCrash();
     }
     island_->OnStagingChanged();
     media_.Refresh();
@@ -201,6 +235,7 @@ int App::Run(HINSTANCE instance) {
     appearance_controller_->Apply(true, false);
 
     tray_controller_->Add();
+    RegisterGlobalHotkey();
     // 入场编排在托盘注册之后执行：就绪等待期间的消息由内部消息泵消化
     lifecycle_coordinator_->PlayStartupEntrance();
     SetTimer(host_, kPollTimer, 1000, nullptr);
@@ -239,6 +274,8 @@ bool App::CreateHostWindow() {
     }
     // 锁屏/解锁后桌面环境已不可信：注册会话通知，恢复时重新确认环境光
     WTSRegisterSessionNotification(host_, NOTIFY_FOR_THIS_SESSION);
+    // 全局键盘：面板为 NOACTIVATE，只有低级钩子能保证 Esc 与导航键可达
+    InstallKeyboardHook();
     return true;
 }
 
@@ -279,7 +316,7 @@ bool App::CreateUi() {
     IconService* icons = icon_service_.get();
     IslandCoordinator* coordinator = island_coordinator_.get();
     actions.add_files = [library](const std::vector<std::wstring>& paths) {
-        library->AddStagedFiles(paths);
+        return library->AddStagedFiles(paths);
     };
     actions.remove_file = [library](const std::wstring& path) -> bool {
         return library->RemoveStagedFile(path);
@@ -303,6 +340,11 @@ bool App::CreateUi() {
         library->FinalizeStagingMove(path, source_delete_required);
     };
     actions.drag_out_finished = [coordinator]() { coordinator->OnIslandDragOutFinished(); };
+    actions.copy_path_clipboard = [](const std::wstring& path, bool cut) {
+        if (!SetFileClipboard(nullptr, {path}, cut)) {
+            Log::Warn("文件剪贴板写入失败: " + WideToUtf8(path));
+        }
+    };
     island_->SetActions(std::move(actions));
     return true;
 }
@@ -312,6 +354,7 @@ void App::Shutdown() {
         return;
     }
     shutting_down_ = true;
+    RemoveKeyboardHook();
     environment_.Stop();
     if (host_ != nullptr) {
         KillTimer(host_, kPollTimer);
@@ -378,6 +421,8 @@ void App::Shutdown() {
     if (library_service_) {
         library_service_->Flush();
     }
+    // 落盘完成后才清除运行标记：退出期间崩溃仍会被下次启动识别并修复
+    RemoveCrashMarker(crash_marker_path_);
 
     if (icon_service_) {
         icon_service_->Reset();
@@ -406,6 +451,7 @@ void App::Shutdown() {
     island_coordinator_.reset();
     dock_actions_.reset();
     lifecycle_coordinator_.reset();
+    UnregisterGlobalHotkey();
     if (host_ != nullptr) {
         DestroyWindow(host_);
         host_ = nullptr;
@@ -441,8 +487,23 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         island_coordinator_->ShowIslandFromTray();
         return 0;
     }
+    if (message == WM_HOTKEY && static_cast<int>(wparam) == kIslandHotkeyId) {
+        ToggleIslandKeyboardEntry();
+        return 0;
+    }
     if (message == taskbar_created_message_ && taskbar_created_message_ != 0) {
+        // Explorer 重启会销毁 OLE 拖放环境与外壳目录：先取消进行中的拖出会话，
+        // 再重建托盘、重采环境快照并按新目录重建任务栏模型与图标。
+        // 托盘菜单每次打开都按当前偏好重建，图标重新注册后命令仍然有效。
+        if (island_) {
+            island_->CancelDragOut();
+        }
         tray_controller_->OnTaskbarCreated();
+        environment_.Invalidate();
+        if (catalog_monitor_ != nullptr) {
+            catalog_monitor_->OnCatalogInvalidated();
+        }
+        RebuildDock();
         return 0;
     }
     switch (message) {
@@ -505,13 +566,31 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case WM_POWERBROADCAST:
             if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
                 appearance_controller_->OnResume();
+                OnSystemResume();
             }
             return TRUE;
+        case WM_CANCELMODE:
+            // 模态中断（锁屏、安全桌面、系统拖拽取消）必须收敛当前拖出会话
+            if (island_) {
+                island_->CancelDragOut();
+            }
+            return 0;
         case WM_WTSSESSION_CHANGE:
-            if (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_UNLOCK) {
+            if (wparam == WTS_SESSION_LOCK) {
+                session_locked_ = true;
+                SetSessionFrozen(true);
+                appearance_controller_->OnSessionChanged();
+            } else if (wparam == WTS_SESSION_UNLOCK) {
+                session_locked_ = false;
+                SetSessionFrozen(input::ShouldFreezeSession({session_locked_, desktop_accessible_}));
                 appearance_controller_->OnSessionChanged();
             }
             return 0;
+        case msg::kGlobalKey: {
+            const bool shift = (lparam & 0x1) != 0;
+            HandleGlobalKey(static_cast<UINT>(wparam), shift);
+            return 0;
+        }
         case msg::kImmersiveChanged:
             island_coordinator_->GuardOnProbeMessage();
             return 0;
@@ -590,12 +669,24 @@ LRESULT App::HandleHostMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case msg::kImagesReady:
             icon_service_->OnImagesReady();
             return 0;
-        case msg::kForegroundChanged:
+        case msg::kForegroundChanged: {
+            // 前台切到其他进程即退出键盘接管：Alt+Tab 或点击其他应用后不得继续吞键。
+            // 指针再次在岛上移动时由窗口层重新置真。
+            const HWND foreground = GetForegroundWindow();
+            DWORD owner_pid = 0;
+            if (foreground != nullptr) {
+                GetWindowThreadProcessId(foreground, &owner_pid);
+            }
+            if (owner_pid != GetCurrentProcessId()) {
+                input::g_keyboard_capture.store(false, std::memory_order_relaxed);
+                input::g_keyboard_entry.store(false, std::memory_order_relaxed);
+            }
             if (dock_) {
                 dock_->OnForegroundChanged();
             }
             island_coordinator_->GuardRequestProbe();
             return 0;
+        }
         case msg::kFileStatusReady:
             if (island_) {
                 island_->OnFileStatusChanged();
@@ -643,11 +734,196 @@ void App::OnPollTimer() {
         }
     }
     catalog_monitor_->OnPollTick();
+    // 输入桌面可访问性：锁屏、UAC 安全桌面与登录界面都会让该探测失败。
+    // 每秒比对一次，只在状态变化时冻结或恢复，避免每次轮询重入界面状态。
+    const bool accessible = InputDesktopAccessible();
+    if (accessible != desktop_accessible_) {
+        desktop_accessible_ = accessible;
+        SetSessionFrozen(input::ShouldFreezeSession({session_locked_, desktop_accessible_}));
+    }
     const uint64_t now = GetTickCount64();
     // 图标重试与轮询共用同一时钟：退避到期的需求在这里重新提交，不额外增加唤醒。
     if (icon_service_) {
         icon_service_->Tick(now);
     }
+}
+
+void App::SetSessionFrozen(bool frozen) {
+    if (session_frozen_ == frozen) {
+        return;
+    }
+    session_frozen_ = frozen;
+    if (island_) {
+        island_->SetSessionFrozen(frozen);
+    }
+    if (dock_) {
+        dock_->SetSessionFrozen(frozen);
+    }
+    if (frozen) {
+        // 冻结时刻的会话必须立即取消：锁屏后 OLE 键状态不再可信
+        if (island_) {
+            island_->CancelDragOut();
+        }
+        if (menu_ != nullptr && menu_->open()) {
+            menu_->Close();
+        }
+        input::g_keyboard_capture.store(false, std::memory_order_relaxed);
+        input::g_keyboard_entry.store(false, std::memory_order_relaxed);
+    }
+}
+
+void App::OnSystemResume() {
+    // 唤醒自愈：媒体重订阅、目录重采、任务栏与灵动岛瞬态收敛。
+    // 睡眠期间不补帧，任何动画都从唤醒时刻重新起算，不按睡眠时长跳变。
+    if (media_event_armed_) {
+        KillTimer(host_, kMediaEventTimer);
+        media_event_armed_ = false;
+    }
+    // 睡眠期间显示器拓扑、DPI 或工作区可能变化：先失效外壳环境快照，
+    // 采集线程立即重采，任务栏与灵动岛在收到新快照后统一重算几何
+    environment_.Invalidate();
+    media_.Refresh();
+    if (dock_ != nullptr) {
+        dock_->OnSystemResume();
+    }
+    if (island_ != nullptr) {
+        island_->OnSystemResume();
+    }
+    if (catalog_monitor_ != nullptr) {
+        catalog_monitor_->OnCatalogInvalidated();
+    }
+    RebuildDock();
+}
+
+bool App::InputDesktopAccessible() const {
+    HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (desktop == nullptr) {
+        return false;
+    }
+    CloseDesktop(desktop);
+    return true;
+}
+
+void App::HandleGlobalKey(UINT vk, bool shift) {
+    if (shutting_down_ || exiting_ || session_frozen_) {
+        return;
+    }
+    if (vk == VK_ESCAPE) {
+        // 菜单自身持有焦点：交给菜单窗口处理，避免同一次 Esc 被消费两次
+        if (menu_ != nullptr && menu_->open()) {
+            return;
+        }
+        if (dock_ != nullptr && dock_->PreviewOpen()) {
+            dock_->ClosePreview();
+            return;
+        }
+        if (island_ != nullptr) {
+            island_->HandleEscape();
+        }
+        return;
+    }
+    // 指针不在岛内且没有纯键盘入口，或键盘接管已退出（前台切走）时不路由导航键
+    const bool keyboard_focus =
+        input::g_pointer_on_island.load(std::memory_order_relaxed) ||
+        input::g_keyboard_entry.load(std::memory_order_relaxed);
+    if (!keyboard_focus || !input::g_keyboard_capture.load(std::memory_order_relaxed) ||
+        (menu_ != nullptr && menu_->open())) {
+        return;
+    }
+    if (island_ != nullptr) {
+        island_->HandleKeyboardKey(vk, shift);
+    }
+}
+
+void App::InstallKeyboardHook() {
+    if (keyboard_hook_ != nullptr) {
+        return;
+    }
+    g_keyboard_host.store(host_);
+    keyboard_hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, &App::LowLevelKeyboardProc,
+                                       nullptr, 0);
+    if (keyboard_hook_ == nullptr) {
+        Log::Warn("全局键盘钩子安装失败，Esc 与面板导航不可用");
+    }
+}
+
+void App::RemoveKeyboardHook() {
+    g_keyboard_host.store(nullptr);
+    if (keyboard_hook_ != nullptr) {
+        UnhookWindowsHookEx(keyboard_hook_);
+        keyboard_hook_ = nullptr;
+    }
+}
+
+void App::RegisterGlobalHotkey() {
+    if (host_ == nullptr || hotkey_registered_) {
+        return;
+    }
+    if (RegisterHotKey(host_, kIslandHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                       VK_SPACE) == FALSE) {
+        Log::Warn("全局热键 Ctrl+Alt+Space 注册失败");
+        MessageBoxW(host_, i18n::Text(i18n::StringId::HotkeyUnavailable), kAppName,
+                    MB_OK | MB_ICONWARNING);
+        return;
+    }
+    hotkey_registered_ = true;
+}
+
+void App::UnregisterGlobalHotkey() {
+    if (!hotkey_registered_ || host_ == nullptr) {
+        return;
+    }
+    UnregisterHotKey(host_, kIslandHotkeyId);
+    hotkey_registered_ = false;
+}
+
+void App::ToggleIslandKeyboardEntry() {
+    if (island_ == nullptr || exiting_ || shutting_down_ || session_frozen_) {
+        return;
+    }
+    island_->ToggleKeyboardEntry();
+}
+
+LRESULT CALLBACK App::LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
+    if (code != HC_ACTION) {
+        return CallNextHookEx(nullptr, code, wparam, lparam);
+    }
+    const auto* key = reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
+    if (key == nullptr) {
+        return CallNextHookEx(nullptr, code, wparam, lparam);
+    }
+    const bool down = wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN;
+    if (!down) {
+        return CallNextHookEx(nullptr, code, wparam, lparam);
+    }
+    const UINT vk = key->vkCode;
+    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool nav_key = vk == VK_TAB || vk == VK_LEFT || vk == VK_RIGHT ||
+                         vk == VK_UP || vk == VK_DOWN || vk == VK_RETURN;
+    const bool escape = vk == VK_ESCAPE;
+    if (!nav_key && !escape) {
+        return CallNextHookEx(nullptr, code, wparam, lparam);
+    }
+    HWND host = g_keyboard_host.load();
+    if (host != nullptr) {
+        PostMessageW(host, msg::kGlobalKey, vk, shift ? 0x1 : 0);
+    }
+    // 消费条件：仅岛展开、菜单未打开、指针位于岛内且无 Alt/Win 组合时接管导航键。
+    // 指针离开即放行，避免面板展开后用户切到其他应用仍被吞键；复制/剪切只路由不消费。
+    const bool alt_or_win = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 ||
+                            (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+                            (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+    if (alt_or_win) {
+        return CallNextHookEx(nullptr, code, wparam, lparam);
+    }
+    if (nav_key && input::g_keyboard_capture.load(std::memory_order_relaxed) &&
+        (input::g_pointer_on_island.load(std::memory_order_relaxed) ||
+         input::g_keyboard_entry.load(std::memory_order_relaxed)) &&
+        !input::g_menu_open.load(std::memory_order_relaxed) &&
+        GetCapture() == nullptr) {
+        return 1;
+    }
+    return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
 void App::SetDockVisible(bool visible) {
@@ -673,6 +949,35 @@ void App::SetAppearance(ThemeKind kind) {
     }
     appearance_controller_->SetThemeKind(kind);
     library_service_->QueuePreferencesSave();
+}
+
+void App::SetLanguage(i18n::LanguagePreference preference) {
+    if (lifecycle_coordinator_->Exiting()) {
+        return;
+    }
+    preferences_.language = i18n::LanguagePreferenceValue(preference);
+    i18n::SetCurrentLanguage(i18n::EffectiveLanguage(preference));
+    QueuePreferencesSave();
+    BroadcastLanguageChanged();
+    // 目录快照内含按语言解析的应用名回退：立即失效重采，避免旧语种保留到下一次轮询
+    catalog_.Refresh(true);
+    // 任务栏模型内含按语言解析的显示名回退：切换后按新语言重建一次
+    RebuildDock();
+}
+
+void App::BroadcastLanguageChanged() {
+    // 全局广播：本进程全部顶层窗口（含已打开菜单、提示与预览宿主）统一重绘；
+    // 停帧窗口只登记待办，由收口后的首次刷新统一结算
+    EnumWindows(
+        [](HWND window, LPARAM) -> BOOL {
+            DWORD process_id = 0;
+            GetWindowThreadProcessId(window, &process_id);
+            if (process_id == GetCurrentProcessId()) {
+                PostMessageW(window, msg::kLanguageChanged, 0, 0);
+            }
+            return TRUE;
+        },
+        0);
 }
 
 void App::BeginExit() {
@@ -715,9 +1020,11 @@ void App::ShowTrayMenu() {
         SetDockVisible(!preferences_.dock_visible);
     } else if (command >= kThemeMenuCommandFirst && command <= kThemeMenuCommandLast) {
         SetAppearance(ThemeKindForCommand(command));
+    } else if (command >= kLanguageMenuCommandFirst && command <= kLanguageMenuCommandLast) {
+        SetLanguage(LanguagePreferenceForCommand(command));
     } else if (command == kTrayCommandAutostart) {
         if (!autostart::SetEnabled(!autostart::IsEnabled())) {
-            MessageBoxW(host_, L"开机自启设置未能写入，请检查当前用户权限后重试。", kAppName,
+            MessageBoxW(host_, i18n::Text(i18n::StringId::AutostartWriteFailed), kAppName,
                         MB_OK | MB_ICONWARNING);
         }
     } else if (command == kTrayCommandExit) {

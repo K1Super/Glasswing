@@ -13,7 +13,7 @@ void DockTooltipController::ArmTooltipTimer() {
     if (domains_.interaction.tooltip_armed_ || !domains_.interaction.cursor_inside_ || domains_.interaction.pressed_ || domains_.interaction.dragging_ || domains_.interaction.external_drag_) {
         return;
     }
-    // 浮层仲裁：菜单独占、预览期间与提示自身已显示时都不再布防
+    // 浮层仲裁：菜单独占、预览驻留期间与提示自身已显示时都不再布防
     const DockOverlay active = ResolveDockOverlay(
         domains_.session.menu_ != nullptr && domains_.session.menu_->open(),
         domains_.session.preview_ != nullptr && domains_.session.preview_->occupying(),

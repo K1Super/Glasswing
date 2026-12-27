@@ -52,10 +52,26 @@ void IslandFeedback::ArmFeedbackTimer() {
     }
 }
 
+void IslandFeedback::ShowToast(i18n::StringId id, bool success) {
+    PresentToast(i18n::Text(id), id, false, 0, success);
+}
+
+void IslandFeedback::ShowToast(i18n::StringId id, std::size_t count, bool success) {
+    PresentToast(i18n::FormatCount(id, count), id, true, count, success);
+}
+
 void IslandFeedback::ShowToast(std::wstring text, bool success) {
+    PresentToast(std::move(text), i18n::StringId::Count, false, 0, success);
+}
+
+void IslandFeedback::PresentToast(std::wstring text, i18n::StringId id, bool has_count,
+                                  std::size_t count, bool success) {
     if (text.empty() || !peers_.state_machine->IsSurfaceActive()) {
         return;
     }
+    domains_.feedback.toast_id_ = id;
+    domains_.feedback.toast_has_count_ = has_count;
+    domains_.feedback.toast_count_ = count;
     domains_.feedback.toast_text_ = std::move(text);
     domains_.feedback.toast_success_ = success;
     domains_.feedback.toast_started_ = AnimationClockSeconds();
@@ -64,11 +80,27 @@ void IslandFeedback::ShowToast(std::wstring text, bool success) {
     host_.Invalidate();
 }
 
+void IslandFeedback::OnLanguageChanged() {
+    // 可见 Toast 按保存的词条 id 重新解析：切换语言后不再显示旧语种
+    if (domains_.feedback.toast_id_ == i18n::StringId::Count ||
+        domains_.feedback.toast_text_.empty()) {
+        return;
+    }
+    domains_.feedback.toast_text_ =
+        domains_.feedback.toast_has_count_
+            ? i18n::FormatCount(domains_.feedback.toast_id_, domains_.feedback.toast_count_)
+            : std::wstring(i18n::Text(domains_.feedback.toast_id_));
+    host_.Invalidate();
+}
+
 void IslandFeedback::ClearToast() {
     if (domains_.feedback.toast_text_.empty() && domains_.feedback.toast_until_ <= 0.0) {
         return;
     }
     domains_.feedback.toast_text_.clear();
+    domains_.feedback.toast_id_ = i18n::StringId::Count;
+    domains_.feedback.toast_has_count_ = false;
+    domains_.feedback.toast_count_ = 0;
     domains_.feedback.toast_started_ = 0.0;
     domains_.feedback.toast_until_ = 0.0;
     // 提示结束即恢复闲置计时：反馈期间不自动隐藏，结束后从此刻重新起算
@@ -111,7 +143,7 @@ void IslandFeedback::OnCopyCompleted() {
                 domains_.feedback.copied_id_ = 0;
                 domains_.feedback.copied_until_ = 0.0;
             }
-            peers_.feedback->ShowToast(L"复制失败", false);
+            peers_.feedback->ShowToast(i18n::StringId::ToastCopyFailed, false);
         }
     }
     peers_.feedback->ArmFeedbackTimer();

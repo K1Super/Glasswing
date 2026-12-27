@@ -19,6 +19,11 @@ bool IsHide(const DeferredCommand& command) {
 
 }  // namespace
 
+void MarqueeState::ResetPhase(double now) {
+    MarqueeClockReset(marquee_phase_clock_, now);
+    marquee_phase_keep_ = false;
+}
+
 void DeferredQueue::Push(DeferredCommand command) {
     if (IsHard(command)) {
         // 硬隐藏与退出是终态：作废此前全部待定边沿，并拒绝之后的恢复
@@ -127,6 +132,7 @@ void GestureState::Reset(ResetKind) {
     hover_.Reset();
     hover_id_ = -1;
     hover_row_ = -1;
+    keyboard_index_ = -1;
     cursor_inside_ = false;
     hover_enter_armed_ = false;
     hover_leave_armed_ = false;
@@ -143,6 +149,7 @@ void SignalState::Reset(ResetKind) {
     signal_notice_ = {};
     signal_text_ = {};
     signal_prev_text_ = {};
+    signal_prev_notice_ = {};
     signal_prev_title_alpha_ = 0.0f;
     signal_prev_detail_alpha_ = 0.0f;
     signal_prev_title_shift_ = 0.0f;
@@ -167,6 +174,9 @@ void FeedbackState::Reset(ResetKind) {
     copied_until_ = 0.0;
     copied_shot_id_ = 0;
     copied_shot_until_ = 0.0;
+    toast_id_ = i18n::StringId::Count;
+    toast_count_ = 0;
+    toast_has_count_ = false;
 }
 
 void ContentState::Reset(ResetKind) {
@@ -213,6 +223,40 @@ void MediaState::Reset(ResetKind kind, bool media_present, bool has_artwork) {
         artwork_span_from_ = artwork_span_;
         artwork_span_started_ = 0.0;
     }
+}
+
+void MediaState::SettleAfterResume(double now) {
+    // 唤醒不做时间补偿：在场、封面与换曲过渡直接落到目标态，不按睡眠时长补间
+    presence_ = presence_target_;
+    presence_from_ = presence_target_;
+    presence_started_ = now;
+    presence_handoff_ = false;
+    content_swap_ = 1.0f;
+    content_swap_started_ = 0.0;
+    swap_snapshot_ = {};
+    // 淡出既已收敛到目标态，退场保留快照必须同步释放；
+    // 否则唤醒后相位与目标相等，帧循环的释放分支永远不会进入
+    outgoing_snapshot_ = {};
+    artwork_span_ = artwork_span_target_;
+    artwork_span_from_ = artwork_span_target_;
+    artwork_span_started_ = now;
+    // 跨睡眠的乐观播放与 seek 回执一律作废：以重订阅后的真实会话为准，
+    // 避免唤醒后显示上一次点击留下的幽灵播放态
+    optimistic_active_ = false;
+    optimistic_until_ = 0.0;
+    pending_seek_seconds_ = -1.0;
+    pending_seek_until_ = 0.0;
+}
+
+void PresentationState::SettleAfterResume(double now) {
+    // 入场与收纳位移直接收敛到目标态；闲置计时从唤醒时刻重新起算，
+    // 避免按睡眠时长瞬间完成动画或立刻触发自动收起
+    entrance_.Stop();
+    exit_slide_pending_ = false;
+    dock_hidden_ = dock_hidden_target_;
+    dock_anim_from_ = dock_hidden_target_;
+    dock_anim_started_ = now;
+    idle_from_ = now;
 }
 
 }  // namespace gw

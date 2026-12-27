@@ -3,6 +3,7 @@
 // 主题菜单唯一映射表：托盘菜单项、命令分发与单选范围都由本表生成，
 // 新增主题只需增加一行，禁止在两处维护 if/else 链。
 #include "app/app_constants.h"
+#include "base/i18n/strings.h"
 #include "ui/core/theme/theme.h"
 
 #include <iterator>
@@ -12,14 +13,14 @@ namespace gw {
 struct ThemeMenuEntry {
     ThemeKind kind;
     int command;
-    const wchar_t* label;
+    i18n::StringId label;
 };
 
 inline constexpr ThemeMenuEntry kThemeMenuEntries[] = {
-    {ThemeKind::Glass, kTrayCommandThemeGlass, L"光感"},
-    {ThemeKind::Frost, kTrayCommandThemeFrost, L"磨砂"},
-    {ThemeKind::Prism, kTrayCommandThemePrism, L"棱镜"},
-    {ThemeKind::Reflection, kTrayCommandThemeReflection, L"浮影"},
+    {ThemeKind::Glass, kTrayCommandThemeGlass, i18n::StringId::ThemeGlass},
+    {ThemeKind::Frost, kTrayCommandThemeFrost, i18n::StringId::ThemeFrost},
+    {ThemeKind::Prism, kTrayCommandThemePrism, i18n::StringId::ThemePrism},
+    {ThemeKind::Reflection, kTrayCommandThemeReflection, i18n::StringId::ThemeReflection},
 };
 
 inline constexpr int kThemeMenuCommandFirst = kTrayCommandThemeGlass;

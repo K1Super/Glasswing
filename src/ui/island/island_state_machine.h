@@ -24,6 +24,8 @@ public:
     void SetState(IslandState next);
     bool CanAutoHide() const;
     void TickIdleWatch();
+    // 唤醒收敛：收纳与入场直接落位、闲置重新计时、条带相位冻结在当前值
+    void OnSystemResume();
     void SetDockHidden(float target, float duration = 0.0f, bool force_restart = false);
     void RevealFromTop();
     void UpdateTimelineTimer();

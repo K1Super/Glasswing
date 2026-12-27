@@ -42,6 +42,7 @@ struct StripFrame {
     float viewport_width{0.0f};
     float viewport_height{0.0f};
     float corner_radius{0.0f};
+    // 两端固定淡出宽度：必须非零且小于视口半宽，否则条带拒绝上屏
     float fade_dip{0.0f};
     float cycle_dip{0.0f};
     float strip_width_dip{0.0f};

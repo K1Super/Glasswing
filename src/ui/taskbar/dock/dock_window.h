@@ -59,6 +59,13 @@ public:
     void SetAppearance(ThemeKind kind, Tone system_tone, bool animate);
     void AttachMenu(MenuWindow* menu);
     void AttachTooltip(TooltipWindow* tooltip);
+    // 全局 Esc：预览打开时先关预览，不改变任务栏常驻态
+    bool PreviewOpen() const;
+    void ClosePreview();
+    // 会话冻结：锁屏与安全桌面期间关闭浮层并停帧
+    void SetSessionFrozen(bool frozen);
+    // 唤醒自愈：瞬态动画落位、速度归零，悬停按真实光标重算，不按睡眠时长补帧
+    void OnSystemResume();
     void Reposition();
     // 显示环境快照更新后收敛任务栏与已打开预览浮层的几何
     void ApplyEnvironmentGeometry();
@@ -145,6 +152,7 @@ private:
     // 视图状态由协调者持有，协作者按构造注入的引用读写自己的域
     DockServices services_;
     DockDomains domains_;
+    bool session_frozen_{false};
     DockPeers peers_;
 
     DockRenderer renderer_;
@@ -152,8 +160,7 @@ private:
     DockInputController input_;
     DockPreviewCoordinator preview_coordinator_;
     DockMenuController menu_controller_;
-    DockTooltipController tooltip_controller_;
-    DockDropController drop_controller_;
+    DockTooltipController tooltip_controller_;    DockDropController drop_controller_;
 };
 
 }  // namespace gw

@@ -133,14 +133,8 @@ std::wstring BaseName(const std::wstring& path) {
 }
 
 std::wstring FilesPreview(const std::vector<std::wstring>& files) {
-    if (files.empty()) {
-        return L"文件";
-    }
-    std::wstring preview = BaseName(files.front());
-    if (files.size() > 1) {
-        preview += L" 等 " + std::to_wstring(files.size()) + L" 个文件";
-    }
-    return preview;
+    // 只保存与语言无关的首个文件名：类型前缀与数量后缀在绘制时按当前语言组合
+    return files.empty() ? std::wstring() : BaseName(files.front());
 }
 
 bool CanIncludeContent() {
@@ -758,22 +752,18 @@ void ClipboardHistory::Prune() {
     }
 }
 
-void ClipboardHistory::CleanupOrphanPayloads() {
-    if (GetFileAttributesW(PreserveMarkerPath(root_).c_str()) != INVALID_FILE_ATTRIBUTES) {
+namespace {
+
+// 磁盘枚举与删除：只依赖根目录与引用快照，可在工作线程执行
+void CleanupOrphansOnDisk(const std::wstring& root, const std::set<std::wstring>& referenced) {
+    if (GetFileAttributesW(PreserveMarkerPath(root).c_str()) != INVALID_FILE_ATTRIBUTES) {
         // 索引曾损坏或为空：历史不可恢复，保留全部既有负载
         return;
-    }
-    std::set<std::wstring> referenced;
-    for (const auto& entry : entries_) {
-        const std::wstring full = ResolvePayloadPath(root_, entry.payload_path);
-        if (!full.empty()) {
-            referenced.insert(full);
-        }
     }
     const wchar_t* patterns[] = {L"\\txt_*.txt", L"\\img_*.png"};
     for (const wchar_t* pattern : patterns) {
         WIN32_FIND_DATAW data{};
-        HANDLE find = FindFirstFileW((root_ + pattern).c_str(), &data);
+        HANDLE find = FindFirstFileW((root + pattern).c_str(), &data);
         if (find == INVALID_HANDLE_VALUE) {
             continue;
         }
@@ -781,14 +771,27 @@ void ClipboardHistory::CleanupOrphanPayloads() {
             if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
                 continue;
             }
-            const std::wstring full = root_ + L"\\" + data.cFileName;
+            const std::wstring full = root + L"\\" + data.cFileName;
             // 只删除库内相对名对应的文件；库外遗留路径永不进入此循环
             if (referenced.find(full) == referenced.end()) {
-                store::SafeDelete(root_, data.cFileName);
+                store::SafeDelete(root, data.cFileName);
             }
         } while (FindNextFileW(find, &data));
         FindClose(find);
     }
+}
+
+}  // namespace
+
+void ClipboardHistory::CleanupOrphanPayloads() {
+    std::set<std::wstring> referenced;
+    for (const auto& entry : entries_) {
+        const std::wstring full = ResolvePayloadPath(root_, entry.payload_path);
+        if (!full.empty()) {
+            referenced.insert(full);
+        }
+    }
+    CleanupOrphansOnDisk(root_, referenced);
 }
 
 std::vector<std::wstring> ClipboardHistory::BuildIndexLines() const {
@@ -994,6 +997,32 @@ void ClipboardHistory::Clear() {
     DeletePayloadsAsync(std::move(removed));
     revision_++;
     Notify();
+}
+
+void ClipboardHistory::RepairAfterCrash() {
+    // 引用快照在界面线程取得；目录枚举与删除投递到工作线程，
+    // 启动阶段 UI 线程不接触磁盘。队列满时保留正确性，退化为有界同步回收。
+    std::set<std::wstring> referenced;
+    for (const auto& entry : entries_) {
+        const std::wstring full = ResolvePayloadPath(root_, entry.payload_path);
+        if (!full.empty()) {
+            referenced.insert(full);
+        }
+    }
+    if (!impl_ || !impl_->job) {
+        CleanupOrphansOnDisk(root_, referenced);
+        return;
+    }
+    auto impl = impl_;
+    const std::wstring root = root_;
+    if (!impl->job->SubmitCommand([impl, root, referenced]() {
+            if (impl->job->readonly()) {
+                return;
+            }
+            CleanupOrphansOnDisk(root, referenced);
+        })) {
+        CleanupOrphansOnDisk(root_, referenced);
+    }
 }
 
 }  // namespace gw

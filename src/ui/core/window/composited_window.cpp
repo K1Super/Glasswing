@@ -261,6 +261,14 @@ void CompositedWindow::Show(int command) {
     if (hwnd_ == nullptr) {
         return;
     }
+    // 直接展示：隐藏态先按完整不透明度画好一帧，再显示窗口。
+    // 否则窗口会先以空白表面出现一帧，表现为闪黑，随后才出现内容。
+    if (IsWindowVisible(hwnd_) == FALSE) {
+        render_alpha_ = 1.0f;
+        hidden_draw_allowed_ = true;
+        DrawNow(DrawDirty::Content);
+        hidden_draw_allowed_ = false;
+    }
     // 直接展示：立即收敛到完整形态，并让 presence 与真实可见性同源。
     // 仅改可见性而不更新 presence 会让命中测试与输入守卫永久判定为不可交互。
     ApplyPresenceOutcome(presence_controller_.ShowNow(AnimationClockSeconds()));
@@ -537,6 +545,11 @@ bool CompositedWindow::StepThemeTransition(double now) {
 }
 
 void CompositedWindow::Refresh() {
+    // 停帧期间到达的语言切换只登记待办：恢复后的首次刷新统一重测重排
+    if (language_change_pending_) {
+        language_change_pending_ = false;
+        OnLanguageChanged();
+    }
     // 帧循环运行期间只登记脏标记，由本帧末尾统一渲染一次：
     // 宽度动画逐帧 SetBounds 触发的 WM_SIZE 重绘与多次状态刷新不会重复整面绘制。
     // 帧循环未运行时仍立即渲染，保证交互反馈零延迟。
@@ -767,7 +780,7 @@ void CompositedWindow::Render() {
     // 唯一例外是缩放呈现的首帧：窗口尚未显示时先完成起始形态绘制，避免满尺寸闪现。
     const bool entering_reveal = presence_controller_.state() == PresenceState::Entering &&
                                  presence_controller_.motion() == MotionKind::Reveal;
-    if (IsWindowVisible(hwnd_) == FALSE && !entering_reveal) {
+    if (IsWindowVisible(hwnd_) == FALSE && !entering_reveal && !hidden_draw_allowed_) {
         return;
     }
     if (DefersRender()) {
@@ -966,6 +979,14 @@ LRESULT CALLBACK CompositedWindow::WndProc(HWND hwnd,
 
 LRESULT CompositedWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
+        case msg::kLanguageChanged:
+            // 语言切换广播：停帧（模态）期间只登记待办，不在模态循环内触碰绘制
+            if (DefersRender()) {
+                language_change_pending_ = true;
+                return 0;
+            }
+            OnLanguageChanged();
+            return 0;
         case msg::kFrameTick:
             // 界面线程停顿后积压的节拍合并为一次推进
             {

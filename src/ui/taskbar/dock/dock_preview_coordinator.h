@@ -18,7 +18,7 @@ public:
     const DockCell* CellForModel(int model_index) const;
     POINT PreviewAnchor(int model_index) const;
     void ShowHoverContent();
-    void DismissPreview(bool immediate);
+    void DismissPreview();
     void NotifyPreviewHover(const DockApp* app);
     void NotifyPreviewModel();
     void ReanchorPreview();

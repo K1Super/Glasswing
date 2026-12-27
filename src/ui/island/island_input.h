@@ -42,6 +42,10 @@ public:
     void OnRightClick(POINT point);
     void OnCaptureChanged();
     void ClearInteraction();
+    // 键盘导航：焦点索引与 hover_row_ 共用同一可见通道；空列表保持无焦点
+    void MoveKeyboardFocus(int delta);
+    // Enter：按当前焦点打开与页面语义一致的操作菜单
+    void ActivateKeyboardFocus();
     void OnHoverEnterTimer();
     void OnHoverLeaveTimer();
     void OnHoverAuditTimer();

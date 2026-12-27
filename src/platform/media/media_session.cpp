@@ -366,9 +366,7 @@ MediaSnapshot QueryTransport(Worker& worker, const MediaSnapshot* previous) {
         snapshot.source_app = HStringToWide(session.SourceAppUserModelId());
         ReadTransportState(session, snapshot);
         snapshot.captured_ms = GetTickCount64();
-        if (snapshot.title.empty()) {
-            snapshot.title = L"未知曲目";
-        }
+        // 标题为空时由界面层按当前语言回退显示，平台层不写入用户可见文案
         return snapshot;
     } catch (...) {
         return MediaSnapshot{};
@@ -423,7 +421,7 @@ std::shared_ptr<const MediaSnapshot> CurrentSnapshot(const std::shared_ptr<Share
 
 // 采集核心：会话、传输态与元数据（独立预算），封面留给后续段。
 // 会话或曲目签名变化时旧封面不再进入缓存；元数据首帧仍沿用旧封面，
-// 封面槽宽度保持不变，等封面段原地替换，避免换曲时先收起再展开。
+// 封面接管相位保持不变，等封面段原地替换，避免换曲时徽记先回场再让位。
 struct Collection {
     MediaSnapshot snapshot;
     bool has_session{false};
@@ -493,7 +491,7 @@ Collection Collect(const std::shared_ptr<Shared>& shared,
                     signature_changed, session_changed, worker.artwork != nullptr, retry_due);
                 if (artwork.clear_cached) {
                     // 旧封面不属于当前曲目：立即退出缓存，但留在 held_artwork 里
-                    // 承接本次元数据首帧，封面槽不因换曲先收起再展开
+                    // 承接本次元数据首帧，身份槽不因换曲先回退徽记再让位封面
                     result.held_artwork = worker.artwork;
                     worker.artwork = nullptr;
                     worker.artwork_signature = signature;
@@ -522,16 +520,12 @@ Collection Collect(const std::shared_ptr<Shared>& shared,
             const bool previous_available = previous != nullptr && previous->available;
             const bool same_source =
                 previous_available && previous->source_app == result.snapshot.source_app;
-            const bool previous_has_title = previous_available && !previous->title.empty() &&
-                                            previous->title != L"未知曲目";
+            const bool previous_has_title = previous_available && !previous->title.empty();
             if (CanCarryPreviousMedia(previous_available, same_source, previous_has_title)) {
                 result.snapshot.title = previous->title;
                 result.snapshot.artist = previous->artist;
                 result.snapshot.artwork = previous->artwork;
             }
-        }
-        if (result.snapshot.title.empty()) {
-            result.snapshot.title = L"未知曲目";
         }
         result.snapshot.captured_ms = GetTickCount64();
         return result;

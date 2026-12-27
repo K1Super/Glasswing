@@ -66,6 +66,8 @@ struct AppHostServices {
     std::function<void()> on_island_exit_cancelled;
     std::function<bool()> settle_startup_island;
     std::function<void()> queue_preferences_save;
+    // 关机查询路径的同步落盘：返回前必须把待写偏好与固定项写入磁盘
+    std::function<void()> flush_persistence;
     std::function<void()> schedule_display_configuration_check;
 };
 

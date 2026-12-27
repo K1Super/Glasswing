@@ -300,7 +300,7 @@ bool ClipboardHistory::CaptureImage() {
             captured.generation = generation;
             captured.kind = ClipKind::Image;
             captured.payload_path = name;
-            captured.preview = L"图片 " + std::to_wstring(source_width) + L" × " +
+            captured.preview = std::to_wstring(source_width) + L" × " +
                                std::to_wstring(source_height);
             captured.thumbnail = image::DecodeFile(path, kThumbnailMax);
             if (!captured.thumbnail) {
@@ -423,7 +423,7 @@ bool ClipboardHistory::CaptureImagePng() {
             captured.generation = generation;
             captured.kind = ClipKind::Image;
             captured.payload_path = name;
-            captured.preview = L"图片 " + std::to_wstring(source_width) + L" × " +
+            captured.preview = std::to_wstring(source_width) + L" × " +
                                std::to_wstring(source_height);
             captured.thumbnail = thumbnail;
             bool handled = false;

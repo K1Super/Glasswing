@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform/desktop/shell_environment.h"
+#include "ui/core/window/a11y.h"
 #include "ui/core/window/composited_window.h"
 #include "ui/core/motion/hover_fade.h"
 #include "ui/core/theme/theme.h"
@@ -30,14 +31,16 @@ public:
     bool Present(const DockApp& app, POINT anchor, const ShellEnvironment& environment);
     void SyncApp(const DockApp& app);
     void Reanchor(POINT anchor, const ShellEnvironment& environment);
-    // immediate 为真时跳过退场动画，用于点击激活、任务栏隐藏等不能残留浮层的场景。
-    void Dismiss(bool immediate);
+    // 预览作为一个完整单元即时收起，不留退场淡出与画面溶解
+    void Dismiss();
     void ProbeThumbnails();
 
     bool open() const { return open_; }
     bool holding(const std::wstring& key) const;
     bool occupying() const;
     RECT panel_screen_rect() const { return final_rect(); }
+    // 第一批 UIA：预览关闭按钮的描述（名称按当前语言解析）
+    a11y::Node AccessibilityClose() const;
 
     std::function<void(HWND)> on_activate;
     std::function<void(HWND)> on_close;
@@ -58,7 +61,6 @@ protected:
     void OnMouseLeave() override;
     void OnMouseWheel(POINT point, int delta) override;
     bool OnFrame(float delta_seconds) override;
-    void OnRevealFrame(float scale, float alpha) override;
     void OnRevealEnded() override;
     void OnThemeApplied(const ThemeTokens& tokens) override;
     FrameSceneKind frame_scene_kind() const override { return FrameSceneKind::Preview; }
@@ -102,6 +104,8 @@ private:
     int marquee_window_{-1};
     std::wstring marquee_text_;
     float marquee_text_width_{0.0f};
+    // 测量标题宽度时使用的 DPI：DPI 变化必须重测并重置起点
+    unsigned marquee_dpi_{0};
     double marquee_started_{0.0};
     bool marquee_active_{false};
     bool marquee_probe_{false};

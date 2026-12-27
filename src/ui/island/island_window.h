@@ -7,6 +7,7 @@
 #include "platform/desktop/pointer_watch.h"
 #include "platform/capture/screenshot_store.h"
 #include "platform/storage/staging_store.h"
+#include "ui/core/window/a11y.h"
 #include "ui/core/window/composited_window.h"
 #include "ui/island/island_host.h"
 #include "ui/core/motion/entrance_timeline.h"
@@ -53,7 +54,8 @@ class ShellEnvironmentCache;
 
 // 灵动岛与宿主之间的文件暂存动作：存储与持久化由应用层统一处理。
 struct IslandActions {
-    std::function<void(const std::vector<std::wstring>&)> add_files;
+    // 返回新增、重复与超限汇总：拖入反馈必须与真实结果一致
+    std::function<StagingAddOutcome(const std::vector<std::wstring>&)> add_files;
     // 右键菜单移除条目，返回是否真的移除了；拖出移动的条目去留与提示由 finalize_move 负责
     std::function<bool(const std::wstring&)> remove_file;
     // 拖出移动的异步收尾：原数据确认与外壳删除在工作线程执行，
@@ -64,6 +66,8 @@ struct IslandActions {
     std::function<void(const std::wstring&)> reveal_path;
     // 图标尺寸由窗口按当前 DPI 决定，应用层按尺寸取图并缓存
     std::function<void(const std::wstring&, int)> ensure_file_icon;
+    // 键盘替代：把暂存文件放入剪贴板，cut 为真时携带移动语义
+    std::function<void(const std::wstring&, bool)> copy_path_clipboard;
     // 拖出模态收口完成：应用层据此结算模态期间延迟的协调器启停。
     std::function<void()> drag_out_finished;
 };
@@ -90,6 +94,9 @@ public:
     // 右键操作面板与任务栏共用同一玻璃菜单窗口
     void AttachMenu(MenuWindow* menu);
     void ShowIsland();
+    bool Expanded() const { return domains_.presentation.state_ == IslandState::Expanded; }
+    // 纯键盘入口：全局热键在收起/展开之间切换，并维持不依赖指针的导航接管
+    void ToggleKeyboardEntry();
     // time_scale 压缩全部退场时长：关机/注销使用更短的收回节奏
     void HideIsland(float time_scale = 1.0f);
     // 退出流程开始：立即清空并闸停复制/截图提示
@@ -120,8 +127,24 @@ public:
     void NotifyMoveFinalized(bool moved);
     // 闲置看护：由应用层每秒驱动一次，纯时间判定，不依赖任何交互事件的配对
     void TickIdleWatch();
+    // 全局键盘（App 低级钩子）路由到岛：Esc 判定与面板内导航
+    void HandleEscape();
+    void HandleKeyboardKey(UINT vk, bool shift);
+    // 外部中断：锁屏、安全桌面或 Explorer 重启时取消拖出会话
+    void CancelDragOut();
+    // 会话冻结：冻结期间停帧、拒绝输入与计时；恢复后重置闲置计时
+    void SetSessionFrozen(bool frozen);
+    bool SessionFrozen() const { return domains_.presentation.session_frozen_; }
     // 显示环境快照更新后重新收敛窗口几何：仅在活跃且非形变期应用
     void ApplyEnvironmentGeometry();
+    // 第一批 UIA：页签与当前页签列表条目的纯数据描述（离线可验证）
+    a11y::Tree AccessibilityTree() const;
+    // 唤醒自愈：媒体过渡与收纳收敛到目标态，条带相位冻结在当前值，
+    // 闲置计时重新起算，不做任何睡眠时长补偿
+    void OnSystemResume();
+    // 退出前清理：停止条带轮询与合成滚动，退场期只保留静态标题，
+    // 避免退出过程中残留轮询定时器与视觉树
+    void PrepareForExit();
 
     // OLE 拖放目标使用。
     void ExternalDragEnter(std::vector<std::wstring> paths);
@@ -155,6 +178,7 @@ protected:
     void OnSettingChange() override;
     void OnCaptureChanged() override;
     void OnThemeApplied(const ThemeTokens& tokens) override;
+    void OnLanguageChanged() override;
     bool OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) override;
 
 private:

@@ -302,6 +302,31 @@ float SnapScrollToRow(float value, float step, float max_scroll) {
     return std::clamp(std::round(value / step) * step, 0.0f, limit);
 }
 
+float ScrollToRevealRow(int index,
+                        int columns,
+                        float row_height,
+                        float row_gap,
+                        float view_height,
+                        float current_scroll,
+                        float max_scroll) {
+    const float limit = std::max(0.0f, max_scroll);
+    if (index < 0 || row_height <= 0.0f || view_height <= 0.0f) {
+        return std::clamp(current_scroll, 0.0f, limit);
+    }
+    const int column_count = std::max(1, columns);
+    const float row = static_cast<float>(index / column_count);
+    const float step = row_height + std::max(0.0f, row_gap);
+    const float top = row * step;
+    const float bottom = top + row_height;
+    float scroll = std::clamp(current_scroll, 0.0f, limit);
+    if (top < scroll) {
+        scroll = top;
+    } else if (bottom > scroll + view_height) {
+        scroll = bottom - view_height;
+    }
+    return std::clamp(scroll, 0.0f, limit);
+}
+
 RectF HoverPlayButton(const IslandMetrics& metrics) {
     const float size = 32.0f;
     const float right = metric::kWindowPad + metrics.width - 13.0f;
@@ -309,21 +334,36 @@ RectF HoverPlayButton(const IslandMetrics& metrics) {
     return {right - size, top, right, top + size};
 }
 
+RECT ComputeIslandWindowRect(const RECT& monitor_bounds,
+                             int taskbar_inset_px,
+                             unsigned dpi,
+                             const IslandMetrics& metrics,
+                             float dock_hidden) {
+    const float scale = static_cast<float>(dpi > 0 ? dpi : 96) / 96.0f;
+    const int width_px = std::max(1, static_cast<int>(std::lround(
+                                        (metrics.width + metric::kWindowPad * 2.0f) * scale)));
+    const int height_px = std::max(1, static_cast<int>(std::lround(
+                                         (metrics.height + metric::kWindowPad * 2.0f) * scale)));
+    const int x = monitor_bounds.left +
+                  (monitor_bounds.right - monitor_bounds.left - width_px) / 2;
+    const int base_y = monitor_bounds.top + std::max(0, taskbar_inset_px) +
+                       static_cast<int>(std::lround(metric::kIslandTop * scale));
+    // 自动隐藏：按同一进度把窗口上移，最终只把顶端一条玻璃边缘留在屏幕内
+    const int strip_px =
+        std::max(1, static_cast<int>(std::lround(metric::kIslandDockStripDip * scale)));
+    const float hidden = std::clamp(dock_hidden, 0.0f, 1.0f);
+    const int hidden_shift = static_cast<int>(std::lround(
+        hidden * static_cast<float>(base_y - monitor_bounds.top + height_px - strip_px)));
+    const int y = base_y - hidden_shift;
+    return RECT{x, y, x + width_px, y + height_px};
+}
+
 PeekMediaLayout ComputePeekMediaLayout(float t,
                                        float layout_width,
-                                       float content_height,
-                                       float artwork_span) {
-    // 媒体条左半段的固定刻度：徽记起点、徽记与封面间距、封面尺寸与圆角、
-    // 封面与标题间距；常驻端与速览端取同一组端点，形变即插值。
-    constexpr float kArtGapFrom = 4.0f;
-    constexpr float kArtGapTo = 14.0f;
-    constexpr float kArtSizeFrom = 18.0f;
-    constexpr float kArtSizeTo = 34.0f;
-    constexpr float kArtRadiusFrom = 5.0f;
-    constexpr float kArtRadiusTo = 9.0f;
-    constexpr float kTextGap = 10.0f;
-    // 无封面时标题直接贴到徽记右侧，间距略大于封面间距，避免与徽记粘连
-    constexpr float kTextGapNoArt = 12.0f;
+                                       float content_height) {
+    // 身份槽与媒体条左轴的固定刻度：槽位与标题间距、标题右留白与控件内缩；
+    // 常驻端与速览端取同一组端点，形变即插值。
+    constexpr float kTextGap = 12.0f;
     constexpr float kTitleRightGap = 37.0f;
     constexpr float kPlayButtonRightGap = 58.0f;
     constexpr float kProgressInset = 16.0f;
@@ -332,29 +372,15 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
 
     PeekMediaLayout layout;
     const float unit = std::clamp(t, 0.0f, 1.0f);
-    const float span = std::clamp(artwork_span, 0.0f, 1.0f);
     const float width = std::max(0.0f, layout_width);
     const float height = std::max(0.0f, content_height);
     const float pad = metric::kWindowPad;
     const float center_y = pad + height * 0.5f;
 
-    // 徽记锚点与常驻/提示绘制共用同一纯函数，媒体条左轴不存在第二处推导
+    // 身份槽与绘制共用同一纯函数：封面接管槽位时几何不变，
+    // 标题左轴固定贴在槽位右侧，不随封面出现或消失移动
     const PeekBrandLayout brand = ComputePeekBrandLayout(unit);
-    const float brand_right = brand.x + brand.size;
-
-    const float art_size = kArtSizeFrom + (kArtSizeTo - kArtSizeFrom) * unit;
-    const float art_gap = kArtGapFrom + (kArtGapTo - kArtGapFrom) * unit;
-    const float art_left = brand_right + art_gap;
-    layout.artwork = {art_left, center_y - art_size * 0.5f, art_left + art_size,
-                      center_y + art_size * 0.5f};
-    layout.artwork_radius =
-        kArtRadiusFrom + (kArtRadiusTo - kArtRadiusFrom) * unit;
-
-    // 封面槽出现时标题右移让位；槽位回收时线性回到徽记右侧
-    const float text_left_with_art = layout.artwork.right + kTextGap;
-    const float text_left_no_art = brand_right + kTextGapNoArt;
-    const float text_left =
-        text_left_no_art + (text_left_with_art - text_left_no_art) * span;
+    const float text_left = brand.x + brand.size + kTextGap;
     const float text_right =
         std::min(pad + metric::kIslandPeekW - kPlayButtonRightGap,
                  pad + width - kTitleRightGap);
@@ -376,16 +402,23 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
         std::min(pad + metric::kIslandPeekW - kProgressInset, pad + width - kProgressInset);
     const float bar_y = pad + height - kProgressAboveBottom;
     layout.progress = {bar_left, bar_y, bar_right, bar_y + 1.5f};
+
+    // 滚动窗口由两侧实体界定：进场贴住频谱指示或播放键的左缘、退场贴住身份槽右缘，
+    // 两端由合成器固定淡出收束，窗口内不存在二值裁切线
+    const float marquee_left = brand.x + brand.size;
+    const float marquee_right = std::min(layout.indicator.left, layout.play_button.left);
+    layout.marquee = {marquee_left, layout.title.top, marquee_right, layout.title.bottom};
+    layout.marquee_lead = layout.title.left - marquee_left;
     return layout;
 }
 
-float PeekTitleFadeDip(float title_span) {
+float PeekTitleFadeDip(float viewport_span) {
     constexpr float kFadeMax = 10.0f;
     constexpr float kFadeRatio = 0.30f;
-    if (!(title_span > 0.0f)) {
+    if (!(viewport_span > 0.0f)) {
         return 0.0f;
     }
-    return std::min(kFadeMax, title_span * kFadeRatio);
+    return std::min(kFadeMax, viewport_span * kFadeRatio);
 }
 
 bool MarqueeStripOwnsTitle(bool overflow,
@@ -393,6 +426,10 @@ bool MarqueeStripOwnsTitle(bool overflow,
                            bool stable_presentation,
                            bool strip_ready) {
     return overflow && animations_enabled && stable_presentation && strip_ready;
+}
+
+bool MarqueeTitleOverflows(float measured_width, float static_span) {
+    return measured_width > std::max(0.0f, static_span) + 1.0f;
 }
 
 float MediaPresenceAlpha(float presence, bool handoff) {

@@ -61,28 +61,42 @@ IslandLayout ComputeLayout(IslandState state,
                            float content_width,
                            float content_height,
                            int file_count);
+// 灵动岛窗口像素矩形：主屏切换、工作区变化与 DPI 变化后按当前主屏快照重算。
+// 水平居中于主屏，顶部避让原生任务栏；自动收起按进度上移且只保留顶部边缘条。
+RECT ComputeIslandWindowRect(const RECT& monitor_bounds,
+                             int taskbar_inset_px,
+                             unsigned dpi,
+                             const IslandMetrics& metrics,
+                             float dock_hidden);
 RectF ListRowRect(const IslandLayout& layout, int index, float scroll_offset);
 RectF HoverPlayButton(const IslandMetrics& metrics);
 // 截图卡片的缩略图区域：点击它用默认照片查看器打开原图
 RectF ScreenshotThumbRect(const RectF& row);
 
-// 品牌徽记锚点：只由形态插值决定，与媒体是否在场无关。
-// 徽记在内容层平移作用域之外按该锚点绘制，任何内容族切换都不会让它位移。
+// 面板内标题的单行裁剪策略：固定单行、超长以省略号收束，不换行、不滚动。
+// 标题带与页签、进度、播放控件在几何上互不相交，长标题不可能遮挡按钮。
+inline constexpr bool kPanelTitleSingleLineEllipsis = true;
+
+// 品牌身份槽锚点：只由形态插值决定，与媒体是否在场无关。
+// 有封面时封面接管该槽位，无封面时回落为品牌徽记；槽位在内容层平移作用域之外绘制，
+// 任何内容族切换都不会让它位移。
 struct PeekBrandLayout {
     float x{0.0f};
     float size{0.0f};
 };
 PeekBrandLayout ComputePeekBrandLayout(float t);
 
-// 胶囊与速览共用的媒体条几何：品牌徽记、封面槽、标题带与右侧控件
+// 胶囊与速览共用的媒体条几何：身份槽、标题带与右侧控件
 // 在一条左对齐坐标轴上连续排布，形变只是参数变化，不存在第二套布局。
-// artwork_span 为封面槽可见进度：0 表示无封面并已把槽位宽度归还标题。
+// 身份槽宽度只由徽记尺寸决定，封面接管槽位时标题左轴不动。
 struct PeekMediaLayout {
-    // 封面槽几何：是否绘制由 artwork_span 决定，几何本身与进度无关
-    RectF artwork{};
-    float artwork_radius{0.0f};
     RectF title{};
     RectF subtitle{};
+    // 滚动窗口：左界贴住身份槽右缘、右界贴住右侧实体（常驻频谱、速览播放键），
+    // 文字进出由真实元素承接，两端由固定淡出收束，窗口内不存在二值裁切线；
+    // marquee_lead 为窗口左界到文字起点的静止留白，与静态标题左轴一致
+    RectF marquee{};
+    float marquee_lead{0.0f};
     // 胶囊右端的播放态指示
     RectF indicator{};
     // 速览态的完整播放键
@@ -91,16 +105,19 @@ struct PeekMediaLayout {
 };
 PeekMediaLayout ComputePeekMediaLayout(float t,
                                        float layout_width,
-                                       float content_height,
-                                       float artwork_span);
-// 滚动字幕两端的淡出长度：不超过带宽的固定比例，保证任意带宽都有实心可读区
-float PeekTitleFadeDip(float title_span);
+                                       float content_height);
 // 合成器条带是否接管标题：仅在标题溢出、动效开启、形态稳定且条带就绪时
 // 由条带视觉滚动；其余时刻由整片绘制路径呈现静态省略号。
 bool MarqueeStripOwnsTitle(bool overflow,
                            bool animations_enabled,
                            bool stable_presentation,
                            bool strip_ready);
+// 滚动溢出判据：以静态标题带宽度为唯一基准——静态放不下的标题必须滚动，
+// 静态放得下的标题永不滚动，不存在两者之间的永久省略区间
+bool MarqueeTitleOverflows(float measured_width, float static_span);
+
+// 滚动字幕两端的淡出长度：不超过视口宽的固定比例，保证任意带宽都有实心可读区
+float PeekTitleFadeDip(float viewport_span);
 
 // 媒体在场交接：旧内容先退场、媒体内容后入场，两段不重叠。
 // handoff 为真表示出现方向存在旧内容（速览环境文案/展开空态）；
@@ -123,6 +140,16 @@ int ContentRowCount(const IslandLayout& layout, int count);
 // 滚动吸附：把滚动目标对齐到整行步长；末段允许非整行，clamp 优先，
 // 保证 max_scroll 不是步长整数倍时最后一行仍能完整到达。
 float SnapScrollToRow(float value, float step, float max_scroll);
+
+// 键盘焦点可见性：返回把指定条目所在行带入视口所需的最小滚动偏移。
+// 已完整可见时保持当前值；越界或无效几何按 max_scroll 夹取。
+float ScrollToRevealRow(int index,
+                        int columns,
+                        float row_height,
+                        float row_gap,
+                        float view_height,
+                        float current_scroll,
+                        float max_scroll);
 
 // 交互命中：绘制层与输入层共用同一几何契约，避免三处各自推导命中区域。
 // 表面分为四层：控件、内容表面、壳层留白、窗口之外；

@@ -5,6 +5,7 @@
 #include "base/win_util.h"
 #include "platform/desktop/window_state.h"
 #include "ui/core/motion/frame_clock.h"
+#include "ui/core/motion/motion_roles.h"
 #include "ui/core/geometry/geometry.h"
 
 #include <algorithm>
@@ -23,7 +24,7 @@ bool SourceEligible(HWND hwnd) {
 
 PreviewWindow::PreviewWindow(Graphics& graphics, ThemeKind kind, Tone system_tone)
     : CompositedWindow(graphics, kPreviewClass,
-                       ResolveTheme(kind, system_tone, SurfaceRole::Preview)) {
+                       ResolveSystemTheme(kind, system_tone, SurfaceRole::Preview)) {
     palette_ = MakeWindowPalette(theme_tokens());
 }
 
@@ -32,6 +33,8 @@ PreviewWindow::~PreviewWindow() {
     hosts_shown_ = false;
     thumbs_.ReleaseAll();
 }
+
+a11y::Node PreviewWindow::AccessibilityClose() const { return a11y::MakeCloseNode(); }
 
 bool PreviewWindow::CreateInstance() {
     // 悬浮任务栏位于桌面层，预览必须置顶且不激活，否则只会有缩略图悬空可见
@@ -77,6 +80,7 @@ bool PreviewWindow::Present(const DockApp& app,
     marquee_window_ = -1;
     marquee_text_.clear();
     marquee_text_width_ = 0.0f;
+    marquee_dpi_ = 0;
     marquee_active_ = false;
     marquee_probe_ = false;
     cursor_inside_ = false;
@@ -106,14 +110,21 @@ bool PreviewWindow::Present(const DockApp& app,
     ApplyBounds();
     open_ = true;
     hosts_shown_ = false;
-    Show(MakeRevealRequest(POINT{anchor_.x, final_rect().bottom}, 1.0f, false, 0.30f));
+    // 首帧即内容：先把实时画面与宿主准备好，再显示窗口。
+    // 窗口出现时卡片已被真实画面覆盖，不会先露出空白表面或近黑井底。
+    ShowThumbnails();
+    if (!hosts_shown_ || thumbs_.ActiveCount() == 0) {
+        // 缩略图关系全部失败：不展示空预览，由调用方回退到提示
+        open_ = false;
+        hosts_shown_ = false;
+        thumbs_.ReleaseAll();
+        return false;
+    }
+    Show(SW_SHOWNOACTIVATE);
     return true;
 }
 
 void PreviewWindow::SyncApp(const DockApp& app) {
-    if (leaving()) {
-        return;
-    }
     // 先按真实可渲染性过滤：DWM cloak/恢复可见可能不改变句柄与标题，
     // 只有把过滤后的集合一起纳入比较，资格变化才会收敛到卡片集合
     std::vector<PreviewWindowEntry> incoming;
@@ -145,11 +156,13 @@ void PreviewWindow::SyncApp(const DockApp& app) {
     if (set_changed) {
         // 窗口增删或同数量下的句柄替换会让卡片下标整体位移，悬停渐变必须重置；
         // 同时重新测量新窗口的真实画面尺寸，避免沿用默认比例造成拉伸。
+        // 轮播缓存同样失效：集合变化后必须重测标题并重置起点。
         hover_.Reset();
         hover_window_ = -1;
         hover_close_ = false;
         pressed_window_ = -1;
         pressed_close_ = false;
+        marquee_window_ = -1;
         MeasureVisibleSources();
     }
     RebuildLayout();
@@ -174,20 +187,22 @@ void PreviewWindow::Reanchor(POINT anchor, const ShellEnvironment& environment) 
     SetMonitorDpi(environment_dpi_);
     RebuildLayout();
     ApplyBounds();
-    if (open_ && hosts_shown_) {
+    // 宿主显示期间面板重新锚定后，实时画面必须跟到新的卡片位置
+    if (hosts_shown_) {
         RefreshHosts();
     }
     RefreshHoverFromCursor();
     Refresh();
 }
 
-void PreviewWindow::Dismiss(bool immediate) {
-    if (!open_ && !presented() && !leaving()) {
+void PreviewWindow::Dismiss() {
+    if (!open_ && !presented()) {
         return;
     }
     open_ = false;
     hosts_shown_ = false;
-    // 缩略图宿主无法随面板一起淡出，必须在退场开始前整体撤下
+    // 预览作为一个完整单元即时收起：面板与实时画面同帧撤下，
+    // 不经过“画面先退回井底、材质再淡出”的黑色阶段
     thumbs_.ReleaseAll();
     panel_hover_.Set(-1);
     hover_close_ = false;
@@ -197,11 +212,7 @@ void PreviewWindow::Dismiss(bool immediate) {
     marquee_active_ = false;
     marquee_probe_ = false;
     ClearHover();
-    if (immediate) {
-        Exit(MakeExitRequest(MotionKind::Reveal, 0.0f, 0, true));
-    } else {
-        Exit(MakeExitRequest(MotionKind::Reveal));
-    }
+    Exit(MakeExitRequest(MotionKind::Reveal, 0.0f, 0, true));
 }
 
 bool PreviewWindow::holding(const std::wstring& key) const {
@@ -209,7 +220,7 @@ bool PreviewWindow::holding(const std::wstring& key) const {
 }
 
 bool PreviewWindow::occupying() const {
-    return open_ || presented() || leaving();
+    return open_ || presented();
 }
 
 void PreviewWindow::ProbeThumbnails() {
@@ -358,6 +369,7 @@ void PreviewWindow::ShowThumbnails() {
     if (!open_ || hosts_shown_ || windows_.empty()) {
         return;
     }
+    // 画面全亮就位：DWM 关系与目标矩形在宿主显示前提交，首帧就是实况
     RefreshHosts();
     thumbs_.RaiseHosts();
     hosts_shown_ = true;
@@ -544,7 +556,7 @@ bool PreviewWindow::OnLeftButtonUp(POINT point) {
         }
         const HWND hwnd = CloseTarget();
         if (hwnd != nullptr && !Closing(hwnd)) {
-            closing_until_[hwnd] = AnimationClockSeconds() + 0.9;
+            closing_until_[hwnd] = AnimationClockSeconds() + motion::dwell::kPreviewDismissGraceSeconds;
             if (on_close) {
                 on_close(hwnd);
             }
@@ -602,7 +614,7 @@ void PreviewWindow::OnMiddleClick(POINT point) {
     if (Closing(hwnd)) {
         return;
     }
-    closing_until_[hwnd] = AnimationClockSeconds() + 0.9;
+    closing_until_[hwnd] = AnimationClockSeconds() + motion::dwell::kPreviewDismissGraceSeconds;
     if (on_close) {
         on_close(hwnd);
     }
@@ -660,13 +672,6 @@ bool PreviewWindow::OnFrame(float delta_seconds) {
     return hover_busy || panel_busy || close_busy || marquee_busy;
 }
 
-void PreviewWindow::OnRevealFrame(float scale, float alpha) {
-    (void)scale;
-    if (open_ && !hosts_shown_ && alpha >= 0.999f) {
-        ShowThumbnails();
-    }
-}
-
 void PreviewWindow::OnRevealEnded() {
     thumbs_.ReleaseAll();
     windows_.clear();
@@ -684,6 +689,7 @@ void PreviewWindow::OnRevealEnded() {
     marquee_window_ = -1;
     marquee_text_.clear();
     marquee_text_width_ = 0.0f;
+    marquee_dpi_ = 0;
     marquee_active_ = false;
     marquee_probe_ = false;
     ClearHover();

@@ -21,12 +21,14 @@ public:
 
     void BeginFrame();
     // 登记本帧轮播需求：返回 true 表示条带已接管标题，
-    // 绘制层不再绘制静态省略号；其余情况一律静态呈现，不产生应用帧
+    // 绘制层不再绘制标题；其余情况由相位一致的静态回落呈现，不产生应用帧。
+    // viewport 为滚动窗口（由两侧实体界定的可见区），lead 为窗口左界到文字起点
+    // 的静止留白；static_span 为静态标题带宽度，是滚动是否发生的唯一判据
     bool RegisterFrameRequest(Painter& painter,
                               const std::wstring& title,
-                              float text_left,
-                              float text_span,
-                              const RectF& title_band,
+                              const RectF& viewport,
+                              float lead,
+                              float static_span,
                               float content,
                               bool freeze_marquee,
                               float opacity = 1.0f);
@@ -36,11 +38,28 @@ public:
     HRESULT DrawCompositorLayers(Painter& painter);
     void CompensateMarqueeFreeze(double now);
     void OnStripPollTimer();
+    // 当前呈现相位（dip）：条带与静态回落共用；冻结时返回冻结值。
+    float PresentationPhaseDip(double now) const;
+    // 静态回落是否可按当前相位绘制：条带就绪、动效开启、标题仍溢出且羽化有效。
+    bool PhaseAwareTitleReady(const std::wstring& title,
+                              float static_span,
+                              float viewport_width);
+    float StaticTitleWidth() const;
+    float StaticCycleDip() const;
+    // 标题不可见或交接结束后冻结相位；再次接管从冻结值接续。
+    void FreezePhase(double now);
+    // 换标题或复位：相位归零并从当前时刻重新计时。
+    void ResetPhase(double now);
 
 private:
     // 条带是否已就绪可接管标题：只有 Ready 才允许条带滚动
     bool StripReady();
     bool MarqueeStripStable() const;
+    // 相位时钟从冻结值继续推进：锚点时间设为当前时刻。
+    void EnsurePhaseRunning(double now);
+    // 周期重定基：量化周期变化（DPI/显示器档位切换）时保持可见相位，
+    // 只做整周期折算，绝不归零重置。
+    void RetunePhaseCycle(float cycle_dip, double now);
     // 布防条带轮询：渲染帧与定时器共用同一入口，同间隔不重复装箱
     void ArmMarqueePoll(unsigned interval);
 

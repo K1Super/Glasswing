@@ -466,6 +466,17 @@ void TestArrivalDecision() {
     input.state = IslandState::Expanded;
     Check(DecideSignalArrival(input).action == SignalAction::HeaderToast, "展开态显示页头提示");
 
+    // 失败提示优先：胶囊态成功提示延后排队，提示退场中也不反向接续覆盖失败文案
+    input = BenignArrival();
+    input.failure_toast_active = true;
+    Check(DecideSignalArrival(input).action == SignalAction::Defer,
+          "胶囊态失败提示期间成功提示延后");
+    input = BenignArrival();
+    input.failure_toast_active = true;
+    input.phase = SignalPhase::Exiting;
+    Check(DecideSignalArrival(input).action == SignalAction::Defer,
+          "失败提示优先于提示退场反向接续");
+
     input = BenignArrival();
     input.phase = SignalPhase::Exiting;
     input.morphing = true;

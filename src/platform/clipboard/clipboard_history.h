@@ -78,6 +78,8 @@ public:
     void SetImageObserver(ClipImageObserver observer);
     void SetScreenshotGenerationProvider(ClipScreenshotGenerationProvider provider);
     void Stop();
+    // 异常退出后的修复入口：索引与负载可能不一致，启动时执行两阶段回收
+    void RepairAfterCrash();
     // 退出协调：先发停止信号让各服务并行收尾，再在统一预算内等待
     void RequestStop();
     void WaitStopped(unsigned timeout_ms);

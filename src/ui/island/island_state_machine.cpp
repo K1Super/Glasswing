@@ -3,6 +3,7 @@
 #include "ui/island/island_window.h"
 
 #include "base/win_util.h"
+#include "ui/core/window/input_policy.h"
 #include "ui/core/motion/frame_clock.h"
 
 #include <algorithm>
@@ -83,6 +84,7 @@ void IslandStateMachine::ShowIsland() {
 }
 
 void IslandStateMachine::HideIsland(float time_scale) {
+    input::g_keyboard_capture.store(false, std::memory_order_relaxed);
     if (domains_.drop.drag_out_active_) {
         // OLE 模态循环内禁止触碰窗口，只登记延迟隐藏并保留压缩系数。
         domains_.presentation.deferred_.Push(
@@ -146,13 +148,15 @@ void IslandStateMachine::Expand() {
 }
 
 void IslandStateMachine::ResetToCompact() {
+    input::g_keyboard_capture.store(false, std::memory_order_relaxed);
+    input::g_keyboard_entry.store(false, std::memory_order_relaxed);
     peers_.signal_presenter->ClearSignal();
     // 十域复位由协调者统一编排：各域只清自己的字段，跨域吸附由宿主补齐
     host_.ResetTransient(ResetKind::Compact);
     peers_.input->StopHoverAudit();
     domains_.marquee.marquee_title_.clear();
     domains_.marquee.marquee_text_width_ = 0.0f;
-    domains_.marquee.marquee_started_ = 0.0;
+    domains_.marquee.ResetPhase(AnimationClockSeconds());
     domains_.marquee.marquee_strip_running_ = false;
     KillTimer(host_.window_handle(), island_timers::kFilePoll);
     peers_.feedback->ClearToast();
@@ -163,6 +167,13 @@ void IslandStateMachine::ResetToCompact() {
 void IslandStateMachine::SetState(IslandState next) {
     if (!peers_.state_machine->IsSurfaceActive()) {
         return;
+    }
+    // 键盘捕获跟随目标态：展开即接管导航键，收起立即释放，不等形变结束。
+    // 纯键盘入口标记同样跟随收起清理，避免下一次导航绕过指针门禁
+    input::g_keyboard_capture.store(next == IslandState::Expanded,
+                                    std::memory_order_relaxed);
+    if (next != IslandState::Expanded) {
+        input::g_keyboard_entry.store(false, std::memory_order_relaxed);
     }
     // 形变目标已经等于 next 时不重启动画：中断只发生在目标改变时
     if (next == domains_.presentation.state_) {
@@ -228,6 +239,7 @@ void IslandStateMachine::SetState(IslandState next) {
     }
     domains_.gesture.hover_id_ = -1;
     domains_.gesture.hover_row_ = -1;
+    domains_.gesture.keyboard_index_ = -1;
     domains_.gesture.hover_.Set(-1);
     KillTimer(host_.window_handle(), island_timers::kHoverEnter);
     KillTimer(host_.window_handle(), island_timers::kHoverLeave);
@@ -349,6 +361,18 @@ void IslandStateMachine::TickIdleWatch() {
     if (playing && domains_.presentation.dock_hidden_target_ > 0.5f) {
         peers_.state_machine->RevealFromTop();
     }
+}
+
+void IslandStateMachine::OnSystemResume() {
+    const double now = AnimationClockSeconds();
+    domains_.presentation.SettleAfterResume(now);
+    // 条带相位在睡眠期间不推进：冻结在当前可见值，恢复后从同一位置继续；
+    // 下次经由 RegisterFrameRequest 正常接续，不在唤醒帧直接重栅格化
+    peers_.marquee->FreezePhase(now);
+    if (peers_.state_machine->IsSurfaceActive()) {
+        peers_.geometry->ApplyGeometry();
+    }
+    host_.Invalidate();
 }
 
 void IslandStateMachine::SetDockHidden(float target, float duration, bool force_restart) {

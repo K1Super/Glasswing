@@ -99,21 +99,32 @@ void LibraryService::ApplyPinDropResult(PinDropResult& result) {
     services_.rebuild_dock();
 }
 
-void LibraryService::AddStagedFiles(const std::vector<std::wstring>& paths) {
-    bool changed = false;
+StagingAddOutcome LibraryService::AddStagedFiles(const std::vector<std::wstring>& paths) {
+    StagingAddOutcome outcome;
     for (const auto& path : paths) {
-        if (staging_.Add(path)) {
-            changed = true;
+        switch (staging_.Add(path)) {
+            case StagingAddResult::Added:
+                ++outcome.added;
+                break;
+            case StagingAddResult::Duplicate:
+                ++outcome.duplicates;
+                break;
+            case StagingAddResult::Full:
+                ++outcome.rejected_full;
+                break;
+            case StagingAddResult::Invalid:
+                break;
         }
     }
-    if (!changed) {
-        return;
+    if (outcome.added == 0) {
+        return outcome;
     }
     QueueStagingSave();
     if (services_.island) {
         // 图标请求由灵动岛按当前 DPI 发起：暂存页可见时立即提取新条目
         services_.island->OnStagingChanged();
     }
+    return outcome;
 }
 
 void LibraryService::FinalizeStagingMove(const std::wstring& path, bool source_delete_required) {

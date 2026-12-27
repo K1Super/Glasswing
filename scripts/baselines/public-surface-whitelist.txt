@@ -211,8 +211,6 @@ EXTRA|4|file:src/platform/media/media_snapshot_policy.h
 # 媒体事件驱动（本次）：删除周期刷新，Refresh 去掉 force 形参；
 # 新增传输态刷新入口、事件种类与自愈延迟常量，以及订阅策略头内的纯函数。
 MISSING|4|src/platform/media/media_session.h|public|void Refresh(bool force = false);
-EXTRA|4|src/platform/media/media_session.h|public|void Refresh();
-EXTRA|4|src/platform/media/media_session.h|public|void RefreshTransport();
 EXTRA|4|file:src/platform/media/media_subscription_policy.h
 # 事件种类随 wparam 传递，自愈请求携带建议延迟
 EXTRA|4|kMediaRecover
@@ -321,3 +319,119 @@ MISSING|4|inline constexpr uint64_t kIconInFlightTimeoutMs = 15000;
 MISSING|4|inline constexpr uint64_t kIconStartTimeoutMs = 60000;
 # 播放态频谱指示：新增纯动效模型头文件，采样入口与区间常量随该文件一次性登记。
 EXTRA|4|file:src/ui/core/motion/spectrum_motion.h
+
+# 身份槽与轮播治理（本次）：封面接管徽记槽；标题左右淡出遮罩整条链路删除。
+MISSING|4|float alpha[4]{1.0f, 1.0f, 1.0f, 1.0f};
+MISSING|4|float offset[4]{0.0f, 0.0f, 1.0f, 1.0f};
+MISSING|4|inline MarqueeFadeStops ComputeMarqueeFadeStops(float viewport_width_dip, float fade_dip)
+MISSING|4|struct MarqueeFadeStops
+MISSING|4|float fade_dip{0.0f};
+
+# 审查修复（本次）：条带轮询常量按补拍语义重命名，不再引用已删除的效果工厂。
+MISSING|4|inline constexpr unsigned kStripFactoryPollMs = 20;
+
+# P0 生命周期治理：Esc/会话冻结/拖拽取消/键盘替代/崩溃自愈（2026-12-27）
+# P1 交互与生命周期补齐：预览轮播 DPI 缓存键（2026-12-27）
+EXTRA|4|PreviewMarqueeNeedsMeasure
+# P1 T1.6 浮层 DPI 重定位与共用定位入口（2026-12-27）
+EXTRA|4|file:src/ui/overlay/overlay_placement.h
+EXTRA|4|void OnDpiChanged(unsigned dpi) override;
+EXTRA|4|void OnDisplayChange() override;
+# P1 T1.9 唤醒自愈入口（2026-12-27）
+EXTRA|4|void OnSystemResume();
+# P1 T1.11 退出清理与 T1.13 清空确认、T1.14 统一 DIP 换算（2026-12-27）
+EXTRA|4|void PrepareForExit();
+EXTRA|4|MenuItemActivation
+EXTRA|4|bool requires_confirmation{false};
+EXTRA|4|bool confirmed{false};
+EXTRA|4|std::wstring confirm_label;
+EXTRA|4|DipPointFromPixels
+# 评审修复：拖出模态退出清理时机（2026-12-27）
+EXTRA|4|file:src/app/support/lifecycle_support.h
+MISSING|4|src/ui/core/metrics/layout_metrics.h
+MISSING|4|src/ui/island/island_state.h
+MISSING|4|src/ui/taskbar/dock/dock_preview.h
+MISSING|4|src/ui/taskbar/preview/preview_window.h
+EXTRA|4|file:src/platform/clipboard/file_clipboard.h
+EXTRA|4|file:src/platform/storage/crash_marker.h
+EXTRA|4|file:src/ui/core/window/input_policy.h
+EXTRA|4|top|inline constexpr UINT kGlobalKey
+EXTRA|4|public|void RepairAfterCrash()
+EXTRA|4|public|void Cancel();
+EXTRA|4|public|void CancelDragOut()
+EXTRA|4|public|void HandleEscape()
+EXTRA|4|public|void HandleKeyboardKey
+EXTRA|4|public|void SetSessionFrozen
+EXTRA|4|public|bool SessionFrozen() const
+EXTRA|4|public|copy_path_clipboard
+EXTRA|4|public|void SuppressCurrent()
+EXTRA|4|public|void Dismiss();
+EXTRA|4|public|bool PreviewOpen() const
+EXTRA|4|public|void ClosePreview()
+EXTRA|4|copy_path_clipboard
+MISSING|4|public|~MenuWindow() override = default;
+EXTRA|4|public|~MenuWindow() override;
+
+# 阶段 4（P2 T2.1）：国际化词条表、语言源与语言切换广播（2026-12-27）
+EXTRA|4|file:src/base/i18n/language.h
+EXTRA|4|file:src/base/i18n/strings.h
+EXTRA|4|file:src/app/language_menu.h
+EXTRA|4|inline constexpr UINT kLanguageChanged
+EXTRA|4|std::wstring language{L"system"};
+EXTRA|4|OnLanguageChanged
+
+# 阶段 4（P2 T2.2）：菜单条目词条化与打开期语言重建供应方（2026-12-28）
+MISSING|4|const wchar_t* label;
+EXTRA|4|i18n::StringId label;
+MISSING|4|void Open(POINT anchor_screen
+EXTRA|4|void Open(POINT anchor_screen
+
+# 阶段 4（P2 T2.4）：动效角色令牌与模块时长别名（2026-12-28）
+EXTRA|4|file:src/ui/core/motion/motion_roles.h
+MISSING|4|file:src/ui/island/island_timers.h
+MISSING|4|file:src/ui/island/island_signal.h
+MISSING|4|file:src/ui/taskbar/dock/dock_timers.h
+
+# 阶段 4（P2 T2.5）：第一批 UIA 描述与派发点静态清单（2026-12-28）
+EXTRA|4|file:src/ui/core/window/a11y.h
+EXTRA|4|AccessibilityTree
+EXTRA|4|AccessibilityItems
+EXTRA|4|AccessibilityClose
+
+# 评审修复（finding-2）：剪贴板主文本按语言无关数据在绘制时组合（2026-12-28）
+EXTRA|4|file:src/ui/island/island_clipboard_text.h
+EXTRA|4|ParseClipboardImageSize
+EXTRA|4|ClipboardRowPrimaryText
+
+# 阶段 4（P3 T3.2/T3.3/T3.5）：验收矩阵与边界收口策略头（2026-12-28）
+EXTRA|4|file:src/ui/core/motion/resume_policy.h
+EXTRA|4|file:src/ui/core/render/display_adapter_policy.h
+EXTRA|4|file:src/ui/core/window/draw_budget.h
+EXTRA|4|file:src/ui/island/island_drop_policy.h
+EXTRA|4|file:src/ui/island/island_text.h
+EXTRA|4|std::function<int(const std::vector<std::wstring>&)> add_files;
+EXTRA|4|MediaProgressSemantics
+EXTRA|4|ResolveMediaProgress
+EXTRA|4|kMaxStagingItems
+EXTRA|4|bool full() const
+MISSING|4|std::function<void(const std::vector<std::wstring>&)> add_files;
+EXTRA|4|bool live{false};
+EXTRA|4|bool track_visible{false};
+EXTRA|4|bool remaining_visible{false};
+EXTRA|4|bool seekable{false};
+# 评审修复（review-9fb2c31d）：纯键盘入口、焦点滚动、暂存三态与标题缓存（2026-12-28）
+MISSING|4|bool Add(const std::wstring& path);
+EXTRA|4|StagingAddResult
+EXTRA|4|StagingAddOutcome
+EXTRA|4|int added{0};
+EXTRA|4|int duplicates{0};
+EXTRA|4|int rejected_full{0};
+EXTRA|4|bool operator==(const StagingAddOutcome& other) const = default;
+EXTRA|4|bool Expanded() const
+EXTRA|4|void ToggleKeyboardEntry();
+EXTRA|4|std::function<StagingAddOutcome(const std::vector<std::wstring>&)> add_files;
+EXTRA|4|g_keyboard_entry
+EXTRA|4|kIslandHotkeyId
+EXTRA|4|ScrollToRevealRow
+EXTRA|4|DisplayTitle
+EXTRA|4|SwapPreviousTitle

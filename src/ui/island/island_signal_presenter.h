@@ -30,6 +30,8 @@ public:
     void AdvanceSignalDeadline(double now);
     void CancelActiveSignal(bool clear_pending);
     void ClearSignal();
+    // 语言切换：按保存的通知来源重新解析当前提示文案
+    void OnLanguageChanged();
     double NextSignalDeadline() const;
 
 };

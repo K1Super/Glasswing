@@ -253,6 +253,9 @@ void PreviewThumbnailLayer::Place(Host& host, const RECT& rect) {
     host.rect = rect;
     SetWindowPos(host.hwnd, HWND_TOPMOST, rect.left, rect.top, width, height,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // 画面亮度可能从 0 起步：宿主显示后必须在本次消息内把底色同步刷成材质色，
+    // 否则合成器会先看到一层尚未绘制的宿主表面
+    UpdateWindow(host.hwnd);
     host.visible = true;
 }
 
@@ -265,12 +268,12 @@ bool PreviewThumbnailLayer::Apply(Host& host, bool force_update) {
     const bool moved = !host.visible || host.rect.left != host.well.left ||
                        host.rect.top != host.well.top || host.rect.right != host.well.right ||
                        host.rect.bottom != host.well.bottom;
-    if (moved) {
-        Place(host, host.well);
-    } else if (!force_update) {
+    if (!moved && !force_update) {
         return true;
     }
-    // 宿主可用区已按源真实比例生成：完整源画面正好填满该区域，不裁剪、不拉伸
+    // 宿主可用区已按源真实比例生成：完整源画面正好填满该区域，不裁剪、不拉伸。
+    // 目标矩形、可见性与亮度必须先于宿主显示提交：宿主第一次上屏时画面已经就位，
+    // 不会先露出尚未绘制的表面或底色。
     DWM_THUMBNAIL_PROPERTIES props{};
     props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE |
                     DWM_TNP_SOURCECLIENTAREAONLY | DWM_TNP_OPACITY;
@@ -281,6 +284,9 @@ bool PreviewThumbnailLayer::Apply(Host& host, bool force_update) {
     if (FAILED(DwmUpdateThumbnailProperties(host.thumbnail, &props))) {
         Log::Warn("预览缩略图参数更新失败");
         return false;
+    }
+    if (moved) {
+        Place(host, host.well);
     }
     host.visible = true;
     return true;

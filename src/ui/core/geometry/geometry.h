@@ -1,5 +1,7 @@
 #pragma once
 
+#include <windows.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -23,6 +25,14 @@ float DipToPx(float dip, unsigned dpi);
 // 避免 std::clamp 的下界大于上界导致未定义行为。
 inline int ClampAxis(int value, int lo, int hi) {
     return std::clamp(value, lo, std::max(lo, hi));
+}
+
+// 像素到 DIP 的唯一换算入口：命中、拖拽收尾与悬浮判定共用。
+// DPI 变化后只需传入新的 DPI，坐标语义不需要重新学习。
+inline POINT DipPointFromPixels(POINT point, unsigned dpi) {
+    const float unit = static_cast<float>(dpi > 0 ? dpi : 96);
+    return POINT{static_cast<LONG>(std::lround(static_cast<float>(point.x) * 96.0f / unit)),
+                 static_cast<LONG>(std::lround(static_cast<float>(point.y) * 96.0f / unit))};
 }
 
 }  // namespace gw

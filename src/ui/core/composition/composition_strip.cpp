@@ -470,9 +470,12 @@ CompositorStrip::ApplyResult CompositorStrip::Apply(const Frame& frame) {
         return ApplyResult::Skipped;
     }
     // 前置条件不满足不属于后端故障：只隐藏并跳过本帧，
-    // 不能让一次退化几何把整个条带层标记为失败、拖入退避重建
+    // 不能让一次退化几何把整个条带层标记为失败、拖入退避重建。
+    // 羽化无效时同样只跳过：条带绝不带着二值硬裁上屏，
+    // 标题由整片路径的静态省略号承担。
     if (load() != Load::Ready || !impl_->surface || !(frame.viewport_width > 0.0f) ||
-        !(frame.viewport_height > 0.0f) || !(frame.cycle_dip > 0.0f)) {
+        !(frame.viewport_height > 0.0f) || !(frame.cycle_dip > 0.0f) ||
+        !MarqueeFadeValid(frame.viewport_width, frame.fade_dip)) {
         Hide();
         return ApplyResult::Skipped;
     }

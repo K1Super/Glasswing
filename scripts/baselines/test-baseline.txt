@@ -47,5 +47,75 @@
 # Playing-indicator spectrum motion: +15 checks (five-bar model: bar count boundaries and
 # null buffer, valid range with no saturation, 90fps frame continuity, center-axis envelope,
 # per-bar dynamic range). 3161 + 15 = 3176.
-checks=3176
+# Gradient spectrum ink: +19 checks (theme token traversal to 34 fields plus the per-theme
+# spectrum band opacity/span contract for eight theme x tone combinations). 3176 + 19 = 3195.
+# Identity slot + marquee fade removal: -21 checks (the artwork-slot geometry block, its
+# span interpolation and the four edge-fade dip cases; the marquee fade stop table is gone
+# with the mask effect). 3195 - 21 = 3174.
+# Marquee viewport aligned to real elements: +8 checks (viewport left/right anchored to the
+# identity slot and the spectrum/play controls, stationary lead alignment, shared band top
+# and the widened rolling window). 3174 + 8 = 3182.
+# Review repair round: +5 checks (marquee overflow predicate anchored to the static title
+# band, removing the permanent-ellipsis dead zone between the band and the roll threshold).
+# 3182 + 5 = 3187.
+# Marquee edge fade restoration: fade stop table, degenerate-fade validity, narrow viewport
+# clamping, PeekTitleFadeDip cap/ratio and the strip Apply contract that rejects any frame
+# without a valid feather (static ellipsis instead of binary clipping).
+# Unified marquee phase clock: phase advance/wrap/negative-time/zero-cycle, DPI-quantized
+# cycle stability and physical-pixel rounding. Strip and static fallback now share one phase.
+# Measured total after restoration and phase unification: 3210 checks, 0 failures
+# (previous record 3187).
+# P1 T1.1 marquee DPI phase continuity: +34 checks (single MarqueePhaseClock,
+# DPI 96/120/144/168/192 cycle quantization, mid-cycle and period-edge rebase,
+# frozen-value semantics, resume without frozen-interval compensation).
+# P1 T1.2 preview marquee DPI remeasure key: +8 checks (window/title/DPI cache key,
+# collection-change invalidation and zero-DPI normalization).
+# P1 T1.3 panel title single-line policy: +186 checks (declared ellipsis contract and
+# width-swept geometry proving the title band never intersects tabs/progress/controls).
+# P1 T1.4 open-overlay theme refresh evidence: +9 checks (role palettes are pure in the
+# token input, change across themes, and the host well stays opaque).
+# P1 T1.5 high-contrast token contract: +22 checks (system-color source list,
+# opaque material with decorations off, 7:1 ink pair, gray-text fallback, pure mapping).
+# P1 T1.6 dock/overlay DPI: +12 checks (shared overlay placement with flip/clamp across
+# DPI sizes, work-area containment for menus, icon cache keys include pixel size).
+# P1 T1.7 overlay focus/mutex/drag policy: +6 checks (exhaustive single-child arbiter
+# matrix; policy table documented at the arbiter; drag-dismiss paths already enforced).
+# P1 T1.8 island placement on primary/workspace change: +7 checks (pure rect for recenter,
+# taskbar inset, secondary monitor containment and dock-hidden strip).
+# P1 T1.9 resume settle: +9 checks (media presence/swap/artwork snap, ghost playback and
+# cross-sleep seek cleared, dock-hidden/exit edges settled and idle timer rearmed).
+# P1 T1.10 Explorer restart: +2 checks (tray command IDs stay fixed and disjoint from the
+# theme range, so a rebuilt tray menu cannot misdispatch; restart now rebuilds catalog).
+# P1 T1.11 shutdown flush: no new checks (query-end-session now flushes persistence
+# synchronously and exit stops strip polling before the animation budget).
+# P1 T1.12 signal vs toast priority: +2 checks (compact failure toast defers success
+# signals instead of letting a success capsule cover the failure copy).
+# P1 T1.13 clear-all confirmation: +4 checks (irreversible menu items arm on first
+# activation and execute only on the second; sensitive clipboard formats already honored).
+# P1 T1.14 drag DPI hit calibration: +12 checks (single pixel-to-DIP entry across
+# 96/120/144/168/192, zero-DPI normalization and negative coordinates).
+# Review repair round: +5 checks (exit-cleanup timing while a drag-out modal is active,
+# and the wake settle now releases the outgoing media snapshot).
+# P2 T2.1 i18n table and sentinel: +45 checks (sentinel tag version/count, dense ID order,
+# mono/empty/note integrity, duplicate pair rejection, two-language lookup, pseudo-locale
+# 140% expansion with bracket guard, preference parse/serialize, system-language matrix,
+# preference round-trip preserving unrelated keys and invalid-key fallback).
+# P2 T2.2 copy migration: +4 checks (count placeholder formatting, unchanged entries),
+# +1 check (dual placeholder %s/%d single-pass formatting). Literal baseline 134 -> 0.
+# P2 T2.4 motion role table: +15 checks (role ranges, registry membership, positive values,
+# unique names, all four roles used, dwell and interaction time tables).
+# P2 T2.5 UIA first batch: +11 checks (node validity rules, tab/row/menu/close descriptors,
+# WM_GETOBJECT dispatch point static list).
+# Review repair round: +13 checks (clipboard row text recomposed from language-neutral data
+# for legacy/neutral/multi-file previews; shared dock menu window limit boundaries).
+# P3 T3.1/T3.2/T3.3/T3.5 acceptance matrix: +2039 checks (rule traceability gate is a ctest
+# item; 4 themes x 2 tones x 5 roles x 2 high-contrast palettes; DPI 96/120/144/168/192/225/
+# 240/288 layout and hit identity for tabs, playback, list rows, file grid and screenshots;
+# preview/dock hit matrices; draw-call budget enumeration; media title sanitization and live
+# progress semantics; staging source gate, 24-item cap and legacy oversize load; resume
+# settlement and primary-output adapter selection).
+# Review repair (review-9fb2c31d): +15 checks (pure-keyboard entry atomic, focus scroll
+# reveal geometry, Unicode space/zero-width/bidi title cleaning with emoji ZWJ preservation,
+# staging duplicate/full three-state results).
+checks=5696
 failures=0

@@ -1,18 +1,24 @@
 #include "platform/runtime/job_queue.h"
 #include "ui/core/geometry/hover_id.h"
 #include "ui/core/motion/hover_fade.h"
+#include "ui/core/motion/motion_roles.h"
 #include "ui/core/render/graphics_device_rules.h"
 #include "ui/core/render/painter_layers.h"
 #include "ui/core/render/render_backend.h"
 #include "ui/core/render/resource_cache.h"
 #include "ui/core/theme/theme_transition.h"
+#include "ui/core/window/a11y.h"
 #include "ui/core/window/composited_window.h"
 #include "ui/core/window/frame_driver.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <iterator>
+#include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 using namespace gw;
 
@@ -545,6 +551,118 @@ void TestInitialThemeNotification() {
     Check(window.applied == 2 && SameTokens(window.last, menu), "令牌变化必须再次通知");
 }
 
+void TestMotionRoleTable() {
+    // 四档角色区间与设计规范一致：上界含端点，超界拒绝
+    Check(motion::RoleAccepts(motion::MotionRole::Instant, 0.08f), "即时角色包含上界");
+    Check(!motion::RoleAccepts(motion::MotionRole::Instant, 0.09f), "即时角色拒绝超界");
+    Check(motion::RoleAccepts(motion::MotionRole::Fast, 0.10f) &&
+              motion::RoleAccepts(motion::MotionRole::Fast, 0.18f),
+          "快速角色区间成立");
+    Check(motion::RoleAccepts(motion::MotionRole::Base, 0.18f) &&
+              motion::RoleAccepts(motion::MotionRole::Base, 0.28f),
+          "基础角色区间成立");
+    Check(motion::RoleAccepts(motion::MotionRole::Slow, 0.26f) &&
+              motion::RoleAccepts(motion::MotionRole::Slow, 0.46f),
+          "慢速角色区间成立");
+    Check(!motion::RoleAccepts(motion::MotionRole::Slow, 0.47f), "慢速角色拒绝超界");
+
+    // 每个登记时长必须落在声明的角色区间，且名称唯一、取值为正
+    bool roles_valid = true;
+    bool positive = true;
+    int count = 0;
+    std::vector<std::string> names;
+    bool used[4] = {false, false, false, false};
+    for (const motion::duration::DurationToken& token : motion::duration::kDurations) {
+        ++count;
+        if (!motion::RoleAccepts(token.role, token.seconds)) {
+            roles_valid = false;
+        }
+        if (token.seconds <= 0.0f) {
+            positive = false;
+        }
+        names.push_back(token.name);
+        used[static_cast<int>(token.role)] = true;
+    }
+    Check(count >= 20, "动效角色表覆盖全部既有动效");
+    Check(roles_valid, "每个动效时长必须落在声明的角色区间内");
+    Check(positive, "动效时长必须为正");
+    Check(used[0] && used[1] && used[2] && used[3], "四档角色都必须被实际动效使用");
+    std::sort(names.begin(), names.end());
+    Check(std::adjacent_find(names.begin(), names.end()) == names.end(),
+          "动效令牌名称不得重复");
+
+    // 停留与交互时间：正数、名称唯一，且不再被模块私有定义
+    std::vector<std::string> dwell_names;
+    bool dwell_positive = true;
+    for (const motion::dwell::DwellToken& token : motion::dwell::kDwellTimes) {
+        if (token.seconds <= 0.0f) {
+            dwell_positive = false;
+        }
+        dwell_names.push_back(token.name);
+    }
+    Check(dwell_positive, "停留时长必须为正");
+    std::sort(dwell_names.begin(), dwell_names.end());
+    Check(std::adjacent_find(dwell_names.begin(), dwell_names.end()) == dwell_names.end(),
+          "停留令牌名称不得重复");
+
+    std::vector<std::string> interaction_names;
+    bool interaction_positive = true;
+    for (const motion::interaction::InteractionToken& token :
+         motion::interaction::kInteractionTimes) {
+        if (token.milliseconds <= 0) {
+            interaction_positive = false;
+        }
+        interaction_names.push_back(token.name);
+    }
+    Check(interaction_positive, "交互时间必须为正");
+    std::sort(interaction_names.begin(), interaction_names.end());
+    Check(std::adjacent_find(interaction_names.begin(), interaction_names.end()) ==
+              interaction_names.end(),
+          "交互时间令牌名称不得重复");
+}
+
+void TestAccessibilityFirstBatch() {
+    using namespace gw::a11y;
+    // 描述完整性规则：名称必填，选择型与可操作角色必须声明对应模式
+    Node empty;
+    Check(!ValidNode(empty), "空名称描述无效");
+    const Node tab = MakeTabNode(L"媒体", true);
+    Check(ValidNode(tab) && tab.selected && tab.focusable && tab.patterns.size() == 2,
+          "页签必须具备选中态与选择/调用模式");
+    const Node row = MakeRowNode(L"条目", false, true);
+    Check(ValidNode(row) && !row.selected, "列表条目描述完整");
+    const Node disabled = MakeRowNode(L"条目", false, false);
+    Check(ValidNode(disabled) && !disabled.enabled, "禁用条目仍可朗读且声明调用模式");
+    Check(ValidNode(MakeMenuItemNode(L"复制")), "菜单项描述完整");
+    const Node close = MakeCloseNode();
+    Check(ValidNode(close) && close.role == Role::Button && !close.name.empty(),
+          "关闭按钮描述完整且名称非空");
+
+    Node bad_tab;
+    bad_tab.name = L"页签";
+    bad_tab.role = Role::Tab;
+    Check(!ValidNode(bad_tab), "缺少选择模式的页签描述无效");
+    Node bad_item;
+    bad_item.name = L"菜单";
+    bad_item.role = Role::MenuItem;
+    Check(!ValidNode(bad_item), "缺少调用模式的菜单项描述无效");
+
+    // UIA 接入计划：本批只交付描述与计划清单，不宣称已存在 WM_GETOBJECT 派发
+    const auto& points = kUiaAccessPlan;
+    Check(std::size(points) == 3, "第一批 UIA 接入计划恰好三个窗口族");
+    Check(std::wstring(points[0].window_class) == kIslandClass &&
+              std::wstring(points[1].window_class) == kMenuClass &&
+              std::wstring(points[2].window_class) == kPreviewClass,
+          "接入计划窗口类必须与窗口族一致");
+    bool described = true;
+    for (const UiaAccessEntry& point : points) {
+        if (point.objects == nullptr || point.objects[0] == '\0') {
+            described = false;
+        }
+    }
+    Check(described, "每个接入点必须登记描述对象");
+}
+
 GovernanceTestSummary RunGovernanceTests() {
     g_checks = 0;
     g_failures = 0;
@@ -563,5 +681,7 @@ GovernanceTestSummary RunGovernanceTests() {
     TestSubsurfaceFrameAllowed();
     TestHoverId();
     TestThemeTokenTraversal();
+    TestMotionRoleTable();
+    TestAccessibilityFirstBatch();
     return GovernanceTestSummary{g_checks, g_failures};
 }
