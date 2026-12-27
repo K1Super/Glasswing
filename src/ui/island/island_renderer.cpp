@@ -276,13 +276,14 @@ bool IslandRenderer::DrawStaticMarquee(Painter& painter, const std::wstring& tit
     return DrawStaticMarqueeTitle(painter, title, peers_.marquee->StaticTitleWidth(),
                                   peers_.marquee->StaticCycleDip(),
                                   peers_.marquee->PresentationPhaseDip(AnimationClockSeconds()),
-                                  layout, opacity);
+                                  layout, opacity, kMarqueeStripCopies);
 }
 
 bool IslandRenderer::DrawStaticMarqueeTitle(Painter& painter, const std::wstring& title,
                                             float text_width, float cycle_dip, float phase_dip,
-                                            const PeekMediaLayout& layout, float opacity) {
-    if (!(text_width > 0.0f) || !(cycle_dip > 0.0f)) {
+                                            const PeekMediaLayout& layout, float opacity,
+                                            int copies) {
+    if (!(text_width > 0.0f) || !(cycle_dip > 0.0f) || copies <= 0) {
         return false;
     }
     const float fade = PeekTitleFadeDip(layout.marquee.width());
@@ -291,7 +292,7 @@ bool IslandRenderer::DrawStaticMarqueeTitle(Painter& painter, const std::wstring
     }
     const D2D1_COLOR_F color =
         ScaleAlpha(domains_.appearance.island_.text_primary, opacity);
-    for (int copy = 0; copy < kMarqueeStripCopies; ++copy) {
+    for (int copy = 0; copy < copies; ++copy) {
         const float left = layout.marquee.left + layout.marquee_lead - phase_dip +
                            cycle_dip * static_cast<float>(copy);
         painter.DrawText(title, TextStyle::BodyStrong, color,
@@ -392,6 +393,23 @@ void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
 
         // 标题由内容控制器按快照与语言缓存，绘制层只读，避免逐帧清洗与字符串分配
         const std::wstring& title = peers_.content_controller->DisplayTitle();
+        // 形变交叉淡化：标题在胶囊放不下、速览放得下时，滚动副本随标题带变宽
+        // 淡出，起点完整标题淡入；副本与完整标题各自使用自己的相位策略，
+        // 溢出翻转那一帧不会从滚动中间位置跳回起点
+        PeekMorphTitleAlphas title_alphas{};
+        const bool ladder_morph =
+            domains_.presentation.morphing_ && !freeze_marquee && IsPeekLadder();
+        if (ladder_morph && !swap_active) {
+            const PeekMediaLayout compact_layout = ComputePeekMediaLayout(
+                0.0f, compact.width, domains_.presentation.metrics_.height);
+            const PeekMediaLayout peek_layout = ComputePeekMediaLayout(
+                1.0f, peek.width, domains_.presentation.metrics_.height);
+            title_alphas = ComputePeekMorphTitleAlphas(
+                painter.MeasureText(title, TextStyle::BodyStrong),
+                media_layout.title.width(), compact_layout.title.width(),
+                peek_layout.title.width());
+        }
+        const bool settling = ladder_morph && !swap_active && title_alphas.settling;
         // 出现/换曲期间冻结条带：标题由相位一致的静态回落呈现，收敛后条带
         // 从冻结相位接续；退场期间条带继续承载，以视口不透明度整体淡出
         const bool presence_appearing =
@@ -399,24 +417,44 @@ void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
         const bool strip_frozen = freeze_marquee || swap_active || presence_appearing;
         const bool strip_owns = peers_.marquee->RegisterFrameRequest(
             painter, title, media_layout.marquee, media_layout.marquee_lead,
-            media_layout.title.width(), content, strip_frozen, media_alpha);
-        if (!strip_owns && domains_.presentation.dock_hidden_ < 0.999f) {
+            media_layout.title.width(), content, strip_frozen, media_alpha, settling);
+        if (!strip_owns && domains_.presentation.dock_hidden_ < kDockTitleHiddenProgress) {
             // 条带未接管时优先按同一相位绘制静态回落：形变、自动收起、
             // 入场退场都不会把标题拉回起点，呈现方式切换不跳字。
             // 完全收进边缘条后标题不可见，不再为屏外内容创建淡出层。
             bool drawn = false;
-            if (!swap_active && media_alpha > 0.004f &&
-                peers_.marquee->PhaseAwareTitleReady(
-                    title, media_layout.title.width(), media_layout.marquee.width())) {
+            if (settling && media_alpha > 0.004f) {
+                const float text_width = peers_.marquee->StaticTitleWidth();
+                const float cycle_dip = peers_.marquee->StaticCycleDip();
+                const float phase_dip =
+                    peers_.marquee->PresentationPhaseDip(AnimationClockSeconds());
+                if (title_alphas.scroll > 0.004f &&
+                    peers_.marquee->PhaseAwareTitleReady(
+                        title, media_layout.title.width(), media_layout.marquee.width(),
+                        true)) {
+                    drawn = DrawStaticMarqueeTitle(
+                        painter, title, text_width, cycle_dip, phase_dip, media_layout,
+                        media_alpha * title_alphas.scroll, kMarqueeStripCopies);
+                }
+                if (title_alphas.full > 0.004f) {
+                    const bool full_drawn = DrawStaticMarqueeTitle(
+                        painter, title, text_width, cycle_dip, 0.0f, media_layout,
+                        media_alpha * title_alphas.full, 1);
+                    drawn = drawn || full_drawn;
+                }
+            } else if (!swap_active && media_alpha > 0.004f &&
+                       peers_.marquee->PhaseAwareTitleReady(
+                           title, media_layout.title.width(), media_layout.marquee.width(),
+                           false)) {
                 drawn = DrawStaticMarquee(painter, title, media_layout, media_alpha);
             }
             bool swap_drawn = false;
-            if (swap_active && media_alpha > 0.004f) {
+            if (!settling && swap_active && media_alpha > 0.004f) {
                 const std::wstring& previous_title =
                     peers_.content_controller->SwapPreviousTitle();
                 if (peers_.marquee->PhaseAwareTitleReady(
                         previous_title, media_layout.title.width(),
-                        media_layout.marquee.width())) {
+                        media_layout.marquee.width(), false)) {
                     const unsigned dpi =
                         host_.monitor_dpi() > 0 ? host_.monitor_dpi() : 96;
                     const float old_width =
@@ -429,15 +467,19 @@ void IslandRenderer::DrawPeekMorph(Painter& painter, float t, float y_offset,
                         new_width + metric::kIslandMarqueeGapDip, dpi);
                     const float old_phase = peers_.marquee->PresentationPhaseDip(
                         AnimationClockSeconds());
-                    // 旧标题从冻结相位退场，新标题从起点入场，交叉淡化不改变各自位置
-                    if (DrawStaticMarqueeTitle(painter, previous_title, old_width,
-                                               old_cycle, old_phase, media_layout,
-                                               media_alpha * swap_out)) {
+                    // 旧标题从冻结相位退场，新标题从起点入场，交叉淡化不改变各自位置；
+                    // 旧标题仍溢出时保留重复副本，避免宽视口下副本瞬间消失
+                    if (DrawStaticMarqueeTitle(
+                            painter, previous_title, old_width, old_cycle, old_phase,
+                            media_layout, media_alpha * swap_out,
+                            MarqueeTitleOverflows(old_width, media_layout.title.width())
+                                ? kMarqueeStripCopies
+                                : 1)) {
                         swap_drawn = true;
                     }
                     if (DrawStaticMarqueeTitle(painter, title, new_width, new_cycle,
                                                0.0f, media_layout,
-                                               media_alpha * swap_in)) {
+                                               media_alpha * swap_in, 1)) {
                         swap_drawn = true;
                     }
                 }

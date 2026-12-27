@@ -838,6 +838,9 @@ void IslandWindow::SetSessionFrozen(bool frozen) {
         menu_controller_.CloseContextMenu();
         click_away_.DisarmClickAway();
         marquee_.StopMarqueePoll();
+        // 睡眠期合成器动画可能暂停而相位时钟继续走：先隐藏条带并冻结相位，
+        // 唤醒后从离开位置重启，避免追补睡眠时长造成标题跳位
+        marquee_.SuspendForSession(AnimationClockSeconds());
         StopFrames();
         return;
     }

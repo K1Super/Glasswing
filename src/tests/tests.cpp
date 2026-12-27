@@ -1660,6 +1660,43 @@ void TestMarqueeStrip() {
     CheckNear(gw::PeekTitleFadeDip(20.0f), 6.0f, 1e-4f, "窄视口按比例收缩淡出");
     CheckNear(gw::PeekTitleFadeDip(0.0f), 0.0f, 1e-4f, "零宽视口不产生淡出");
     CheckNear(gw::PeekTitleFadeDip(-5.0f), 0.0f, 1e-4f, "负宽视口不产生淡出");
+    Check(gw::MarqueeStripTracksDock(0.0f), "完整位置条带随窗口移动");
+    Check(gw::MarqueeStripTracksDock(0.5f), "收起中段条带继续随窗口移动");
+    Check(gw::MarqueeStripTracksDock(0.998f), "接近完全收起仍保持条带");
+    Check(!gw::MarqueeStripTracksDock(gw::kDockTitleHiddenProgress), "完全收起阈值停用条带");
+    Check(!gw::MarqueeStripTracksDock(1.0f), "完全收起后条带停用");
+
+    // 形变标题交叉淡化：胶囊放不下、速览放得下的标题，
+    // 滚动副本随标题带变宽淡出，起点完整标题淡入；两端都能放下或两端都放不下时
+    // 不进入收敛态
+    const gw::PeekMorphTitleAlphas compact_alpha =
+        gw::ComputePeekMorphTitleAlphas(120.0f, 76.0f, 76.0f, 230.0f);
+    Check(compact_alpha.settling, "胶囊放不下且速览放得下时进入收敛态");
+    CheckNear(compact_alpha.scroll, 1.0f, 1e-4f, "收敛起点保留滚动副本");
+    CheckNear(compact_alpha.full, 0.0f, 1e-4f, "收敛起点不显示完整标题");
+    const gw::PeekMorphTitleAlphas peek_alpha =
+        gw::ComputePeekMorphTitleAlphas(120.0f, 230.0f, 76.0f, 230.0f);
+    CheckNear(peek_alpha.scroll, 0.0f, 1e-4f, "收敛终点淡出滚动副本");
+    CheckNear(peek_alpha.full, 1.0f, 1e-4f, "收敛终点完成完整标题");
+    const gw::PeekMorphTitleAlphas mid_alpha =
+        gw::ComputePeekMorphTitleAlphas(120.0f, 110.0f, 76.0f, 230.0f);
+    CheckNear(mid_alpha.scroll + mid_alpha.full, 1.0f, 1e-4f,
+              "收敛过程两侧不透明度互补");
+    Check(gw::ComputePeekMorphTitleAlphas(120.0f, 115.0f, 76.0f, 230.0f).full >
+              gw::ComputePeekMorphTitleAlphas(120.0f, 105.0f, 76.0f, 230.0f).full,
+          "完整标题不透明度随标题带变宽单调上升");
+    const gw::PeekMorphTitleAlphas fit_alpha =
+        gw::ComputePeekMorphTitleAlphas(120.0f, 120.0f, 76.0f, 230.0f);
+    CheckNear(fit_alpha.scroll, 0.0f, 1e-4f, "标题放下时滚动副本已完全淡出");
+    CheckNear(fit_alpha.full, 1.0f, 1e-4f, "标题放下时完整标题已完全就位");
+    const gw::PeekMorphTitleAlphas before_fit_alpha =
+        gw::ComputePeekMorphTitleAlphas(120.0f, 119.0f, 76.0f, 230.0f);
+    Check(before_fit_alpha.full > 0.98f && before_fit_alpha.scroll < 0.02f,
+          "放下前一帧完整标题已基本就位，翻转无大幅透明度跳变");
+    Check(!gw::ComputePeekMorphTitleAlphas(70.0f, 110.0f, 76.0f, 230.0f).settling,
+          "胶囊可完整显示时不进入收敛态");
+    Check(!gw::ComputePeekMorphTitleAlphas(250.0f, 110.0f, 76.0f, 230.0f).settling,
+          "速览仍溢出时不进入收敛态");
 
     // 条带接管裁决：仅标题溢出、动效开启、形态稳定且条带就绪四项全满足才接管
     Check(gw::MarqueeStripOwnsTitle(true, true, true, true), "条件齐备时条带接管标题");

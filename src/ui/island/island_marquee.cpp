@@ -41,7 +41,8 @@ bool IslandMarquee::MarqueeStripStable() const {
            !domains_.presentation.entrance_.active() && !domains_.presentation.exit_slide_pending_ && !domains_.presentation.morphing_ &&
            (domains_.presentation.state_ == IslandState::Compact || domains_.presentation.state_ == IslandState::Peek) &&
            !domains_.signal.morph_from_signal_ && domains_.signal.signal_phase_ == SignalPhase::Idle &&
-           domains_.presentation.dock_hidden_ <= 0.0001f && !domains_.drop.drag_out_active_;
+           MarqueeStripTracksDock(domains_.presentation.dock_hidden_) &&
+           !domains_.drop.drag_out_active_;
 }
 
 HRESULT IslandMarquee::DrawCompositorLayers(Painter& painter) {
@@ -304,12 +305,14 @@ float IslandMarquee::PresentationPhaseDip(double now) const {
 
 bool IslandMarquee::PhaseAwareTitleReady(const std::wstring& title,
                                          float static_span,
-                                         float viewport_width) {
+                                         float viewport_width,
+                                         bool settling) {
     if (!AnimationsEnabled() || domains_.marquee.marquee_title_ != title ||
         !(domains_.marquee.marquee_text_width_ > 0.0f)) {
         return false;
     }
-    if (!MarqueeTitleOverflows(domains_.marquee.marquee_text_width_, static_span)) {
+    if (!settling &&
+        !MarqueeTitleOverflows(domains_.marquee.marquee_text_width_, static_span)) {
         return false;
     }
     if (!MarqueeFadeValid(viewport_width, PeekTitleFadeDip(viewport_width))) {
@@ -335,6 +338,15 @@ void IslandMarquee::ResetPhase(double now) {
     domains_.marquee.ResetPhase(now);
 }
 
+void IslandMarquee::SuspendForSession(double now) {
+    CompositorSurface* surface = host_.compositor_surface();
+    if (surface != nullptr) {
+        surface->HideStrip();
+    }
+    domains_.marquee.marquee_strip_running_ = false;
+    FreezePhase(now);
+}
+
 void IslandMarquee::EnsurePhaseRunning(double now) {
     MarqueeClockResume(domains_.marquee.marquee_phase_clock_, now);
 }
@@ -358,7 +370,8 @@ bool IslandMarquee::RegisterFrameRequest(Painter& painter,
                                         float static_span,
                                         float content,
                                         bool freeze_marquee,
-                                        float opacity) {
+                                        float opacity,
+                                        bool settling) {
     if (!freeze_marquee && domains_.marquee.marquee_title_ != title) {
         // 曲目变化：重新测宽并从起点开始滚动，长标题循环展示
         domains_.marquee.marquee_title_ = title;
@@ -374,7 +387,7 @@ bool IslandMarquee::RegisterFrameRequest(Painter& painter,
         FreezePhase(AnimationClockSeconds());
         return false;
     }
-    if (domains_.presentation.dock_hidden_ >= 0.999f) {
+    if (domains_.presentation.dock_hidden_ >= kDockTitleHiddenProgress) {
         // 完全收进顶端边缘条后标题不可见：相位停在离开位置，
         // 再唤出时从同一点继续，不因后台空转时间产生位移
         FreezePhase(AnimationClockSeconds());
@@ -387,22 +400,35 @@ bool IslandMarquee::RegisterFrameRequest(Painter& painter,
     const bool overflow =
         AnimationsEnabled() && MarqueeTitleOverflows(measured_width, static_span);
     // 羽化必须与视口几何同时成立：无效时标题走静态省略号，
-    // 避免二值硬裁上屏或补拍轮询空转
+    // 避免二值硬裁上屏或补拍轮询空转；相位归零与省略号起点对齐
     const float fade = PeekTitleFadeDip(span);
     if (!MarqueeFadeValid(span, fade)) {
-        FreezePhase(AnimationClockSeconds());
+        ResetPhase(AnimationClockSeconds());
         return false;
     }
     const bool strip_ready = StripReady();
+    const double now = AnimationClockSeconds();
+    const bool settling_title = AnimationsEnabled() && settling;
+    if (!overflow) {
+        // 起点锚定的完整标题：稳定态直接归零，避免下次溢出时从旧中间相位续跑；
+        // 形变交叉淡化期且条带可呈现时保留相位，让滚动副本淡出；
+        // 条带不可用时只剩起点省略号，必须归零对齐
+        if (settling_title && strip_ready) {
+            FreezePhase(now);
+        } else {
+            ResetPhase(now);
+        }
+        return false;
+    }
+    if (!strip_ready) {
+        // 条带不可用时只有起点省略号可呈现，相位必须与起点对齐
+        ResetPhase(now);
+        return false;
+    }
     // 相位推进条件：长标题、动效开启、条带后端就绪。条带未接管
     // （形变、自动收起、入场退场、提示交接）时由相位感知的静态回落继续呈现，
     // 因此这里保持相位推进，而不是把时间锚点留在后台空转。
-    if (!overflow || !strip_ready) {
-        FreezePhase(AnimationClockSeconds());
-        return false;
-    }
     const unsigned dpi = host_.monitor_dpi() > 0 ? host_.monitor_dpi() : 96;
-    const double now = AnimationClockSeconds();
     // DPI/显示器档位切换只重定基周期与相位：可见偏移保持不变，绝不归零
     RetunePhaseCycle(QuantizeMarqueeCycleDip(measured_width + metric::kIslandMarqueeGapDip, dpi),
                      now);

@@ -116,8 +116,32 @@ bool MarqueeStripOwnsTitle(bool overflow,
 // 静态放得下的标题永不滚动，不存在两者之间的永久省略区间
 bool MarqueeTitleOverflows(float measured_width, float static_span);
 
+// 自动收起进度达到该值后，标题带已完全离开可视区
+inline constexpr float kDockTitleHiddenProgress = 0.999f;
+
+// 自动收起期间标题条带继续随窗口移动，只有完全收进边缘条后才停用；
+// 条带与静态回落不在收起过程中切换，避免任何一帧呈现方式错位。
+bool MarqueeStripTracksDock(float dock_hidden);
+
 // 滚动字幕两端的淡出长度：不超过视口宽的固定比例，保证任意带宽都有实心可读区
 float PeekTitleFadeDip(float viewport_span);
+
+struct PeekMorphTitleAlphas {
+    // 滚动副本不透明度：保留重复副本，由交叉淡化收掉，避免宽视口里副本瞬间消失
+    float scroll{1.0f};
+    // 起点完整标题不透明度：在标题接近放下时淡入，放下时完成
+    float full{0.0f};
+    // 是否处于“胶囊放不下、速览放得下”的标题收敛过程
+    bool settling{false};
+};
+
+// 形变期标题交叉淡化：标题在胶囊放不下、速览放得下时，随标题带变宽
+// 从滚动副本平滑过渡到起点完整标题；两端都放不下保持滚动，胶囊就能放下时
+// 直接由完整标题承担，避免溢出翻转时从中间相位跳回起点。
+PeekMorphTitleAlphas ComputePeekMorphTitleAlphas(float title_width,
+                                                 float static_span,
+                                                 float compact_span,
+                                                 float peek_span);
 
 // 媒体在场交接：旧内容先退场、媒体内容后入场，两段不重叠。
 // handoff 为真表示出现方向存在旧内容（速览环境文案/展开空态）；

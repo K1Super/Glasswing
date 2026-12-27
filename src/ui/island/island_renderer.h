@@ -50,10 +50,12 @@ private:
     // 条带未接管（形变/自动收起/入场退场）时由它承接，模式切换不跳字。
     bool DrawStaticMarquee(Painter& painter, const std::wstring& title,
                            const PeekMediaLayout& layout, float opacity);
-    // 指定标题宽度、周期与相位的单条标题带：换曲交叉淡化时新旧标题各用各的相位。
+    // 指定标题宽度、周期、相位与副本数的单条标题带：
+    // 换曲交叉淡化与形变收敛各自使用自己的相位/副本策略。
     bool DrawStaticMarqueeTitle(Painter& painter, const std::wstring& title,
                                 float text_width, float cycle_dip, float phase_dip,
-                                const PeekMediaLayout& layout, float opacity);
+                                const PeekMediaLayout& layout, float opacity,
+                                int copies);
 };
 
 }  // namespace gw

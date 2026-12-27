@@ -117,5 +117,15 @@
 # Review repair (review-9fb2c31d): +15 checks (pure-keyboard entry atomic, focus scroll
 # reveal geometry, Unicode space/zero-width/bidi title cleaning with emoji ZWJ preservation,
 # staging duplicate/full three-state results).
-checks=5696
+# Review repair (review-26234f7d finding-1): +12 checks (morph title crossfade keeps the
+# scrolling copy at compact, completes the origin-anchored full title at peek, complements
+# both alphas across the 20dip fit fade, reaches full alpha exactly when the title fits,
+# is already nearly complete one dip before fit, reveals monotonically, and bypasses titles
+# that fit compact or still overflow peek).
+# These replace the 6 earlier phase-scale probes from the same repair round; net +6.
+# Dock retract continuity: +5 checks (the title strip keeps tracking the window through
+# the auto-hide retract and stops only at the fully hidden threshold, so the title never
+# switches presentation mode while visible).
+# 5702 + 6 + 5 = 5713.
+checks=5713
 failures=0

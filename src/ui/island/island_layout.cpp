@@ -412,6 +412,10 @@ PeekMediaLayout ComputePeekMediaLayout(float t,
     return layout;
 }
 
+bool MarqueeStripTracksDock(float dock_hidden) {
+    return dock_hidden < kDockTitleHiddenProgress;
+}
+
 float PeekTitleFadeDip(float viewport_span) {
     constexpr float kFadeMax = 10.0f;
     constexpr float kFadeRatio = 0.30f;
@@ -419,6 +423,39 @@ float PeekTitleFadeDip(float viewport_span) {
         return 0.0f;
     }
     return std::min(kFadeMax, viewport_span * kFadeRatio);
+}
+
+PeekMorphTitleAlphas ComputePeekMorphTitleAlphas(float title_width,
+                                                 float static_span,
+                                                 float compact_span,
+                                                 float peek_span) {
+    constexpr float kCrossfadeDip = 20.0f;
+    PeekMorphTitleAlphas result;
+    const float compact = std::max(0.0f, compact_span);
+    const float peek = std::max(compact, peek_span);
+    if (!(title_width > 0.0f) || title_width <= compact + 1.0f) {
+        // 胶囊就能完整放下：不需要滚动副本，始终由完整标题承担
+        result.scroll = 0.0f;
+        result.full = 1.0f;
+        return result;
+    }
+    if (title_width > peek + 1.0f) {
+        // 速览仍放不下：保持滚动，不淡入完整标题
+        return result;
+    }
+    result.settling = true;
+    // 在标题带还差 20dip 才能放下时开始交叉淡化：副本在这 20dip 内淡出，
+    // 起点完整标题淡入；到真正放下时完整标题已就位，溢出翻转不会跳字。
+    // 过渡前期完整标题尾部落在视口右端淡出层内，随标题带变宽自然露出实心区。
+    const float fade_start = title_width - kCrossfadeDip;
+    if (static_span <= fade_start) {
+        return result;
+    }
+    const float fit = std::clamp((static_span - fade_start) / kCrossfadeDip, 0.0f, 1.0f);
+    const float smooth = fit * fit * (3.0f - 2.0f * fit);
+    result.scroll = 1.0f - smooth;
+    result.full = smooth;
+    return result;
 }
 
 bool MarqueeStripOwnsTitle(bool overflow,
